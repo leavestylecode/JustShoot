@@ -173,6 +173,11 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         var edit = first.initialRecipe
         edit.filmID = FilmPreset.fujiC200.id
         edit.intensity = 0.6
+        edit.hue = 32
+        edit.tint = -17
+        edit.exposure = 0.7
+        edit.crop.flipped = true
+        edit.crop.straighten = -4.5
         edit.curve = .preset(.matte)
         edit.crop.aspect = .square
         edit.crop.zoom = 2
@@ -183,7 +188,8 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
 
         let reopened = try await PhotoEditSession.open(id: id, films: films)
         XCTAssertEqual(reopened.initialRecipe, edit)
-        XCTAssertEqual(reopened.originalPreview.width, 768)
+        let asShotPreview = try await reopened.preview(.init())
+        XCTAssertEqual(asShotPreview.image.width, 768)
         let current = await AssetImageLoader.shared.imageData(id: id)
         XCTAssertEqual(ParsedExifInfo.parse(from: try XCTUnwrap(current)).pixelWidth, 288)
         let file = try await PhotoLibrary.currentFileInfo(id: id)
@@ -222,7 +228,8 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         let films: [FilmSource] = [.preset(.ilfordHP5Plus400)]
         let first = try await PhotoEditSession.open(id: id, films: films)
         XCTAssertTrue(first.hasCameraOriginal)
-        XCTAssertEqual(first.originalPreview.width, 480)
+        let asShotPreview = try await first.preview(.init())
+        XCTAssertEqual(asShotPreview.image.width, 480)
         var edit = PhotoEditRecipe()
         edit.useCameraOriginal = true
         edit.filmID = FilmPreset.ilfordHP5Plus400.id

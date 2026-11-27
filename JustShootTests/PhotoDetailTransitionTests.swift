@@ -33,6 +33,40 @@ final class PhotoDetailTransitionTests: XCTestCase {
         return (collection, coordinator)
     }
 
+    func testEditingKeepsTheCurrentStillViewportAndRestoresItOnCancel() async throws {
+        let photo = try await makePhoto()
+        defer { ImageLoader.shared.removeDiskCache(for: photo.id) }
+        let original = try XCTUnwrap(UIImage(data: XCTUnwrap(photo.imageData)))
+        let controller = DragDismissController()
+        func page(_ editor: PhotoEditorState?) -> PagerImage {
+            PagerImage(photo: photo, isCurrent: true, loadsPreview: false, previewMaxPixel: 1000,
+                       dismisser: controller, initialImage: original, editor: editor)
+        }
+        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
+        let previous = window.windowScene?.windows.first(where: \.isKeyWindow)
+        let host = UIHostingController(rootView: page(nil))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        try await waitFor { controller.currentViewport?.transitionImage === original }
+        let viewport = try XCTUnwrap(controller.currentViewport)
+        let editor = PhotoEditorState(assetID: "editor-test")
+        host.rootView = page(editor)
+        try await waitFor { !viewport.isUserInteractionEnabled }
+        XCTAssertTrue(controller.currentViewport === viewport)
+        XCTAssertTrue(viewport.transitionImage === original)
+        let edited = UIGraphicsImageRenderer(size: original.size).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(origin: .zero, size: original.size))
+        }
+        editor.preview = edited
+        try await waitFor { viewport.transitionImage === edited }
+        host.rootView = page(nil)
+        try await waitFor { viewport.isUserInteractionEnabled && viewport.transitionImage === original }
+        XCTAssertNil(host.presentedViewController)
+    }
+
     func testZoomSourceFollowsCurrentPhotoAcrossReorderAndDeletion() async throws {
         let first = try await makePhoto(), second = try await makePhoto()
         defer {

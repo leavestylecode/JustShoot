@@ -11,15 +11,14 @@ actor PhotoEditSession {
     private let captureLook: PhotoFilmLook?
     private var cameraPreview: CGImage?
     nonisolated let hasCameraOriginal: Bool
-    nonisolated let originalPreview: CGImage
+    private var asShotPreview: CGImage?
     nonisolated let initialRecipe: PhotoEditRecipe
 
-    private init(asset: PHAsset, input: PHContentEditingInput, preview: CGImage, recipe: PhotoEditRecipe, films: [FilmSource], hasCameraOriginal: Bool, captureLook: PhotoFilmLook?) {
+    private init(asset: PHAsset, input: PHContentEditingInput, recipe: PhotoEditRecipe, films: [FilmSource], hasCameraOriginal: Bool, captureLook: PhotoFilmLook?) {
         self.captureLook = captureLook
         self.hasCameraOriginal = hasCameraOriginal
         self.asset = asset
         self.input = input
-        self.originalPreview = preview
         self.initialRecipe = recipe
         self.films = films
     }
@@ -31,12 +30,12 @@ actor PhotoEditSession {
         var captureLook: PhotoFilmLook? = nil
 
         func encoded() throws -> PHAdjustmentData {
-            PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: "1",
+            PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: "2",
                              data: try JSONEncoder().encode(self))
         }
 
         static func decode(_ data: PHAdjustmentData?) -> Self? {
-            guard let data, data.formatIdentifier == PhotoEditSession.identifier, data.formatVersion == "1",
+            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2"].contains(data.formatVersion),
                   let edit = try? JSONDecoder().decode(Self.self, from: data.data), edit.recipe.isValid,
                   !edit.recipe.useCameraOriginal || edit.hasCameraOriginal else { return nil }
             return edit
@@ -61,11 +60,9 @@ actor PhotoEditSession {
         let edit = Adjustment.decode(first.adjustmentData, films: films)
         let captureLook = capture ? capturedLook(first.adjustmentData) : edit?.captureLook
         let input = capture ? try await DeferredPhotoEditingRequest.input(for: asset) : first
-        guard let url = input.fullSizeImageURL,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let preview = ImageLoader.downsample(source, maxPixel: 1440) else { throw PhotoEditError.render }
+        guard input.fullSizeImageURL != nil else { throw PhotoEditError.render }
         try Task.checkCancellation()
-        return PhotoEditSession(asset: asset, input: input, preview: preview,
+        return PhotoEditSession(asset: asset, input: input,
             recipe: edit?.recipe ?? .init(), films: films, hasCameraOriginal: capture || edit?.hasCameraOriginal == true,
             captureLook: captureLook)
     }
@@ -99,7 +96,14 @@ actor PhotoEditSession {
     }
 
     private func basePreview(useCameraOriginal: Bool) async throws -> CGImage {
-        guard useCameraOriginal else { return originalPreview }
+        if !useCameraOriginal {
+            if let asShotPreview { return asShotPreview }
+            guard let url = input.fullSizeImageURL,
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = ImageLoader.downsample(source, maxPixel: 1440) else { throw PhotoEditError.render }
+            asShotPreview = image
+            return image
+        }
         if let cameraPreview { return cameraPreview }
         let data = try await cameraData()
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -108,31 +112,18 @@ actor PhotoEditSession {
         return small
     }
 
-    func filmSampleBase(cameraOriginal: Bool) async throws -> CGImage {
-        let base = try await basePreview(useCameraOriginal: cameraOriginal)
-        let scale = min(1, 128 / CGFloat(max(base.width, base.height)))
-        let small = CIImage(cgImage: base).transformed(by: .init(scaleX: scale, y: scale))
-        guard let result = FilmProcessor.shared.renderingContext().createCGImage(small, from: small.extent) else {
-            throw PhotoEditError.render
-        }
-        return result
-    }
-
-    func filmSample(_ film: FilmSource, base: CGImage) throws -> CGImage? {
-        try Task.checkCancellation()
-        let render = try PhotoEditRender(PhotoEditRecipe(filmID: film.id), films: [film])
-        let image = try render.apply(to: CIImage(cgImage: base))
-        return FilmProcessor.shared.renderingContext().createCGImage(image, from: image.extent)
-    }
-
     func preview(_ recipe: PhotoEditRecipe) async throws -> Preview {
         try Task.checkCancellation()
         let base = try await basePreview(useCameraOriginal: recipe.useCameraOriginal)
+        try Task.checkCancellation()
+        let sourceSize = CGSize(width: base.width, height: base.height)
+        if recipe == PhotoEditRecipe() { return Preview(image: base, sourceSize: sourceSize) }
         let image = try PhotoEditRender(recipe, films: films).apply(to: CIImage(cgImage: base))
+        try Task.checkCancellation()
         guard let result = FilmProcessor.shared.renderingContext().createCGImage(image, from: image.extent) else {
             throw PhotoEditError.render
         }
-        return Preview(image: result, sourceSize: CGSize(width: base.width, height: base.height))
+        return Preview(image: result, sourceSize: sourceSize)
     }
 
     func save(_ recipe: PhotoEditRecipe) async throws {

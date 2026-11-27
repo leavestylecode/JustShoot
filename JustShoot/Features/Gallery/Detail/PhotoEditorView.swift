@@ -1,223 +1,365 @@
 import SwiftData
 import SwiftUI
 
-struct PhotoEditorView: View {
-    private enum Tool: CaseIterable { case film, curve, crop }
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @Query(sort: \CustomLUT.displayName) private var customLUTs: [CustomLUT]
-    let assetID: String
-    let onSave: () -> Void
+enum PhotoEditTool: CaseIterable {
+    case film, curve, hue, tint, exposure, crop
 
-    @State private var tool = Tool.film
-    @State private var session: PhotoEditSession?
-    @State private var recipe = PhotoEditRecipe()
-    @State private var sourceSize: CGSize = .zero
-    @State private var preview: CGImage?
-    @State private var renderedRecipe: PhotoEditRecipe?
-    @State private var films: [FilmSource] = []
-    @State private var curves: [PhotoEditCurve] = []
-    @State private var selectedPoint: Int?
-    @State private var dragStart: PhotoEditCrop?
-    @State private var saving = false
-    @State private var failure: String?
-    @State private var attempt = 0
+    var label: LocalizedStringKey {
+        switch self {
+        case .film: "Film LUT"
+        case .curve: "Tone Curve"
+        case .hue: "Hue"
+        case .tint: "Tint"
+        case .exposure: "Exposure compensation"
+        case .crop: "Crop"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .film: "camera.filters"
+        case .curve: "point.topleft.down.to.point.bottomright.curvepath"
+        case .hue: "circle.lefthalf.filled"
+        case .tint: "eyedropper"
+        case .exposure: "plusminus.circle"
+        case .crop: "crop"
+        }
+    }
+}
+
+@MainActor @Observable
+final class PhotoEditorState {
+    struct Insets: Equatable {
+        var top: CGFloat = 0
+        var bottom: CGFloat = 0
+    }
+    var insets = Insets()
+    let assetID: String
+    var tool = PhotoEditTool.film
+    var recipe = PhotoEditRecipe()
+    var session: PhotoEditSession?
+    var preview: UIImage?
+    var cropImage: UIImage?
+    var cropImageRecipe: PhotoEditRecipe?
+    var rendered: PhotoEditRecipe?
+    var saving = false
+    var failure: String?
+    var confirmingDiscard = false
+    var attempt = 0
+
+    struct PreviewRequest: Equatable {
+        let recipe: PhotoEditRecipe
+        let cropping: Bool
+    }
+
+    var request: PreviewRequest? {
+        guard session != nil else { return nil }
+        return PreviewRequest(recipe: previewRecipe, cropping: tool == .crop)
+    }
+
+    let previews = AsyncStream<PreviewRequest>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+    init(assetID: String) { self.assetID = assetID }
+
+    // The crop canvas moves the frame directly, without decoding or grading while dragging.
+    var previewRecipe: PhotoEditRecipe {
+        tool == .crop ? uncroppedRecipe : recipe
+    }
+
+    var uncroppedRecipe: PhotoEditRecipe {
+        var full = recipe
+        full.crop.aspect = .original
+        full.crop.freeRatio = nil
+        full.crop.x = 0.5
+        full.crop.y = 0.5
+        full.crop.zoom = 1
+        return full
+    }
+
+    func framedCropPreview() -> UIImage? {
+        guard cropImageRecipe == uncroppedRecipe, let pixels = cropImage?.cgImage else { return nil }
+        let extent = CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height)
+        let rect = recipe.crop.rect(in: extent)
+        let topLeft = CGRect(x: rect.minX, y: extent.height - rect.maxY, width: rect.width, height: rect.height)
+        return pixels.cropping(to: topLeft).map { UIImage(cgImage: $0) }
+    }
+
+    func cancel(or close: () -> Void) {
+        guard !saving else { return }
+        if let session, recipe != session.initialRecipe { confirmingDiscard = true }
+        else { close() }
+    }
+}
+
+struct PhotoEditorActions: View {
+    @Bindable var editor: PhotoEditorState
+    let onCancel: () -> Void
+    let onSave: (UIImage?) -> Void
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                GeometryReader { geometry in
-                    if let preview {
-                        Image(decorative: preview, scale: 1)
-                            .resizable().scaledToFit()
-                            .overlay { if tool == .crop { CropGuides() } }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .contentShape(Rectangle())
-                            .gesture(pan(size: geometry.size), including: tool == .crop ? .all : .none)
-                            .accessibilityLabel("Photo preview")
-                    } else if session != nil || failure == nil {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+        HStack {
+            Button { editor.cancel(or: onCancel) } label: { Text("Cancel").frame(minHeight: 44).contentShape(.rect) }
+            Spacer()
+            if editor.tool == .crop {
+                Button { editor.recipe.crop.flipHorizontally() } label: {
+                    cropIcon("arrow.left.and.right.righttriangle.left.righttriangle.right")
                 }
-                if let session {
-                    controls
-                        .frame(height: verticalSizeClass == .compact ? 92 : 143)
-                    Picker("Edit photo", selection: $tool) {
-                        Label("Film LUT", systemImage: "camera.filters").tag(Tool.film)
-                        Label("Tone Curve", systemImage: "point.topleft.down.to.point.bottomright.curvepath").tag(Tool.curve)
-                        Label("Crop", systemImage: "crop").tag(Tool.crop)
+                .accessibilityLabel("Flip horizontally")
+                Button { editor.recipe.crop.rotateLeft() } label: { cropIcon("rotate.left") }
+                    .accessibilityLabel("Rotate left")
+                Menu {
+                    Button(editor.recipe.crop.aspect == .freeform ? "Lock aspect ratio" : "Unlock aspect ratio") {
+                        changeAspect(editor.recipe.crop.aspect == .freeform ? .locked : .freeform)
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .disabled(saving)
-                    .task(id: recipe) {
-                        let edit = recipe
-                        do {
-                            let image = try await session.preview(edit)
-                            try Task.checkCancellation()
-                            sourceSize = image.sourceSize
-                            preview = image.image
-                            renderedRecipe = edit
-                        } catch {
-                            if !Task.isCancelled { failure = error.localizedDescription }
-                        }
+                    Picker("Aspect ratio", selection: Binding(get: { editor.recipe.crop.aspect }, set: changeAspect)) {
+                        ForEach(PhotoCropAspect.allCases.filter { $0 != .locked || editor.recipe.crop.aspect == .locked }, id: \.self) { Text($0.label).tag($0) }
                     }
-                }
+                } label: { cropIcon("aspectratio") }
+                .accessibilityLabel("Aspect ratio")
+                .accessibilityValue(editor.recipe.crop.aspect.label)
+            } else if editor.recipe != PhotoEditRecipe() {
+                Button("Reset") { editor.recipe = .init() }
             }
-            .padding(.bottom, 10)
-            .appPageBackground(showsGradient: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(saving)
-                }
-                ToolbarItem(placement: .principal) {
-                    if recipe != PhotoEditRecipe() {
-                        Button("Reset") { recipe = .init(); selectedPoint = nil }.disabled(saving)
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if saving { ProgressView() }
-                    else {
-                        Button("Done", action: save).disabled(session == nil || recipe == session?.initialRecipe || renderedRecipe != recipe)
-                    }
-                }
+            Spacer()
+            if editor.saving { ProgressView() }
+            else {
+                Button(action: save) { Text("Done").fontWeight(.semibold).frame(minHeight: 44).contentShape(.rect) }
+                    .disabled(editor.session == nil || editor.rendered != editor.previewRecipe)
             }
-            .task(id: attempt) { await load() }
-            .alert("Photo action failed", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-                if session == nil {
-                    Button("Retry") { attempt += 1 }
-                    Button("Cancel", role: .cancel) { dismiss() }
-                } else { Button("OK", role: .cancel) {} }
-            } message: { Text(failure ?? "") }
         }
-        .interactiveDismissDisabled(saving || recipe != session?.initialRecipe)
+        .buttonStyle(.borderless)
+        .padding(.horizontal)
+        .frame(minHeight: 44)
+        .disabled(editor.saving)
+        .confirmationDialog("Discard photo edits?", isPresented: $editor.confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive, action: onCancel)
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func cropIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).frame(width: 44, height: 44).contentShape(.rect)
+    }
+
+    private func changeAspect(_ aspect: PhotoCropAspect) {
+        guard let size = editor.cropImage?.size else { return }
+        editor.recipe.crop.changeAspect(to: aspect, in: size)
+    }
+
+    private func save() {
+        guard let session = editor.session, !editor.saving else { return }
+        let edit = editor.recipe
+        guard edit != session.initialRecipe else { onCancel(); return }
+        editor.saving = true
+        Task {
+            defer { editor.saving = false }
+            do {
+                let poster: UIImage?
+                if editor.tool == .crop, let framed = editor.framedCropPreview() {
+                    poster = framed
+                } else if editor.tool == .crop {
+                    let result = try await session.preview(edit)
+                    poster = UIImage(cgImage: result.image)
+                } else { poster = editor.preview }
+                try await session.save(edit)
+                onSave(poster)
+            } catch { editor.failure = error.localizedDescription }
+        }
+    }
+}
+
+/// Controls for the current gallery page. The page owns the image viewport for both modes.
+struct PhotoEditorView: View {
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Query(sort: \CustomLUT.displayName) private var customLUTs: [CustomLUT]
+    @Bindable var editor: PhotoEditorState
+    let onCancel: () -> Void
+    @State private var films: [FilmSource] = []
+    @State private var curves: [FilmCurve] = []
+    @State private var definitions: [String: PhotoEditCurve] = [:]
+    @State private var editingPoints = false
+    @State private var selectedPoint: Int?
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Group {
+                if editor.session == nil { ProgressView().accessibilityLabel("Loading photo…") }
+                else { controls }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: verticalSizeClass == .compact && !(editor.tool == .film && editor.recipe.filmID != nil) ? 78 : 114)
+            HStack(spacing: 0) {
+                ForEach(PhotoEditTool.allCases, id: \.self) { tool in
+                    Button {
+                        if editingPoints { installCurve(editor.recipe.curve) }
+                        editor.tool = tool
+                        editingPoints = false
+                    } label: {
+                        Image(systemName: tool.icon)
+                            .font(.system(size: 19, weight: editor.tool == tool ? .semibold : .regular))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background {
+                                if editor.tool == tool { Capsule().fill(.primary.opacity(0.12)).frame(width: 44, height: 36) }
+                            }
+                            .contentShape(.rect)
+                    }
+                    .accessibilityLabel(tool.label)
+                    .accessibilityIdentifier("editor.tool.\(tool)")
+                    .accessibilityAddTraits(editor.tool == tool ? .isSelected : [])
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(editor.session == nil)
+        }
+        .pageContentWidth(PageLayout.cameraControlsWidth)
+        .disabled(editor.saving)
+        .task(id: editor.attempt) { await load() }
+        .onChange(of: editor.request, initial: true) { _, request in
+            if let request { editor.previews.continuation.yield(request) }
+        }
+        .task {
+            // Keep showing completed frames while dragging, and skip superseded requests in the queue.
+            for await request in editor.previews.stream {
+                guard !Task.isCancelled else { break }
+                await renderPreview(request)
+            }
+        }
+        .alert("Photo action failed", isPresented: Binding(get: { editor.failure != nil }, set: { if !$0 { editor.failure = nil } })) {
+            if editor.session == nil {
+                Button("Retry") { editor.attempt += 1 }
+                Button("Cancel", role: .cancel, action: onCancel)
+            } else { Button("OK", role: .cancel) {} }
+        } message: { Text(editor.failure ?? "") }
     }
 
     @ViewBuilder private var controls: some View {
-        VStack(spacing: 8) {
-            switch tool {
-            case .film:
-                if let session {
-                    PhotoEditFilmStrip(session: session, films: films, recipe: $recipe)
+        switch editor.tool {
+        case .film:
+            VStack(spacing: 0) {
+                PhotoEditFilmStrip(films: films, hasCameraOriginal: editor.session?.hasCameraOriginal == true, recipe: $editor.recipe)
+                if editor.recipe.filmID != nil {
+                    Slider(value: $editor.recipe.intensity, in: 0...1)
+                        .accessibilityLabel("LUT intensity").padding(.horizontal, 24)
                 }
-                if recipe.filmID != nil {
-                    HStack {
-                        Slider(value: $recipe.intensity, in: 0...1).accessibilityLabel("LUT intensity")
-                        Text(recipe.intensity, format: .percent).monospacedDigit().frame(minWidth: 44)
-                    }
-                }
-            case .curve:
-                Menu {
-                    ForEach(curves, id: \.self) { choice in
-                        Button(choice.label) { recipe.curve = choice; selectedPoint = nil }
-                    }
-                    Button("Custom curve") {
-                        recipe.curve = .custom(CustomFilmCurve(name: String(localized: "Custom curve")))
-                        selectedPoint = nil
-                    }
-                } label: { Label(recipe.curve.label, systemImage: "chevron.up.chevron.down") }
-                if case .custom(let curve) = recipe.curve {
+            }
+        case .curve:
+            HStack(spacing: 4) {
+                if editingPoints, case .custom(let curve) = editor.recipe.curve {
                     PhotoshopCurveEditor(points: Binding(get: { curve.masterPoints }, set: { points in
                         var updated = curve
                         updated.masterPoints = points
-                        recipe.curve = .custom(updated)
-                    }), selectedIndex: $selectedPoint, accent: .yellow)
-                    .frame(maxWidth: 340).frame(height: verticalSizeClass == .compact ? 52 : 92)
+                        editor.recipe.curve = .custom(updated)
+                    }), selectedIndex: $selectedPoint, accent: .accentColor)
+                    .padding(.leading)
                 } else {
-                    CurveGraphView(curve: recipe.curve.resolved, accent: .primary)
-                        .frame(width: 138, height: 60)
+                    FilmCurvePickerStrip(curves: curves, current: editor.recipe.curve.resolved,
+                        contentRotation: .zero, orientation: .portrait, onSelect: { choice in
+                        if let value = definitions[choice.id] { editor.recipe.curve = value }
+                    })
                 }
-            case .crop:
-                HStack {
-                    Button {
-                        recipe.crop.turns = (recipe.crop.turns + 1) % 4
-                        recipe.crop.x = 0.5
-                        recipe.crop.y = 0.5
-                    } label: { Image(systemName: "rotate.left").frame(width: 44, height: 44) }
-                    .accessibilityLabel("Rotate left")
-                    Spacer()
-                    Picker("Aspect ratio", selection: $recipe.crop.aspect) {
-                        ForEach(PhotoCropAspect.allCases, id: \.self) { Text($0.label).tag($0) }
+                Button {
+                    if editingPoints {
+                        installCurve(editor.recipe.curve)
+                    } else if case .preset = editor.recipe.curve {
+                        editor.recipe.curve = .custom(CustomFilmCurve(name: String(localized: "Custom curve")))
                     }
-                    Spacer()
-                    Text(String(format: "%.1f×", recipe.crop.zoom)).monospacedDigit()
-                }
-                Slider(value: $recipe.crop.zoom, in: 1...4).accessibilityLabel("Crop zoom")
+                    selectedPoint = nil
+                    editingPoints.toggle()
+                } label: { Image(systemName: editingPoints ? "checkmark" : "pencil").frame(width: 44, height: 44) }
+                .accessibilityLabel(editingPoints ? Text("Done") : Text("Custom curve"))
             }
+        case .hue:
+            adjustment("Hue", value: $editor.recipe.hue, range: -180...180, step: 1, unit: "°")
+        case .tint:
+            adjustment("Tint", value: $editor.recipe.tint, range: -100...100, step: 1)
+        case .exposure:
+            adjustment("Exposure compensation", value: $editor.recipe.exposure, range: -3...3, step: 0.1, unit: " EV")
+        case .crop:
+            VStack(spacing: 2) {
+                HStack {
+                    Text("Straighten")
+                    Spacer()
+                    Button("Reset crop") { editor.recipe.crop = .init() }
+                        .disabled(editor.recipe.crop == .init())
+                }
+                HStack {
+                    Slider(value: $editor.recipe.crop.straighten, in: -45...45, step: 0.5)
+                        .accessibilityLabel("Straighten")
+                    Text(verbatim: editor.recipe.crop.straighten.formatted() + "°").monospacedDigit()
+                }
+            }
+            .font(.subheadline).padding(.horizontal, 24)
         }
-        .padding(.horizontal, tool == .film ? 12 : 24)
-        .disabled(saving)
     }
 
-    private func pan(size: CGSize) -> some Gesture {
-        DragGesture().onChanged { value in
-            guard !saving, sourceSize.width > 0, sourceSize.height > 0 else { return }
-            let start = dragStart ?? recipe.crop
-            dragStart = start
-            let sideways = start.turns % 2 == 1
-            let extent = CGRect(x: 0, y: 0, width: sideways ? sourceSize.height : sourceSize.width,
-                                height: sideways ? sourceSize.width : sourceSize.height)
-            let rect = start.rect(in: extent)
-            let scale = min(size.width / rect.width, size.height / rect.height)
-            guard scale > 0 else { return }
-            if extent.width > rect.width {
-                recipe.crop.x = min(max(start.x - value.translation.width / scale / (extent.width - rect.width), 0), 1)
+    private func adjustment(_ label: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>,
+                            step: Double, unit: String = "") -> some View {
+        VStack {
+            HStack {
+                Text(label)
+                Spacer()
+                Text(verbatim: value.wrappedValue.formatted(.number.precision(.fractionLength(0...1))) + unit).monospacedDigit()
             }
-            if extent.height > rect.height {
-                recipe.crop.y = min(max(start.y - value.translation.height / scale / (extent.height - rect.height), 0), 1)
-            }
-        }.onEnded { _ in dragStart = nil }
+            Slider(value: value, in: range, step: step).accessibilityLabel(label)
+        }
+        .font(.subheadline).padding(.horizontal, 24)
+    }
+
+    private func installCurve(_ definition: PhotoEditCurve) {
+        let curve = definition.resolved
+        definitions[curve.id] = definition
+        if let index = curves.firstIndex(where: { $0.id == curve.id }) { curves[index] = curve }
+        else { curves.append(curve) }
     }
 
     private func load() async {
         let available = FilmPagePreferences.catalogPresets.map(FilmSource.preset) + customLUTs.map(FilmSource.from)
         do {
-            let session = try await PhotoEditSession.open(id: assetID, films: available)
+            let session = try await PhotoEditSession.open(id: editor.assetID, films: available)
             try Task.checkCancellation()
-            let library = FilmCurveLibrary.shared
-            curves = library.entries.compactMap { entry in
+            films = available
+            curves = FilmCurveLibrary.shared.visibleCurves
+            for entry in FilmCurveLibrary.shared.visibleEntries {
                 switch entry {
-                case .builtIn(let preset): library.isBuiltInVisible(preset) ? .preset(preset) : nil
-                case .custom(let curve): curve.isVisible ? .custom(curve) : nil
+                case .builtIn(let preset): definitions[entry.id] = .preset(preset)
+                case .custom(let curve): definitions[entry.id] = .custom(curve)
                 }
             }
-            films = available
-            recipe = session.initialRecipe
-            self.session = session
+            installCurve(session.initialRecipe.curve)
+            editor.recipe = session.initialRecipe
+            editor.session = session
         } catch {
-            if !Task.isCancelled { failure = error.localizedDescription }
+            if !Task.isCancelled { editor.failure = error.localizedDescription }
         }
     }
 
-    private func save() {
-        guard let session, !saving else { return }
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                try await session.save(recipe)
-                onSave()
-                dismiss()
-            } catch { failure = error.localizedDescription }
+    private func renderPreview(_ request: PhotoEditorState.PreviewRequest) async {
+        guard let session = editor.session else { return }
+        let edit = request.recipe, cropping = request.cropping
+        guard editor.request == request else { return }
+        // Keep the detail's already displayed, full-quality photo on first entry and after undo.
+        if !cropping && edit == session.initialRecipe {
+            editor.preview = nil
+            editor.rendered = edit
+            return
         }
-    }
-}
-
-private struct CropGuides: View {
-    var body: some View {
-        Canvas { context, size in
-            var grid = Path()
-            for division in 1...2 {
-                let fraction = CGFloat(division) / 3
-                grid.move(to: CGPoint(x: size.width * fraction, y: 0))
-                grid.addLine(to: CGPoint(x: size.width * fraction, y: size.height))
-                grid.move(to: CGPoint(x: 0, y: size.height * fraction))
-                grid.addLine(to: CGPoint(x: size.width, y: size.height * fraction))
-            }
-            context.stroke(grid, with: .color(.white.opacity(0.7)), lineWidth: 0.7)
+        if !cropping, let framed = editor.framedCropPreview() {
+            editor.preview = framed
+            editor.rendered = edit
+            return
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        do {
+            let result = try await session.preview(edit)
+            try Task.checkCancellation()
+            guard cropping == (editor.tool == .crop) else { return }
+            let image = UIImage(cgImage: result.image)
+            if cropping {
+                editor.cropImage = image
+                editor.cropImageRecipe = edit
+            } else { editor.preview = image }
+            editor.rendered = edit
+        } catch {
+            if !Task.isCancelled, editor.request == request { editor.failure = error.localizedDescription }
+        }
     }
 }

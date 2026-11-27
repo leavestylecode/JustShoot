@@ -1,51 +1,6 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
 
-enum PhotoCropAspect: String, Codable, CaseIterable {
-    case original, square, portrait, landscape, wide, tall
-
-    var ratio: CGFloat? {
-        switch self {
-        case .original: nil
-        case .square: 1
-        case .portrait: 3 / 4
-        case .landscape: 4 / 3
-        case .wide: 16 / 9
-        case .tall: 9 / 16
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .original: String(localized: "Original")
-        case .square: "1:1"
-        case .portrait: "3:4"
-        case .landscape: "4:3"
-        case .wide: "16:9"
-        case .tall: "9:16"
-        }
-    }
-}
-
-struct PhotoEditCrop: Codable, Hashable, Sendable {
-    var aspect = PhotoCropAspect.original
-    var turns = 0
-    var zoom = 1.0
-    // Position within the available travel, measured from the top left.
-    var x = 0.5
-    var y = 0.5
-
-    func rect(in extent: CGRect) -> CGRect {
-        guard extent.width >= 1, extent.height >= 1 else { return .zero }
-        let centered = CameraFraming.centeredCrop(in: extent, aspect: aspect.ratio ?? extent.width / extent.height,
-            zoom: min(max(zoom, 1), 4))
-        let w = max(1, floor(centered.width + 0.000001))
-        let h = max(1, floor(centered.height + 0.000001))
-        return CGRect(x: extent.minX + round((extent.width - w) * min(max(x, 0), 1)),
-                      y: extent.minY + round((extent.height - h) * (1 - min(max(y, 0), 1))), width: w, height: h)
-    }
-}
-
 enum PhotoEditCurve: Codable, Hashable, Sendable {
     case preset(CurvePreset)
     case custom(CustomFilmCurve)
@@ -71,6 +26,23 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var intensity = 1.0
     var curve = PhotoEditCurve.preset(.none)
     var crop = PhotoEditCrop()
+    var hue = 0.0
+    var tint = 0.0
+    var exposure = 0.0
+}
+
+extension PhotoEditRecipe {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        useCameraOriginal = try values.decode(Bool.self, forKey: .useCameraOriginal)
+        filmID = try values.decodeIfPresent(String.self, forKey: .filmID)
+        intensity = try values.decode(Double.self, forKey: .intensity)
+        curve = try values.decode(PhotoEditCurve.self, forKey: .curve)
+        crop = try values.decode(PhotoEditCrop.self, forKey: .crop)
+        hue = try values.decodeIfPresent(Double.self, forKey: .hue) ?? 0
+        tint = try values.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        exposure = try values.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+    }
 }
 
 /// Both the working preview and PhotoKit output apply the same graph at their own resolution.
@@ -98,6 +70,18 @@ struct PhotoEditRender: Sendable {
 
     func graded(_ input: CIImage) throws -> CIImage {
         var image = input
+        if recipe.exposure != 0 {
+            image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: recipe.exposure])
+        }
+        if recipe.tint != 0 {
+            image = image.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: 6500, y: 0),
+                "inputTargetNeutral": CIVector(x: 6500, y: recipe.tint)
+            ])
+        }
+        if recipe.hue != 0 {
+            image = image.applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: recipe.hue * .pi / 180])
+        }
         if let lut {
             guard let stages = FilmImagePipeline.stages(for: image, lut: lut, lutIntensity: Float(recipe.intensity),
                 chromaticGain: .one, optics: .disabled, grain: .disabled, grainSeed: 1) else { throw PhotoEditError.render }
@@ -116,7 +100,13 @@ struct PhotoEditRender: Sendable {
 
     func framed(_ input: CIImage) throws -> CIImage {
         let rotations: [CGImagePropertyOrientation] = [.up, .left, .down, .right]
-        let image = input.oriented(rotations[recipe.crop.turns])
+        var image = input.oriented(rotations[recipe.crop.turns])
+        if recipe.crop.flipped { image = image.oriented(.upMirrored) }
+        if recipe.crop.straighten != 0 {
+            image = image.applyingFilter("CIStraightenFilter",
+                parameters: [kCIInputAngleKey: recipe.crop.straighten * .pi / 180])
+                .cropped(to: image.extent)
+        }
         let rect = recipe.crop.rect(in: image.extent)
         guard !rect.isEmpty else { throw PhotoEditError.render }
         return image.cropped(to: rect).transformed(by: .init(translationX: -rect.minX, y: -rect.minY))
@@ -139,5 +129,8 @@ extension PhotoEditRecipe {
     var isValid: Bool {
         (0..<4).contains(crop.turns) && (1...4).contains(crop.zoom) && (0...1).contains(crop.x)
             && (0...1).contains(crop.y) && (0...1).contains(intensity)
+            && (-180...180).contains(hue) && (-100...100).contains(tint) && (-3...3).contains(exposure)
+            && (-45...45).contains(crop.straighten)
+            && (crop.freeRatio.map { $0.isFinite && $0 > 0 } ?? true)
     }
 }

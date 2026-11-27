@@ -27,10 +27,6 @@ extension PhotoFilmLook {
     }
 }
 
-struct PhotoEditorSelection: Identifiable {
-    let id: String
-}
-
 @MainActor @Observable
 final class PhotoEditChanges {
     static let shared = PhotoEditChanges()

@@ -22,6 +22,8 @@ struct PagerImage: View {
     let previewMaxPixel: Int
     let dismisser: DragDismissController
     var initialImage: UIImage?
+    var editor: PhotoEditorState?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var preview: UIImage?
     @State private var asyncThumb: UIImage?
@@ -66,7 +68,11 @@ struct PagerImage: View {
                 // 外部/跨视图删除与 reconcile 剪枝之间的窗口：对已删除 @Model 读持久化属性会
                 // "object has been deleted" trap，渲染层先于数组剪枝兜底为空占位。
                 Color.clear
-            } else if photo.isLivePhoto {
+            } else if let editor, editor.tool == .crop, let image = editor.cropImage {
+                @Bindable var editor = editor
+                PhotoCropCanvas(image: image, crop: $editor.recipe.crop)
+                    .allowsHitTesting(!editor.saving && editor.cropImageRecipe == editor.previewRecipe)
+            } else if photo.isLivePhoto && editor?.preview == nil {
                 // Live Photo：当前页用可缩放的 PHLivePhotoView（长按播放含音轨）；displayImage 作为
                 // live 资源加载前的占位静图。
                 LivePhotoPage(
@@ -75,11 +81,12 @@ struct PagerImage: View {
                     fallback: displayImage,
                     targetMaxPixel: previewMaxPixel,
                     dismisser: dismisser,
+                    editing: editor != nil,
                     stillLoadFailed: loadFailed,
                     loadAttempt: $loadAttempt
                 )
-            } else if let image = displayImage {
-                ZoomablePhotoView(image: image, photoID: photo.id, isCurrent: isCurrent, dismisser: dismisser)
+            } else if let image = editor?.preview ?? displayImage {
+                ZoomablePhotoView(image: image, photoID: photo.id, isCurrent: isCurrent, dismisser: dismisser, editing: editor != nil)
             } else if loadFailed {
                 PhotoLoadRetry(label: "Unable to load photo") { loadAttempt += 1 }
             } else {
@@ -87,6 +94,9 @@ struct PagerImage: View {
                     .accessibilityLabel("Loading photo…")
             }
         }
+        .padding(.top, editor?.insets.top ?? 0)
+        .padding(.bottom, editor?.insets.bottom ?? 0)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor?.insets ?? .init())
         .onDisappear { preview = nil; asyncThumb = nil }
         .task(id: LoadRequest(photoID: photo.id, assetID: photo.isDeleted ? nil : photo.assetLocalIdentifier,
             attempt: loadAttempt, loadsPreview: loadsPreview)) {
@@ -126,6 +136,7 @@ private struct LivePhotoPage: View {
     let fallback: UIImage?
     let targetMaxPixel: Int
     let dismisser: DragDismissController
+    let editing: Bool
     let stillLoadFailed: Bool
     @Binding var loadAttempt: Int
 
@@ -147,9 +158,9 @@ private struct LivePhotoPage: View {
                 // 可缩放 Live Photo：放进通用 ZoomingScrollView（双指缩放/双击/平移），PHLivePhotoView
                 // 自带的长按播放照常。使用 Live Photo 自身尺寸，不依赖静态占位图加载成功。
                 ZoomableLivePhotoView(livePhoto: livePhoto, photoID: photo.id, poster: fallback,
-                    naturalSize: livePhoto.size, isCurrent: isCurrent, dismisser: dismisser)
+                    naturalSize: livePhoto.size, isCurrent: isCurrent, dismisser: dismisser, editing: editing)
             } else if let fallback {
-                ZoomablePhotoView(image: fallback, photoID: photo.id, isCurrent: isCurrent, dismisser: dismisser)
+                ZoomablePhotoView(image: fallback, photoID: photo.id, isCurrent: isCurrent, dismisser: dismisser, editing: editing)
                 if isCurrent, liveLoadFailed {
                     PhotoLoadRetry(label: "Unable to load Live Photo") { loadAttempt += 1 }
                     .frame(maxHeight: .infinity, alignment: .bottom)
@@ -220,6 +231,8 @@ private struct ZoomableLivePhotoView: UIViewRepresentable {
     let isCurrent: Bool
     let dismisser: DragDismissController
 
+    let editing: Bool
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> ZoomingScrollView {
@@ -239,8 +252,9 @@ private struct ZoomableLivePhotoView: UIViewRepresentable {
             view.updateNaturalSize(naturalSize)
         }
         // 切走当前页时还原 zoom（与静图一致）。
-        if !isCurrent { context.coordinator.liveView?.stopPlayback() }
-        if !isCurrent && view.zoomScale > view.minimumZoomScale + 0.01 {
+        view.isUserInteractionEnabled = !editing
+        if !isCurrent || editing { context.coordinator.liveView?.stopPlayback() }
+        if (!isCurrent || editing) && view.zoomScale > view.minimumZoomScale + 0.01 {
             view.setZoomScale(view.minimumZoomScale, animated: false)
         }
     }

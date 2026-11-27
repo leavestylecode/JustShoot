@@ -2250,6 +2250,28 @@
         }
       }
     },
+    "Discard changes" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃更改"
+          }
+        }
+      }
+    },
+    "Discard photo edits?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要放弃更改吗？"
+          }
+        }
+      }
+    },
     "Documentary" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2907,6 +2929,17 @@
         }
       }
     },
+    "Flip horizontally" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "水平翻转"
+          }
+        }
+      }
+    },
     "Flowers" : {
       "comment" : "Photography scene recommendation shown below a film name.",
       "extractionState" : "manual",
@@ -3008,6 +3041,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画幅"
+          }
+        }
+      }
+    },
+    "Freeform" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自由比例"
           }
         }
       }
@@ -3223,6 +3267,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "亮部"
+          }
+        }
+      }
+    },
+    "Hue" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色相"
           }
         }
       }
@@ -3774,6 +3829,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "位置已关闭"
+          }
+        }
+      }
+    },
+    "Lock aspect ratio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁定比例"
+          }
+        }
+      }
+    },
+    "Locked ratio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已锁定比例"
           }
         }
       }
@@ -6054,6 +6131,17 @@
         }
       }
     },
+    "Reset crop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置裁剪"
+          }
+        }
+      }
+    },
     "Reset Curve List?" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6981,6 +7069,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "静物"
+          }
+        }
+      }
+    },
+    "Straighten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "校正"
           }
         }
       }
@@ -7931,6 +8030,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未知镜头"
+          }
+        }
+      }
+    },
+    "Unlock aspect ratio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解锁比例"
           }
         }
       }

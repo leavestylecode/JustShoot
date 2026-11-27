@@ -89,7 +89,8 @@ struct PhotoDetailView: View {
     /// `walk(connectedScenes)`（量小但能省就省，且确保 PagerImage 在所有 body 评估里看到稳定值）。
     @State private var previewMaxPixel: Int
     @State private var showingInfo = false
-    @State private var editingAsset: PhotoEditorSelection?
+    @State private var editor: PhotoEditorState?
+    @State private var savedPoster: (id: UUID, image: UIImage)?
     @State private var preparingEditor = false
     @State private var findingPhoto = false
     @Environment(\.openURL) private var openURL
@@ -147,10 +148,6 @@ struct PhotoDetailView: View {
         return photo
     }
 
-    private var chromeVisible: Bool {
-        !dismisser.dragging && !dismisser.chromeHidden && (galleryExpansion?.phase ?? .viewing) == .viewing
-    }
-
     private var visiblePreviewIDs: Set<UUID> {
         guard isVisible, let currentPhotoID else { return [] }
         if limitsPreviewsToCurrent { return [currentPhotoID] }
@@ -162,7 +159,11 @@ struct PhotoDetailView: View {
         presentation
         .allowsHitTesting((galleryExpansion?.phase ?? .viewing) == .viewing)
         .accessibilityHidden((galleryExpansion?.phase ?? .viewing) != .viewing)
-        .accessibilityAction(.escape) { close() }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) {
+            if let editor { editor.cancel { self.editor = nil } } else { close() }
+        }
+        .interactiveDismissDisabled(editor != nil)
         .onChange(of: dismisser.dragging) { _, dragging in
             if dragging { galleryExpansion?.prepareReturn(to: currentPhotoID) }
             else { galleryExpansion?.cancelReturn() }
@@ -173,12 +174,6 @@ struct PhotoDetailView: View {
                     .preferredColorScheme(colorScheme)
             }
         }
-        .fullScreenCover(item: $editingAsset) { selection in
-            PhotoEditorView(assetID: selection.id) {
-                PhotoEditChanges.shared.didSave(assetID: selection.id)
-            }
-            .modelContainer(modelContext.container)
-        }
         .onAppear {
             isVisible = true
             Diagnostics.emit("photo_detail_open", id: currentPhotoID?.uuidString ?? "photo-detail",
@@ -188,6 +183,8 @@ struct PhotoDetailView: View {
             schedulePreheat()
         }
         .onChange(of: currentPhotoID) { _, _ in
+            editor = nil
+            savedPoster = nil
             if let currentPhotoID { onSelectionChanged(currentPhotoID) }
             limitsPreviewsToCurrent = false
             Diagnostics.emit("photo_detail_selection", id: currentPhotoID?.uuidString ?? "photo-detail")
@@ -229,78 +226,97 @@ struct PhotoDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private var presentation: some View {
-        if let galleryExpansion {
-            ZStack {
-                photoSurface
-                VStack(spacing: 0) {
-                    ZStack {
-                        photoDate.padding(.horizontal, 12).padding(.vertical, 3).cameraControlSurface()
-                        HStack {
-                            Button(action: close) { Image(systemName: "chevron.backward") }
-                                .accessibilityLabel("Back")
-                                .accessibilityIdentifier("gallery.back")
-                            Spacer()
-                            findButton
-                        }
-                    }
-                    .modifier(GalleryButtonStyle())
-                    .frame(minHeight: 44)
-                    liveBadge
-                    Spacer()
-                    if galleryExpansion.phase != .opening { strip }
-                    HStack { bottomActions }
-                        .modifier(GalleryButtonStyle())
-                        .frame(minHeight: 44)
-                        .pageContentWidth(PageLayout.cameraControlsWidth)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
-                .background(alignment: .bottom) { controlGradient }
-                .modifier(GalleryControlsVisibility(controller: dismisser, viewing: galleryExpansion.phase == .viewing))
-            }
-        } else {
-            // Camera review owns a navigation container and can use its system bars.
-            ZStack {
-                photoSurface
-                VStack(spacing: 0) {
-                    liveBadge
-                    Spacer()
-                    strip
-                }
-                .background(alignment: .bottom) { controlGradient }
-                .opacity(chromeVisible ? 1 : 0)
-                .allowsHitTesting(chromeVisible)
-                .accessibilityHidden(!chromeVisible)
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .softScrollEdges()
-            .toolbar(.hidden, for: .tabBar)
-            .toolbar(chromeVisible ? .visible : .hidden, for: .navigationBar, .bottomBar)
-            .floatingBottomToolbar()
-            .toolbar {
-                ToolbarItem(placement: .principal) { photoDate }
-                ToolbarItem(placement: .topBarTrailing) { findButton }
-                ToolbarItemGroup(placement: .bottomBar) { bottomActions }
+    @ViewBuilder private var presentation: some View {
+        if galleryExpansion != nil { viewer }
+        else {
+            viewer.navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .navigationBar, .bottomBar, .tabBar)
+        }
+    }
+
+    private var viewer: some View {
+        ZStack {
+            AppPageBackground(showsGradient: false)
+                .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
+            photoSurface
+            if let editor {
+                editorControls(editor)
+                    .id(ObjectIdentifier(editor))
+                    .transition(.opacity)
+            } else {
+                detailControls.transition(.opacity)
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor != nil)
+    }
+
+    /// The full-screen pager stays fixed. Only its selected image fits the space between the controls.
+    private func editorControls(_ editor: PhotoEditorState) -> some View {
+        GeometryReader { geometry in
+            let top = geometry.safeAreaInsets.top
+            let bottom = geometry.safeAreaInsets.bottom + geometry.size.height
+            VStack(spacing: 0) {
+                PhotoEditorActions(editor: editor, onCancel: { self.editor = nil }) { poster in
+                    PhotoEditChanges.shared.didSave(assetID: editor.assetID)
+                    guard self.editor === editor else { return }
+                    if let currentPhotoID, let poster { savedPoster = (currentPhotoID, poster) }
+                    self.editor = nil
+                }
+                Color.clear
+                    .allowsHitTesting(false)
+                    .onGeometryChange(for: PhotoEditorState.Insets.self) { proxy in
+                        let frame = proxy.frame(in: .named("photoEditorControls"))
+                        return .init(top: top + frame.minY, bottom: bottom - frame.maxY)
+                    } action: { editor.insets = $0 }
+                PhotoEditorView(editor: editor, onCancel: { self.editor = nil })
+            }
+            .coordinateSpace(name: "photoEditorControls")
+        }
+    }
+
+    private var detailControls: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                photoDate.padding(.horizontal, 12).padding(.vertical, 3).cameraControlSurface()
+                HStack {
+                    Button(action: close) { Image(systemName: galleryExpansion == nil ? "xmark" : "chevron.backward") }
+                        .accessibilityLabel(galleryExpansion == nil ? Text("Close") : Text("Back"))
+                        .accessibilityIdentifier("gallery.back")
+                    Spacer()
+                    findButton
+                }
+            }
+            .modifier(GalleryButtonStyle())
+            .frame(minHeight: 44)
+            liveBadge
+            Spacer()
+            if galleryExpansion?.phase != .opening { strip }
+            HStack { bottomActions }
+                .modifier(GalleryButtonStyle())
+                .frame(minHeight: 44)
+                .pageContentWidth(PageLayout.cameraControlsWidth)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .background(alignment: .bottom) { controlGradient }
+        .modifier(GalleryControlsVisibility(controller: dismisser,
+            viewing: (galleryExpansion?.phase ?? .viewing) == .viewing))
     }
 
     private var photoSurface: some View {
         let previewIDs = visiblePreviewIDs
         return ZStack {
-            AppPageBackground(showsGradient: false)
-                .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
             if photos.isEmpty {
                 Text("No photos").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                PhotoBrowserTrack(style: .pages, catalog: catalog, selection: $currentPhotoID, previewIDs: previewIDs) {
+                PhotoBrowserTrack(style: .pages, catalog: catalog, selection: $currentPhotoID, previewIDs: previewIDs, editingID: editor?.assetID) {
                     (cell: PhotoPageCell, item, selected) in
                     let revision = PhotoEditChanges.shared[item.photo]
                     cell.display(PagerImage(photo: item.photo, isCurrent: selected,
                         loadsPreview: previewIDs.contains(item.id), previewMaxPixel: previewMaxPixel,
-                        dismisser: dismisser, initialImage: item.id == initialPhotoID && revision == 0 ? initialImage : nil),
+                        dismisser: dismisser, initialImage: savedPoster?.id == item.id ? savedPoster?.image
+                            : item.id == initialPhotoID && revision == 0 ? initialImage : nil,
+                        editor: selected ? editor : nil),
                         id: item.id, revision: revision)
                 }
                 .ignoresSafeArea()
@@ -419,7 +435,7 @@ struct PhotoDetailView: View {
     @ViewBuilder private var findButton: some View {
         if let id = currentPhoto?.assetLocalIdentifier {
             Button { findInPhotos(id: id) } label: {
-                Image(systemName: "photo.on.rectangle").toolbarControlSurface(inToolbar: galleryExpansion == nil)
+                Image(systemName: "photo.on.rectangle").toolbarControlSurface(inToolbar: false)
             }
             .disabled(findingPhoto)
             .accessibilityLabel("Find in Photos")
@@ -430,13 +446,13 @@ struct PhotoDetailView: View {
         Button(action: shareCurrentPhoto) {
             Group {
                 if isPreparingShare { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
-            }.toolbarControlSurface(inToolbar: galleryExpansion == nil)
+            }.toolbarControlSurface(inToolbar: false)
         }
         .disabled(isPreparingShare || isDeleting || currentPhoto == nil)
         .accessibilityLabel("Share this photo")
         Spacer()
         Button { showingInfo = true } label: {
-            Image(systemName: "info.circle").toolbarControlSurface(inToolbar: galleryExpansion == nil)
+            Image(systemName: "info.circle").toolbarControlSurface(inToolbar: false)
         }
         .disabled(currentPhoto == nil)
         .accessibilityLabel("Photo information")
@@ -444,10 +460,11 @@ struct PhotoDetailView: View {
         Button(action: openEditor) {
             Group {
                 if preparingEditor { ProgressView() } else { Image(systemName: "slider.horizontal.3") }
-            }.toolbarControlSurface(inToolbar: galleryExpansion == nil)
+            }.toolbarControlSurface(inToolbar: false)
         }
         .disabled(isDeleting || preparingEditor || currentPhoto == nil)
         .accessibilityLabel("Edit photo")
+        .accessibilityActivationPoint(UnitPoint.center)
         Spacer()
         Button(role: .destructive) {
             if let photo = currentPhoto, photo.assetLocalIdentifier == nil {
@@ -460,7 +477,7 @@ struct PhotoDetailView: View {
                 if isDeleting { ProgressView() }
                 else { Image(systemName: "trash") }
             }
-            .toolbarControlSurface(inToolbar: galleryExpansion == nil)
+            .toolbarControlSurface(inToolbar: false)
         }
         .disabled(isDeleting || isPreparingShare || currentPhoto == nil)
         .accessibilityLabel("Delete this photo")
@@ -485,7 +502,7 @@ struct PhotoDetailView: View {
     private func openEditor() {
         guard let photo = currentPhoto else { return }
         if let id = photo.assetLocalIdentifier {
-            editingAsset = PhotoEditorSelection(id: id)
+            editor = PhotoEditorState(assetID: id)
             return
         }
         // Legacy and recovery rows become editable once the existing migration has committed.
@@ -500,7 +517,7 @@ struct PhotoDetailView: View {
                 let descriptor = FetchDescriptor<Photo>(predicate: #Predicate { $0.id == selectedID })
                 guard let id = try ModelContext(modelContext.container).fetch(descriptor).first?.assetLocalIdentifier
                 else { throw PhotoEditError.unavailable }
-                editingAsset = PhotoEditorSelection(id: id)
+                editor = PhotoEditorState(assetID: id)
             } catch {
                 if isVisible, currentPhotoID == selectedID { actionError = error.localizedDescription }
             }

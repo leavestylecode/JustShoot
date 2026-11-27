@@ -25,6 +25,8 @@ struct ZoomablePhotoView: UIViewRepresentable {
     let isCurrent: Bool
     let dismisser: DragDismissController
 
+    var editing = false
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> ZoomingScrollView {
@@ -44,7 +46,9 @@ struct ZoomablePhotoView: UIViewRepresentable {
             iv.image = image
             view.updateNaturalSize(image.size)
         }
-        if !isCurrent && view.zoomScale > view.minimumZoomScale + 0.01 {
+        view.isUserInteractionEnabled = !editing
+        view.accessibilityElementsHidden = editing
+        if (!isCurrent || editing) && view.zoomScale > view.minimumZoomScale + 0.01 {
             view.setZoomScale(view.minimumZoomScale, animated: false)
         }
     }

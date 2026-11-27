@@ -12,6 +12,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
     let catalog: PhotoGalleryCatalog
     @Binding var selection: UUID?
     var previewIDs: Set<UUID> = []
+    var editingID: String?
     let configure: (Cell, PhotoGalleryCatalog.Item, Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -28,6 +29,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         view.contentInsetAdjustmentBehavior = .never
         view.selfSizingInvalidation = .disabled
         view.isPagingEnabled = style == .pages
+        view.isScrollEnabled = editingID == nil
         view.allowsSelection = style != .pages
         view.accessibilityIdentifier = style == .pages ? "gallery.pager" : "gallery.scrubber"
         view.register(Cell.self, forCellWithReuseIdentifier: "image")
@@ -39,6 +41,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
     func updateUIView(_ view: TrackView, context: Context) {
         let old = context.coordinator.parent
         context.coordinator.parent = self
+        if old.editingID != editingID { view.isScrollEnabled = editingID == nil }
         let catalogChanged = old.catalog !== catalog
         let revision = selection.flatMap { catalog[$0] }.map { PhotoEditChanges.shared[$0] } ?? 0
         let edited = view.editRevision != revision
@@ -58,7 +61,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
             // UIKit already positioned the pager when the user finished a swipe.
             view.position(animated: adjacent && !catalogChanged && !UIAccessibility.isReduceMotionEnabled)
         }
-        guard edited || moved || styleChanged || catalogChanged || old.previewIDs != previewIDs else { return }
+        guard old.editingID != editingID || edited || moved || styleChanged || catalogChanged || old.previewIDs != previewIDs else { return }
         for cell in view.visibleCells {
             guard let path = view.indexPath(for: cell) else { continue }
             context.coordinator.configure(cell, at: path)
@@ -148,7 +151,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         }
 
         private func commitPage(in scrollView: UIScrollView) {
-            guard parent.style == .pages, let view = scrollView as? TrackView,
+            guard parent.editingID == nil, parent.style == .pages, let view = scrollView as? TrackView,
                   let path = view.indexPathForItem(at: CGPoint(x: view.bounds.midX, y: view.bounds.midY)) else { return }
             select(path)
         }
