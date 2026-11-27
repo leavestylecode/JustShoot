@@ -1,10 +1,49 @@
+import ImageIO
 import Photos
+import UIKit
 import SwiftData
 import XCTest
 @testable import JustShoot
 
 final class PhotoLookMetadataTests: XCTestCase {
     private let asShot = PhotoFilmLook(filmID: FilmPreset.fujiC200.id, filmName: nil, curve: .preset(.matte))
+
+    func testOriginalCurveSurvivesIncompleteCaptureMetadata() {
+        let original = PhotoFilmLook(filmID: FilmPreset.fujiC200.id, filmName: nil, curve: .preset(.none))
+        var legacy = original
+        legacy.curve = nil
+        XCTAssertEqual(PhotoLookAdjustment.capture(legacy).looks(asShot: original).capture?.curve, .preset(.none))
+        XCTAssertEqual(original.displayed(over: legacy).curve, .preset(.none))
+        let partial = PhotoEditSession.Adjustment(recipe: .init(), hasCameraOriginal: false, captureLook: legacy)
+        XCTAssertEqual(PhotoLookAdjustment.edit(partial).looks(asShot: asShot).capture?.curve, asShot.curve)
+        XCTAssertNil(PhotoLookAdjustment.capture(legacy).looks(asShot: legacy).capture?.curve)
+    }
+
+    func testMapCoordinatesUseHemisphereAndAltitudeReferences() {
+        let gps: [String: Any] = [
+            kCGImagePropertyGPSLatitude as String: 33.86, kCGImagePropertyGPSLatitudeRef as String: "S",
+            kCGImagePropertyGPSLongitude as String: 70.65, kCGImagePropertyGPSLongitudeRef as String: "W",
+            kCGImagePropertyGPSAltitude as String: 3.2, kCGImagePropertyGPSAltitudeRef as String: 1
+        ]
+        XCTAssertEqual(PhotoLocation(gps: gps), PhotoLocation(latitude: -33.86, longitude: -70.65, altitude: -3.2))
+        XCTAssertNil(PhotoLocation(gps: [:]))
+        XCTAssertNil(PhotoLocation(latitude: .nan, longitude: 0))
+        XCTAssertNil(PhotoLocation(latitude: 0, longitude: 181))
+        XCTAssertNotNil(PhotoLocation(latitude: 0, longitude: 0))
+    }
+
+    func testFlashUsesTheFiredBitAndOmitsMissingEXIF() throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { _ in }.cgImage
+        for (flag, fired) in [(0x18, false), (0x19, true)] {
+            let data = NSMutableData()
+            let output = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+            let metadata = [kCGImagePropertyExifDictionary: [kCGImagePropertyExifFlash: flag]]
+            CGImageDestinationAddImage(output, try XCTUnwrap(image), metadata as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(output))
+            XCTAssertEqual(ParsedExifInfo.parse(from: data as Data).flashFired, fired)
+        }
+        XCTAssertNil(ParsedExifInfo.empty.flashFired)
+    }
 
     func testCropOnlyKeepsCapturedColorsAndCameraOriginalDiscardsThem() {
         var recipe = PhotoEditRecipe()

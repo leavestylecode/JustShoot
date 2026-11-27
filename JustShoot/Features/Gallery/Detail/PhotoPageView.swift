@@ -48,7 +48,8 @@ struct PagerImage: View {
     ///    用户从 gallery 点入 detail 那一帧——gallery 的 264 已在内存里——fallback 直接复用，
     ///    立刻有图（虽糊），等 preview 解码完再升清。
     private var displayImage: UIImage? {
-        (loadsPreview ? preview ?? ImageLoader.shared.cachedPreview(for: photo.id, maxPixel: previewMaxPixel) : nil)
+        preview ?? photo.assetLocalIdentifier.flatMap { AssetImageLoader.shared.cachedPreview(id: $0, maxPixel: previewMaxPixel) }
+            ?? ImageLoader.shared.cachedPreview(for: photo.id, maxPixel: previewMaxPixel)
             ?? initialImage
             ?? asyncThumb
             ?? assetCachedThumb
@@ -95,16 +96,14 @@ struct PagerImage: View {
             }
         }
         .padding(.top, editor?.insets.top ?? 0)
-        .padding(.bottom, editor?.insets.bottom ?? 0)
+        .padding(.bottom, editor?.insets.bottom ?? (dismisser.showingInfo ? dismisser.informationInset : 0))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: dismisser.showingInfo)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor?.insets ?? .init())
         .onDisappear { preview = nil; asyncThumb = nil }
         .task(id: LoadRequest(photoID: photo.id, assetID: photo.isDeleted ? nil : photo.assetLocalIdentifier,
             attempt: loadAttempt, loadsPreview: loadsPreview)) {
-            guard loadsPreview, !photo.isDeleted else {
-                preview = nil
-                asyncThumb = nil
-                return
-            }
+            // Keep the outgoing frame until its cell leaves the screen.
+            guard loadsPreview, !photo.isDeleted else { return }
             let trace = DiagnosticTrace(id: photo.id.uuidString)
             let load = trace.span("photo_page_load", "attempt=\(loadAttempt) asset_backed=\(photo.assetLocalIdentifier != nil)")
             loadFailed = false

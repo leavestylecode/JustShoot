@@ -13,6 +13,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
     @Binding var selection: UUID?
     var previewIDs: Set<UUID> = []
     var editingID: String?
+    var onThumbnailTap: ((UUID, Int, UIImage) -> Void)?
     let configure: (Cell, PhotoGalleryCatalog.Item, Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -48,7 +49,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         view.editRevision = revision
         let index = selection.flatMap { catalog.indexByID[$0] }
         let moved = view.targetIndex != index
-        let adjacent = index.flatMap { i in view.targetIndex.map { abs(i - $0) == 1 } } ?? false
+        let hadSelection = view.targetIndex != nil
         view.targetIndex = index
         let styleChanged = style != view.style
         if styleChanged || catalogChanged {
@@ -59,7 +60,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         }
         if moved {
             // UIKit already positioned the pager when the user finished a swipe.
-            view.position(animated: adjacent && !catalogChanged && !UIAccessibility.isReduceMotionEnabled)
+            view.position(animated: hadSelection && !catalogChanged && !UIAccessibility.isReduceMotionEnabled)
         }
         guard old.editingID != editingID || edited || moved || styleChanged || catalogChanged || old.previewIDs != previewIDs else { return }
         for cell in view.visibleCells {
@@ -74,6 +75,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         var targetIndex: Int?
         var needsPosition = true
         private var lastSize = CGSize.zero
+        private weak var outgoingFrame: UIView?
 
         override func layoutSubviews() {
             if let style, !bounds.isEmpty, bounds.size != lastSize || needsPosition {
@@ -106,7 +108,29 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
                   numberOfSections > 0, targetIndex < numberOfItems(inSection: 0) else { return }
             let path = IndexPath(item: targetIndex, section: 0)
             if let frame = layoutAttributesForItem(at: path)?.frame, abs(frame.midX - bounds.midX) < 0.5 { return }
-            scrollToItem(at: path, at: .centeredHorizontally, animated: animated)
+            guard animated, style == .pages else {
+                scrollToItem(at: path, at: .centeredHorizontally, animated: animated)
+                return
+            }
+            // A strip tap can jump across hundreds of pages. Composite the visible frame
+            // over the destination without visiting intermediate cells or changing selection again.
+            let outgoing = snapshotView(afterScreenUpdates: false)
+            outgoingFrame?.removeFromSuperview()
+            scrollToItem(at: path, at: .centeredHorizontally, animated: false)
+            layoutIfNeeded()
+            guard let outgoing else { return }
+            outgoingFrame = outgoing
+            outgoing.frame = bounds
+            outgoing.isUserInteractionEnabled = false
+            outgoing.accessibilityElementsHidden = true
+            addSubview(outgoing)
+            // Fade both images over the gallery's real backdrop, including custom photo backgrounds.
+            let incoming = cellForItem(at: path)?.contentView
+            incoming?.alpha = 0
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .curveEaseInOut]) {
+                incoming?.alpha = 1
+                outgoing.alpha = 0
+            } completion: { _ in outgoing.removeFromSuperview() }
         }
     }
 
@@ -140,6 +164,11 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
 
         func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
             collectionView.deselectItem(at: indexPath, animated: false)
+            if let cell = collectionView.cellForItem(at: indexPath) as? PhotoStripCell,
+               let image = cell.displayedImage, let id = cell.photoID, id != parent.selection,
+               parent.catalog.ids.indices.contains(indexPath.item), parent.catalog.ids[indexPath.item] == id {
+                parent.onThumbnailTap?(id, cell.revision, image)
+            }
             UISelectionFeedbackGenerator().selectionChanged()
             select(indexPath)
         }
@@ -225,6 +254,7 @@ final class PhotoPageCell: UICollectionViewCell {
     }
 
     func endDisplay() {
+        contentView.layer.removeAnimation(forKey: "opacity")
         host?.willMove(toParent: nil)
         host?.view.removeFromSuperview()
         host?.removeFromParent()

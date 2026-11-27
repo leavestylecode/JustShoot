@@ -9,19 +9,22 @@ struct PhotoLookCard: View {
     let look: PhotoFilmLook
     var showsNoLUT = false
     private static let previewSize: CGFloat = 44
+    private var showsFilm: Bool { look.filmID != nil || look.filmName != nil || showsNoLUT }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            lookRow("Film LUT", name: filmName, intensity: look.filmID == nil ? nil : look.intensity) {
-                filmCover
+            if showsFilm {
+                lookRow("Film LUT", name: filmName, intensity: look.filmID == nil ? nil : look.intensity) {
+                    filmCover
+                }
             }
-            Divider()
-            lookRow("Tone Curve", name: look.curve?.label ?? String(localized: "Not recorded")) {
-                if let graph {
-                    CurveGraphView(data: graph, accent: .primary, showsGrid: true)
-                        .padding(4)
-                } else if look.curve == nil {
-                    Image(systemName: "minus").foregroundStyle(.secondary)
+            if let curve = look.curve {
+                if showsFilm { Divider() }
+                lookRow("Tone Curve", name: curve.label) {
+                    if let graph {
+                        CurveGraphView(data: graph, accent: .primary, showsGrid: true)
+                            .padding(4)
+                    }
                 }
             }
         }

@@ -2888,16 +2888,6 @@
         }
       }
     },
-    "Find in Photos" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在“照片”中查找"
-          }
-        }
-      }
-    },
     "Flash" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2911,6 +2901,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "闪光灯"
+          }
+        }
+      }
+    },
+    "Flash fired" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已闪光"
           }
         }
       }
@@ -4738,6 +4738,16 @@
         }
       }
     },
+    "No flash" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未闪光"
+          }
+        }
+      }
+    },
     "No LUT" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5199,6 +5209,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "照片信息"
+          }
+        }
+      }
+    },
+    "Photo location" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍摄位置"
           }
         }
       }
@@ -7577,16 +7597,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这张照片已在系统图库中更改。请重新打开编辑器以载入最新版本。"
-          }
-        }
-      }
-    },
-    "This photo could not be opened in Photos." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法在“照片”中打开这张照片。"
           }
         }
       }

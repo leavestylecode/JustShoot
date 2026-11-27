@@ -72,6 +72,7 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureReco
     /// 下拉退出控制器（弱引用，由 SwiftUI 层持有）。dismissPan 把竖向位移回报给它。
     private weak var dismissController: DragDismissController?
     private var dismissPan: UIPanGestureRecognizer!
+    private var handlesInformation = false
 
     init(contentView: UIView, naturalSize: CGSize, dismiss: DragDismissController) {
         self.contentView = contentView
@@ -269,12 +270,11 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureReco
     // 用户从中间起手 pan 到边缘的情况不归这里：那条路径会先 rubber-band，松手再起手才能翻——
     // 与 Photos.app 一致（边缘起手才是切页操作）。
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        // 下拉退出 pan：仅 fit 比例（未放大）+ 起手向下 + 竖向主导才启用。放大态让位给内层平移，
-        // 横向/向上手势不触发——横滑翻页与放大平移都不受影响。
+        // At fit, vertical gestures reveal information or dismiss. Zoomed photos keep their pan.
         if gestureRecognizer === dismissPan {
             guard zoomScale <= minimumZoomScale + 0.01 else { return false }
             let v = dismissPan.velocity(in: self)
-            return v.y > 0 && abs(v.y) > abs(v.x) * 1.2
+            return abs(v.y) > abs(v.x) * 1.2
         }
         let baseDecision = super.gestureRecognizerShouldBegin(gestureRecognizer)
         guard gestureRecognizer === panGestureRecognizer,
@@ -315,14 +315,22 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureReco
         switch gr.state {
         case .began:
             dismissController?.currentViewport = self
-            dismissController?.begin()
+            handlesInformation = dismissController?.showingInfo == true || gr.velocity(in: ref).y < 0
+            if !handlesInformation { dismissController?.begin() }
         case .changed:
-            dismissController?.update(gr.translation(in: ref).y)
+            if !handlesInformation { dismissController?.update(gr.translation(in: ref).y) }
         case .ended:
-            dismissController?.end(translation: gr.translation(in: ref).y,
-                                   velocity: gr.velocity(in: ref).y)
+            let distance = gr.translation(in: ref).y, velocity = gr.velocity(in: ref).y
+            if handlesInformation, let controller = dismissController {
+                let direction: CGFloat = controller.showingInfo ? 1 : -1
+                if distance * direction > 48 || (distance * direction > 8 && velocity * direction > 500) {
+                    controller.setInformationVisible(!controller.showingInfo)
+                }
+            } else {
+                dismissController?.end(translation: distance, velocity: velocity)
+            }
         case .cancelled, .failed:
-            dismissController?.end(translation: 0, velocity: 0)
+            if !handlesInformation { dismissController?.end(translation: 0, velocity: 0) }
         default:
             break
         }

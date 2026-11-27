@@ -421,12 +421,35 @@ final class PhotoDetailTransitionTests: XCTestCase {
             XCTAssertEqual((grid.collectionViewLayout as? SquareGridLayout)?.columns, 9)
             if cycle == 0 {
                 capture("gallery-expanded", window)
+                let viewport = try XCTUnwrap(visiblePhoto(in: root.view))
+                let originalHeight = viewport.bounds.height
+                let pan = GalleryTestPan()
+                func swipeVertically(_ distance: CGFloat) {
+                    pan.displacement = .zero
+                    pan.simulatedVelocity = CGPoint(x: 0, y: distance * 5)
+                    pan.simulatedState = .began
+                    _ = viewport.perform(NSSelectorFromString("handleDismissPan:"), with: pan)
+                    pan.displacement.y = distance
+                    pan.simulatedState = .ended
+                    _ = viewport.perform(NSSelectorFromString("handleDismissPan:"), with: pan)
+                }
+                swipeVertically(-120)
+                try await waitFor { viewport.window === window && viewport.bounds.height < originalHeight * 0.65 }
+                XCTAssertNil(root.presentedViewController)
+                XCTAssertEqual(navigation.viewControllers.count, stackDepth)
+                swipeVertically(120)
+                try await waitFor { self.visiblePhoto(in: root.view) === viewport && abs(viewport.bounds.height - originalHeight) < 1 }
                 let strip: UICollectionView = try XCTUnwrap(identifiedView("gallery.scrubber", in: root.view))
                 let neighbor = IndexPath(item: path.item + 2, section: 0)
                 let target = try XCTUnwrap((grid.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>)?.itemIdentifier(for: neighbor))
+                strip.delegate?.collectionView?(strip, didSelectItemAt: IndexPath(item: path.item - 2, section: 0))
+                try await Task.sleep(for: .milliseconds(35))
                 strip.delegate?.collectionView?(strip, didSelectItemAt: neighbor)
                 try await waitFor { self.visiblePhoto(in: root.view)?.photoID == target }
                 try await waitFor { (strip.cellForItem(at: neighbor)?.accessibilityTraits.contains(.selected)) == true }
+                try await Task.sleep(for: .milliseconds(250))
+                XCTAssertEqual(visiblePhoto(in: root.view)?.photoID, target)
+                XCTAssertNotNil(visiblePhoto(in: root.view)?.transitionImage)
             }
             let visible = try XCTUnwrap(visiblePhoto(in: root.view))
             XCTAssertTrue(visible.accessibilityPerformEscape())
@@ -597,7 +620,9 @@ extension PhotoDetailTransitionTests {
 @MainActor
 private final class GalleryTestPan: UIPanGestureRecognizer {
     var displacement = CGPoint.zero
+    var simulatedVelocity = CGPoint.zero
     override func translation(in view: UIView?) -> CGPoint { displacement }
+    override func velocity(in view: UIView?) -> CGPoint { simulatedVelocity }
     var simulatedState = UIGestureRecognizer.State.possible
     override var state: UIGestureRecognizer.State {
         get { simulatedState }

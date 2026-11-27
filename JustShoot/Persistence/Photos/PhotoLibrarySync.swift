@@ -70,6 +70,7 @@ final class PhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserver {
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        AssetImageLoader.shared.clearPreviewCache()
         Task { @MainActor in
             self.needsAnotherPass = true
             await self.reconcile()

@@ -1,9 +1,12 @@
+import MapKit
 import SwiftUI
 
 struct PhotoInfoPanel: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let photo: Photo
+    let onClose: () -> Void
+    @State private var location: PhotoLocation?
+    @State private var atTop = true
+    @State private var startedAtTop: Bool?
     @State private var exif: ParsedExifInfo?
     @State private var captureLook: PhotoFilmLook?
     @State private var editedLook: PhotoFilmLook?
@@ -13,12 +16,35 @@ struct PhotoInfoPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                fileHeader
+                HStack(alignment: .top) {
+                    fileHeader
+                    Spacer()
+                    Button(action: onClose) {
+                        Image(systemName: "chevron.down").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("gallery.info.close")
+                }
 
                 if let exif {
                     cameraDetails(exif)
                 } else {
                     ProgressView().frame(maxWidth: .infinity)
+                }
+
+                if let location {
+                    let coordinate = CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude)
+                    Map(initialPosition: .region(MKCoordinateRegion(center: coordinate, latitudinalMeters: 1000,
+                        longitudinalMeters: 1000)), interactionModes: []) {
+                        Marker("Photo location", coordinate: coordinate)
+                    }
+                    .frame(height: 150)
+                    .clipShape(.rect(cornerRadius: 16))
+                    .accessibilityLabel("Photo location")
+                    .accessibilityIdentifier("gallery.info.map")
+                    if let altitude = location.altitude {
+                        Text("Altitude \(String(format: "%.1f", altitude))m").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 if let editedLook {
@@ -34,31 +60,26 @@ struct PhotoInfoPanel: View {
                 } else if let captureLook, captureLook.hasRecord {
                     PhotoLookCard(look: captureLook)
                 }
-
-                if let lat = photo.latitude, let lon = photo.longitude {
-                    Label {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: String(format: "%.6f°, %.6f°", lat, lon))
-                            if let alt = photo.altitude {
-                                Text("Altitude \(String(format: "%.1f", alt))m")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    } icon: { Image(systemName: "location") }
-                    .font(.subheadline)
-                }
             }
             .frame(maxWidth: 560, alignment: .leading)
             .padding(.horizontal, 16)
-            .padding(.top, 28)
+            .padding(.top, 12)
             .padding(.bottom, 20)
             .frame(maxWidth: .infinity)
+            .onGeometryChange(for: Bool.self) { $0.frame(in: .named("photoInfoScroll")).minY >= -1 } action: { atTop = $0 }
         }
+        .coordinateSpace(name: "photoInfoScroll")
+        .simultaneousGesture(DragGesture(coordinateSpace: .global)
+            .onChanged { _ in if startedAtTop == nil { startedAtTop = atTop } }
+            .onEnded { drag in
+                defer { startedAtTop = nil }
+                if startedAtTop == true, drag.translation.height > 55, drag.translation.height > abs(drag.translation.width) {
+                    onClose()
+                }
+            })
         .scrollBounceBehavior(.basedOnSize)
         .appPageBackground(showsGradient: false)
-        .presentationDetents(horizontalSizeClass == .regular ? [.large] : [.medium, .large])
-        .presentationDragIndicator(.visible)
-        .accessibilityAction(.escape) { dismiss() }
+        .accessibilityAction(.escape, onClose)
         .task(id: PhotoFileReference(photo)) {
             let file = PhotoFileReference(photo)
             let asShot = PhotoFilmLook(filmID: photo.filmPresetName, filmName: photo.filmDisplayLabel,
@@ -70,10 +91,17 @@ struct PhotoInfoPanel: View {
             byteCount = nil
             let assetID = file.assetID
             if asShot.hasRecord || assetID == nil { captureLook = asShot }
-            if assetID != nil {
-                let name = await Task.detached(priority: .userInitiated) { file.filename() }.value
+            location = assetID == nil ? PhotoLocation(latitude: photo.latitude, longitude: photo.longitude, altitude: photo.altitude) : nil
+            if let assetID {
+                let (name, place) = await Task.detached(priority: .userInitiated) { () -> (String?, PhotoLocation?) in
+                    guard let asset = AssetImageLoader.shared.asset(id: assetID) else { return (nil, nil) }
+                    let place = asset.location.flatMap { PhotoLocation(latitude: $0.coordinate.latitude,
+                        longitude: $0.coordinate.longitude, altitude: $0.verticalAccuracy >= 0 ? $0.altitude : nil) }
+                    return (PhotoLibrary.stillFilename(of: asset), place)
+                }.value
                 guard !Task.isCancelled else { return }
                 filename = name
+                location = place
             }
             if let assetID, let info = try? await PhotoLibrary.currentFileInfo(id: assetID) {
                 guard !Task.isCancelled else { return }
@@ -94,6 +122,7 @@ struct PhotoInfoPanel: View {
                 guard !Task.isCancelled else { return }
                 byteCount = data.map { Int64($0.count) }
                 exif = info
+                if assetID == nil, location == nil { location = info.location }
                 if let localName { filename = localName }
             }
         }
@@ -132,21 +161,29 @@ struct PhotoInfoPanel: View {
         let fileSize = byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
         let settings = [info.iso, info.focalLength, info.exposureBias, info.aperture, info.shutterSpeed]
             .compactMap { $0 }.filter { $0 != unknown }
-        let hasFlash = info.flashMode != unknown
         // With sparse EXIF, use the next available fact alongside the file format.
         let heading = [camera, lens].first { !$0.isEmpty }
         let headerText = heading ?? dimensions ?? ""
         let bodyDimensions = heading == nil ? nil : dimensions
         let showsLens = !camera.isEmpty && !lens.isEmpty
         let showsFileDetails = bodyDimensions != nil || fileSize != nil
-        let hasHeader = !headerText.isEmpty || info.fileFormat != nil
-        let hasBody = showsLens || showsFileDetails || !settings.isEmpty || hasFlash
+        let hasHeader = !headerText.isEmpty || info.fileFormat != nil || info.flashFired != nil
+        let hasBody = showsLens || showsFileDetails || !settings.isEmpty
         if hasHeader || hasBody {
             VStack(alignment: .leading, spacing: 0) {
                 if hasHeader {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(verbatim: headerText).font(.body)
                         Spacer(minLength: 0)
+                        if let fired = info.flashFired {
+                            Label {
+                                if fired { Text("Flash fired") } else { Text("No flash") }
+                            } icon: {
+                                Image(systemName: fired ? "bolt.fill" : "bolt.slash")
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
                         if let format = info.fileFormat {
                             Text(verbatim: format == "JPG" ? "JPEG" : format)
                                 .font(.caption.weight(.semibold))
@@ -173,7 +210,6 @@ struct PhotoInfoPanel: View {
                         }
                         if (showsLens || showsFileDetails) && !settings.isEmpty { Divider() }
                         if !settings.isEmpty { exposureRow(settings) }
-                        if hasFlash { Text(verbatim: info.flashMode).font(.caption).foregroundStyle(.secondary) }
                     }
                     .padding(16)
                 }

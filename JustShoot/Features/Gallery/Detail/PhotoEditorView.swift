@@ -37,7 +37,7 @@ final class PhotoEditorState {
     var preview: UIImage?
     var cropImage: UIImage?
     var cropImageRecipe: PhotoEditRecipe?
-    var rendered: PhotoEditRecipe?
+    var rendered: PreviewRequest?
     var saving = false
     var failure: String?
     var confirmingDiscard = false
@@ -117,11 +117,14 @@ struct PhotoEditorActions: View {
                 Button("Reset") { editor.recipe = .init() }
             }
             Spacer()
-            if editor.saving { ProgressView() }
-            else {
-                Button(action: save) { Text("Done").fontWeight(.semibold).frame(minHeight: 44).contentShape(.rect) }
-                    .disabled(editor.session == nil || editor.rendered != editor.previewRecipe)
+            Button(action: save) {
+                Text("Done").fontWeight(.semibold)
+                    .opacity(editor.saving ? 0 : 1)
+                    .overlay { if editor.saving { ProgressView() } }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
             }
+            .disabled(editor.session == nil)
         }
         .buttonStyle(.borderless)
         .padding(.horizontal)
@@ -151,12 +154,14 @@ struct PhotoEditorActions: View {
             defer { editor.saving = false }
             do {
                 let poster: UIImage?
-                if editor.tool == .crop, let framed = editor.framedCropPreview() {
+                if editor.rendered == .init(recipe: edit, cropping: false), let preview = editor.preview {
+                    poster = preview
+                } else if let framed = editor.framedCropPreview() {
                     poster = framed
-                } else if editor.tool == .crop {
+                } else {
                     let result = try await session.preview(edit)
                     poster = UIImage(cgImage: result.image)
-                } else { poster = editor.preview }
+                }
                 try await session.save(edit)
                 onSave(poster)
             } catch { editor.failure = error.localizedDescription }
@@ -353,12 +358,12 @@ struct PhotoEditorView: View {
         // Keep the detail's already displayed, full-quality photo on first entry and after undo.
         if !cropping && edit == session.initialRecipe {
             editor.preview = nil
-            editor.rendered = edit
+            editor.rendered = request
             return
         }
         if !cropping, let framed = editor.framedCropPreview() {
             editor.preview = framed
-            editor.rendered = edit
+            editor.rendered = request
             return
         }
         do {
@@ -370,7 +375,7 @@ struct PhotoEditorView: View {
                 editor.cropImage = image
                 editor.cropImageRecipe = edit
             } else { editor.preview = image }
-            editor.rendered = edit
+            editor.rendered = request
         } catch {
             if !Task.isCancelled, editor.request == request { editor.failure = error.localizedDescription }
         }

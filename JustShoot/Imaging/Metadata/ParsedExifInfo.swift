@@ -2,14 +2,46 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+struct PhotoLocation: Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
+    let altitude: Double?
+
+    init?(latitude: Double?, longitude: Double?, altitude: Double? = nil) {
+        guard let latitude, let longitude, (-90...90).contains(latitude), (-180...180).contains(longitude) else { return nil }
+        self.latitude = latitude
+        self.longitude = longitude
+        self.altitude = altitude.flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    init?(gps: [String: Any]?) {
+        guard let gps, let lat = gps[kCGImagePropertyGPSLatitude as String] as? Double,
+              let lon = gps[kCGImagePropertyGPSLongitude as String] as? Double, lat >= 0, lon >= 0,
+              let ns = gps[kCGImagePropertyGPSLatitudeRef as String] as? String, ["N", "S"].contains(ns),
+              let ew = gps[kCGImagePropertyGPSLongitudeRef as String] as? String, ["E", "W"].contains(ew) else { return nil }
+        let altitude = gps[kCGImagePropertyGPSAltitude as String] as? Double
+        let belowSeaLevel = (gps[kCGImagePropertyGPSAltitudeRef as String] as? Int) == 1
+        self.init(latitude: ns == "S" ? -lat : lat, longitude: ew == "W" ? -lon : lon,
+                  altitude: altitude.map { belowSeaLevel ? -$0 : $0 })
+    }
+}
+
 struct ParsedExifInfo: Sendable {
     let iso: String
     let shutterSpeed: String
     let aperture: String
     let focalLength: String
     let exposureMode: String
-    let flashMode: String
-    let gpsInfo: (latitude: String, longitude: String, altitude: String)?
+    let flashFired: Bool?
+    var flashMode: String { flashFired.map { $0 ? Self.flashOnString : Self.flashOffString } ?? Self.unknownString }
+    let location: PhotoLocation?
+    var gpsInfo: (latitude: String, longitude: String, altitude: String)? {
+        location.map {
+            (String(format: "%.6f°%@", abs($0.latitude), $0.latitude < 0 ? "S" : "N"),
+             String(format: "%.6f°%@", abs($0.longitude), $0.longitude < 0 ? "W" : "E"),
+             $0.altitude.map { String(format: "%.1fm", $0) } ?? Self.unknownString)
+        }
+    }
     let deviceInfo: (make: String, model: String, software: String)?
     let lensInfo: String
     /// 像素尺寸——与其它 EXIF 字段同一次解析得到，省掉信息面板里另开一个 CGImageSource 读 blob。
@@ -32,8 +64,8 @@ struct ParsedExifInfo: Sendable {
     static var empty: ParsedExifInfo {
         ParsedExifInfo(
             iso: unknownString, shutterSpeed: unknownString, aperture: unknownString,
-            focalLength: unknownString, exposureMode: unknownString, flashMode: unknownString,
-            gpsInfo: nil, deviceInfo: nil, lensInfo: unknownLensString,
+            focalLength: unknownString, exposureMode: unknownString, flashFired: nil,
+            location: nil, deviceInfo: nil, lensInfo: unknownLensString,
             pixelWidth: nil, pixelHeight: nil
         )
     }
@@ -108,27 +140,7 @@ struct ParsedExifInfo: Sendable {
             }
         }()
 
-        // Flash
-        let flashMode: String = {
-            guard let exif,
-                  let flash = exif[kCGImagePropertyExifFlash as String] as? Int else { return unknownString }
-            return (flash & 0x01 != 0) ? flashOnString : flashOffString
-        }()
-
-        // GPS
-        let gpsInfo: (latitude: String, longitude: String, altitude: String)? = {
-            guard let gpsDict,
-                  let lat = gpsDict[kCGImagePropertyGPSLatitude as String] as? Double,
-                  let latRef = gpsDict[kCGImagePropertyGPSLatitudeRef as String] as? String,
-                  let lon = gpsDict[kCGImagePropertyGPSLongitude as String] as? Double,
-                  let lonRef = gpsDict[kCGImagePropertyGPSLongitudeRef as String] as? String else { return nil }
-            let altitude = gpsDict[kCGImagePropertyGPSAltitude as String] as? Double ?? 0
-            return (
-                latitude: String(format: "%.6f°%@", lat, latRef),
-                longitude: String(format: "%.6f°%@", lon, lonRef),
-                altitude: String(format: "%.1fm", altitude)
-            )
-        }()
+        let flashFired = (exif?[kCGImagePropertyExifFlash as String] as? Int).map { $0 & 1 != 0 }
 
         // Device
         let deviceInfo: (make: String, model: String, software: String)? = {
@@ -156,8 +168,8 @@ struct ParsedExifInfo: Sendable {
 
         return ParsedExifInfo(
             iso: iso, shutterSpeed: shutterSpeed, aperture: aperture,
-            focalLength: focalLength, exposureMode: exposureMode, flashMode: flashMode,
-            gpsInfo: gpsInfo, deviceInfo: deviceInfo, lensInfo: lensInfo,
+            focalLength: focalLength, exposureMode: exposureMode, flashFired: flashFired,
+            location: PhotoLocation(gps: gpsDict), deviceInfo: deviceInfo, lensInfo: lensInfo,
             pixelWidth: pixelWidth, pixelHeight: pixelHeight,
             fileFormat: CGImageSourceGetType(imageSource).flatMap { UTType($0 as String)?.preferredFilenameExtension?.uppercased() },
             exposureBias: (exif?[kCGImagePropertyExifExposureBiasValue as String] as? NSNumber).map {

@@ -90,44 +90,6 @@ enum PhotoLibrary {
         return options
     }
 
-    static func navigationURL(for assetID: String) -> URL? {
-        // Older Photos versions can show an empty filename search even for a local asset.
-        if #unavailable(iOS 18), let asset = AssetImageLoader.shared.asset(id: assetID) {
-            let collections = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
-            for index in 0..<collections.count {
-                let album = collections.object(at: index)
-                if album.localizedTitle == albumTitle || album.localizedTitle == legacyAlbumTitle,
-                   let url = albumURL(albumID: album.localIdentifier, assetID: assetID) {
-                    return url
-                }
-            }
-        }
-        return stillFilename(id: assetID).flatMap(searchURL(filename:))
-    }
-
-    static func albumURL(albumID: String, assetID: String) -> URL? {
-        // PhotoKit identifiers currently start with a UUID. Fall back to a filename
-        // search if Photos supplies an identifier in a different format.
-        guard let album = albumID.split(separator: "/").first.flatMap({ UUID(uuidString: String($0)) }),
-              let asset = assetID.split(separator: "/").first.flatMap({ UUID(uuidString: String($0)) }) else { return nil }
-        var url = URLComponents()
-        url.scheme = "photos-navigation"
-        url.host = "album"
-        url.queryItems = [URLQueryItem(name: "uuid", value: album.uuidString),
-                          URLQueryItem(name: "revealassetuuid", value: asset.uuidString)]
-        return url.url
-    }
-
-    static func searchURL(filename: String) -> URL? {
-        let stem = (filename as NSString).deletingPathExtension
-        guard !stem.isEmpty else { return nil }
-        var url = URLComponents()
-        url.scheme = "photos-navigation"
-        url.host = "search"
-        url.queryItems = [URLQueryItem(name: "searchTerm", value: stem)]
-        return url.url
-    }
-
     /// Read the actual current file. PHImageManager can supply a resized/re-encoded
     /// display derivative that has the right pixels but fewer EXIF fields after an edit.
     static func currentFileInfo(id: String) async throws -> (exif: ParsedExifInfo, bytes: Int64?, adjustment: PhotoLookAdjustment?) {
@@ -146,8 +108,12 @@ enum PhotoLibrary {
     }
 
     static func stillFilename(id: String) -> String? {
-        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
-              let resource = PHAssetResource.assetResources(for: asset).first(where: {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return nil }
+        return stillFilename(of: asset)
+    }
+
+    static func stillFilename(of asset: PHAsset) -> String? {
+        guard let resource = PHAssetResource.assetResources(for: asset).first(where: {
                   $0.type == .photo || $0.type == .photoProxy
               }) else { return nil }
         if #available(iOS 27, *) { return resource.filename }

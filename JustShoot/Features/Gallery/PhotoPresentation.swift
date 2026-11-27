@@ -12,7 +12,7 @@ extension Photo {
 }
 
 extension PhotoFilmLook {
-    /// The information sheet shows the most recent choice for each control.
+    /// The information panel shows the most recent choice for each control.
     /// A baked exposure still supplies any color controls the editor left untouched.
     func displayed(over capture: PhotoFilmLook?) -> PhotoFilmLook {
         guard let capture else { return self }
@@ -22,7 +22,7 @@ extension PhotoFilmLook {
             result.filmName = capture.filmName
             result.intensity = capture.intensity
         }
-        if curve == .preset(.none) { result.curve = capture.curve }
+        if curve == .preset(.none), let capturedCurve = capture.curve { result.curve = capturedCurve }
         return result
     }
 }

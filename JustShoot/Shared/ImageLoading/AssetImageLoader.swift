@@ -9,12 +9,16 @@ final class AssetImageLoader: @unchecked Sendable {
     private let manager = PHCachingImageManager()
     private let versions = OSAllocatedUnfairLock(initialState: [String: UInt64]())
     private let cache = NSCache<NSString, UIImage>()
+    private let previews = NSCache<NSString, UIImage>()
+    private let previewGeneration = OSAllocatedUnfairLock(initialState: UInt64(0))
 
     private init() {
         // Nine-column grids can show more than 120 small thumbnails at once.
         cache.countLimit = 360
         let mem = Int(ProcessInfo.processInfo.physicalMemory)
         cache.totalCostLimit = min(128 * 1024 * 1024, mem / 32)
+        previews.countLimit = 3
+        previews.totalCostLimit = min(64 * 1024 * 1024, mem / 64)
     }
 
     private func cost(_ image: UIImage) -> Int {
@@ -26,7 +30,7 @@ final class AssetImageLoader: @unchecked Sendable {
         PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
     }
 
-    private func thumbnailKey(id: String, maxPixel: Int) -> NSString {
+    private func cacheKey(id: String, maxPixel: Int) -> NSString {
         let version = versions.withLock { $0[id, default: 0] }
         return "\(id)_\(version)_\(maxPixel)" as NSString
     }
@@ -37,14 +41,14 @@ final class AssetImageLoader: @unchecked Sendable {
 
     /// 同步查内存缓存（不发起请求）。命中即零延迟。
     func cachedThumbnail(id: String, maxPixel: Int) -> UIImage? {
-        cache.object(forKey: thumbnailKey(id: id, maxPixel: maxPixel))
+        cache.object(forKey: cacheKey(id: id, maxPixel: maxPixel))
     }
 
     /// Keep the entire composition in the thumbnail. The grid crops it for display
     /// and the viewer can reveal its edges before the full preview arrives.
     func thumbnail(id: String, maxPixel: Int, trace: DiagnosticTrace? = nil,
                    onDegraded: (@Sendable (UIImage) -> Void)? = nil) async -> UIImage? {
-        let key = thumbnailKey(id: id, maxPixel: maxPixel)
+        let key = cacheKey(id: id, maxPixel: maxPixel)
         if let cached = cache.object(forKey: key) { return cached }
         let img = await requestImage(id: id, targetSize: CGSize(width: maxPixel, height: maxPixel),
                                      contentMode: .aspectFit, resize: .fast, trace: trace, kind: "thumbnail",
@@ -55,8 +59,28 @@ final class AssetImageLoader: @unchecked Sendable {
 
     /// async 单发大图预览。aspectFit + exact 精确缩放。
     func preview(id: String, maxPixel: Int, trace: DiagnosticTrace? = nil) async -> UIImage? {
-        await requestImage(id: id, targetSize: CGSize(width: maxPixel, height: maxPixel),
+        let key = cacheKey(id: id, maxPixel: maxPixel) as String
+        let generation = previewGeneration.withLock { $0 }
+        if let image = previews.object(forKey: key as NSString) { return image }
+        let image = await requestImage(id: id, targetSize: CGSize(width: maxPixel, height: maxPixel),
                            contentMode: .aspectFit, resize: .exact, trace: trace, kind: "preview")
+        if let image, !Task.isCancelled {
+            previewGeneration.withLock {
+                if $0 == generation { previews.setObject(image, forKey: key as NSString, cost: cost(image)) }
+            }
+        }
+        return image
+    }
+
+    func cachedPreview(id: String, maxPixel: Int) -> UIImage? {
+        previews.object(forKey: cacheKey(id: id, maxPixel: maxPixel))
+    }
+
+    func clearPreviewCache() {
+        previewGeneration.withLock {
+            $0 &+= 1
+            previews.removeAllObjects()
+        }
     }
 
     private func requestImage(id: String, targetSize: CGSize, contentMode: PHImageContentMode,
@@ -178,6 +202,7 @@ final class AssetImageLoader: @unchecked Sendable {
 
     func clearCache() {
         cache.removeAllObjects()
+        clearPreviewCache()
         manager.stopCachingImagesForAllAssets()
     }
 }

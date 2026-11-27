@@ -205,9 +205,12 @@ enum PhotoLookAdjustment: Sendable {
     /// A crop-only edit keeps the captured color. A camera-original edit replaces it.
     func looks(asShot: PhotoFilmLook) -> (capture: PhotoFilmLook?, edit: PhotoFilmLook?) {
         switch self {
-        case .capture(let look): return (look, nil)
+        case .capture(var look):
+            look.curve = look.curve ?? asShot.curve
+            return (look, nil)
         case .edit(let adjustment):
-            let base = adjustment.captureLook ?? asShot
+            var base = adjustment.captureLook ?? asShot
+            base.curve = base.curve ?? asShot.curve
             let recipe = adjustment.recipe
             guard recipe.useCameraOriginal || recipe.filmID != nil || recipe.curve != .preset(.none)
             else { return (base, nil) }

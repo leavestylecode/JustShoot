@@ -119,23 +119,4 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertEqual(try pixel(edit)[3], 255)
     }
 
-    func testPhotosAlbumLinkUsesTheCollectionAndAssetUUIDs() throws {
-        let album = UUID()
-        let asset = UUID()
-        let url = try XCTUnwrap(PhotoLibrary.albumURL(albumID: "\(album)/L0/040", assetID: "\(asset)/L0/001"))
-        XCTAssertEqual(url.host, "album")
-        XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, [
-            URLQueryItem(name: "uuid", value: album.uuidString),
-            URLQueryItem(name: "revealassetuuid", value: asset.uuidString)
-        ])
-        XCTAssertNil(PhotoLibrary.albumURL(albumID: "unknown", assetID: asset.uuidString))
-        XCTAssertNil(PhotoLibrary.albumURL(albumID: album.uuidString, assetID: ""))
-    }
-
-    func testPhotosSearchEncodesTheFilenameAsOneQueryValue() throws {
-        let url = try XCTUnwrap(PhotoLibrary.searchURL(filename: "A & B#1.HEIC"))
-        XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-                       [URLQueryItem(name: "searchTerm", value: "A & B#1")])
-        XCTAssertNil(PhotoLibrary.searchURL(filename: ""))
-    }
 }
