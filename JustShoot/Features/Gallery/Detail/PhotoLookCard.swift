@@ -5,7 +5,7 @@ struct PhotoLookCard: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.modelContext) private var modelContext
     @State private var catalogName: String?
-    @State private var graph: CurvePreviewData?
+    @State private var graph: FilmCurve?
     let look: PhotoFilmLook
     var showsNoLUT = false
     private static let previewSize: CGFloat = 44
@@ -22,8 +22,7 @@ struct PhotoLookCard: View {
                 if showsFilm { Divider() }
                 lookRow("Tone Curve", name: curve.label) {
                     if let graph {
-                        CurveGraphView(data: graph, accent: .primary, showsGrid: true)
-                            .padding(4)
+                        PhotoCurveThumbnail(curve: graph)
                     }
                 }
             }
@@ -33,7 +32,7 @@ struct PhotoLookCard: View {
         .task(id: look.curve) {
             graph = nil
             guard let curve = look.curve else { return }
-            let data = await Task.detached(priority: .userInitiated) { curve.resolved.previewData }.value
+            let data = await Task.detached(priority: .userInitiated) { curve.resolved }.value
             if !Task.isCancelled { graph = data }
         }
         .task(id: look.customID) {

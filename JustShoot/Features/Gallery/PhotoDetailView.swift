@@ -21,7 +21,8 @@ import os
     /// 是否正在下拉。驱动 chrome（导航栏/工具栏/scrubber/角标）的隐藏。
     var dragging = false
     private(set) var showingInfo = false
-    var informationInset: CGFloat = 0
+    var loadsLocationMap = false
+    @ObservationIgnored weak var informationScroll: PhotoInformationScrollView?
     var chromeHidden = false
     /// 触发实际关闭（PhotoDetailView 在 onAppear 注入 `dismiss()`）。
     @ObservationIgnored var onDismiss: (() -> Void)?
@@ -45,8 +46,15 @@ import os
     }
 
     func setInformationVisible(_ visible: Bool) {
+        if visible, let viewport = currentViewport, viewport.zoomScale > viewport.minimumZoomScale {
+            viewport.setZoomScale(viewport.minimumZoomScale, animated: false)
+        }
+        informationScroll?.reveal(visible)
+    }
+
+    func informationDidScroll(visible: Bool) {
         showingInfo = visible
-        chromeHidden = false
+        if visible { chromeHidden = false } else { loadsLocationMap = false }
     }
 
     func toggleChrome() {
@@ -236,30 +244,33 @@ struct PhotoDetailView: View {
     }
 
     private var viewer: some View {
-        GeometryReader { geometry in
-            let infoHeight = geometry.size.height * 0.55
-            ZStack(alignment: .bottom) {
-                AppPageBackground(showsGradient: false)
-                    .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
-                photoSurface
-                if let editor {
-                    editorControls(editor)
-                        .id(ObjectIdentifier(editor))
-                        .transition(.opacity)
-                } else if dismisser.showingInfo, let photo = currentPhoto {
-                    PhotoInfoPanel(photo: photo) { dismisser.setInformationVisible(false) }
-                        .id(photo.id)
-                        .frame(height: infoHeight)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else {
-                    detailControls.transition(.opacity)
-                }
+        ZStack(alignment: .bottom) {
+            AppPageBackground(showsGradient: false)
+                .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
+            PhotoInformationScroll(dismisser: dismisser, browsing: editor == nil, page: photoSurface,
+                information: informationContent)
+                .ignoresSafeArea()
+            if let editor {
+                editorControls(editor)
+                    .id(ObjectIdentifier(editor))
+                    .transition(.opacity)
+            } else {
+                detailControls.transition(.opacity)
             }
-            .onChange(of: infoHeight + geometry.safeAreaInsets.bottom, initial: true) { _, inset in
-                dismisser.informationInset = inset
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: dismisser.showingInfo)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor != nil)
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor != nil)
+    }
+
+    @ViewBuilder private var informationContent: some View {
+        if dismisser.showingInfo, let photo = currentPhoto {
+            PhotoInfoPanel(photo: photo, loadsLocationMap: dismisser.loadsLocationMap,
+                poster: dismisser.currentViewport?.photoID == photo.id ? dismisser.currentViewport?.transitionImage : nil) { dismisser.setInformationVisible(false) }
+                .id(photo.id)
+                .padding(.bottom, 36)
+                .environment(\.modelContext, modelContext)
+                .frame(maxHeight: .infinity, alignment: .top)
+        } else {
+            Color.clear.accessibilityHidden(true)
         }
     }
 
@@ -312,7 +323,7 @@ struct PhotoDetailView: View {
         .padding(.vertical, 4)
         .background(alignment: .bottom) { controlGradient }
         .modifier(GalleryControlsVisibility(controller: dismisser,
-            viewing: (galleryExpansion?.phase ?? .viewing) == .viewing))
+            viewing: (galleryExpansion?.phase ?? .viewing) == .viewing && !dismisser.showingInfo))
     }
 
     private var photoSurface: some View {

@@ -22,6 +22,7 @@ struct PhotoEditFilmStrip: View {
                         choice(film.id, title: title, label: film.displayName) {
                             FilmSourceCoverThumbnail(source: film)
                         } action: {
+                            if recipe.filmID != film.id { recipe.intensity = 1 }
                             recipe.filmID = film.id
                             recipe.useCameraOriginal = hasCameraOriginal
                         }

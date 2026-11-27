@@ -96,8 +96,7 @@ struct PagerImage: View {
             }
         }
         .padding(.top, editor?.insets.top ?? 0)
-        .padding(.bottom, editor?.insets.bottom ?? (dismisser.showingInfo ? dismisser.informationInset : 0))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: dismisser.showingInfo)
+        .padding(.bottom, editor?.insets.bottom ?? 0)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor?.insets ?? .init())
         .onDisappear { preview = nil; asyncThumb = nil }
         .task(id: LoadRequest(photoID: photo.id, assetID: photo.isDeleted ? nil : photo.assetLocalIdentifier,

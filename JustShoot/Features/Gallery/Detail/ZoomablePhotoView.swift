@@ -72,7 +72,6 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureReco
     /// 下拉退出控制器（弱引用，由 SwiftUI 层持有）。dismissPan 把竖向位移回报给它。
     private weak var dismissController: DragDismissController?
     private var dismissPan: UIPanGestureRecognizer!
-    private var handlesInformation = false
 
     init(contentView: UIView, naturalSize: CGSize, dismiss: DragDismissController) {
         self.contentView = contentView
@@ -274,7 +273,7 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureReco
         if gestureRecognizer === dismissPan {
             guard zoomScale <= minimumZoomScale + 0.01 else { return false }
             let v = dismissPan.velocity(in: self)
-            return abs(v.y) > abs(v.x) * 1.2
+            return dismissController?.showingInfo != true && v.y > abs(v.x) * 1.2
         }
         let baseDecision = super.gestureRecognizerShouldBegin(gestureRecognizer)
         guard gestureRecognizer === panGestureRecognizer,
@@ -315,22 +314,13 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureReco
         switch gr.state {
         case .began:
             dismissController?.currentViewport = self
-            handlesInformation = dismissController?.showingInfo == true || gr.velocity(in: ref).y < 0
-            if !handlesInformation { dismissController?.begin() }
+            dismissController?.begin()
         case .changed:
-            if !handlesInformation { dismissController?.update(gr.translation(in: ref).y) }
+            dismissController?.update(gr.translation(in: ref).y)
         case .ended:
-            let distance = gr.translation(in: ref).y, velocity = gr.velocity(in: ref).y
-            if handlesInformation, let controller = dismissController {
-                let direction: CGFloat = controller.showingInfo ? 1 : -1
-                if distance * direction > 48 || (distance * direction > 8 && velocity * direction > 500) {
-                    controller.setInformationVisible(!controller.showingInfo)
-                }
-            } else {
-                dismissController?.end(translation: distance, velocity: velocity)
-            }
+            dismissController?.end(translation: gr.translation(in: ref).y, velocity: gr.velocity(in: ref).y)
         case .cancelled, .failed:
-            if !handlesInformation { dismissController?.end(translation: 0, velocity: 0) }
+            dismissController?.end(translation: 0, velocity: 0)
         default:
             break
         }

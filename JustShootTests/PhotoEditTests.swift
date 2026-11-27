@@ -4,6 +4,15 @@ import XCTest
 @testable import JustShoot
 
 final class PhotoEditTests: XCTestCase {
+    @MainActor func testAdjustmentTracksRoundToTheirDisplayedStepsAndStayInRange() {
+        XCTAssertEqual(PhotoAdjustmentSlider.Kind.exposure.quantize(0.26), 0.3)
+        XCTAssertEqual(PhotoAdjustmentSlider.Kind.exposure.quantize(-4), -3)
+        XCTAssertEqual(PhotoAdjustmentSlider.Kind.hue.quantize(-45.6), -46)
+        XCTAssertEqual(PhotoAdjustmentSlider.Kind.hue.quantize(181), 180)
+        XCTAssertEqual(PhotoAdjustmentSlider.Kind.tint.quantize(2.8), 3)
+        XCTAssertEqual(PhotoAdjustmentSlider.Kind.tint.quantize(-110), -100)
+    }
+
     func testCropUsesTopLeftAnchorsAndIntegerPixelsAtEveryRotation() throws {
         let extent = CGRect(x: -10, y: 20, width: 301, height: 200)
         var recipe = PhotoEditRecipe()

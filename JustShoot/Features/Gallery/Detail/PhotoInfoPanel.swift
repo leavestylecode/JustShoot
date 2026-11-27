@@ -1,12 +1,11 @@
-import MapKit
 import SwiftUI
 
 struct PhotoInfoPanel: View {
     let photo: Photo
+    let loadsLocationMap: Bool
+    let poster: UIImage?
     let onClose: () -> Void
     @State private var location: PhotoLocation?
-    @State private var atTop = true
-    @State private var startedAtTop: Bool?
     @State private var exif: ParsedExifInfo?
     @State private var captureLook: PhotoFilmLook?
     @State private var editedLook: PhotoFilmLook?
@@ -14,71 +13,54 @@ struct PhotoInfoPanel: View {
     @State private var byteCount: Int64?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top) {
-                    fileHeader
-                    Spacer()
-                    Button(action: onClose) {
-                        Image(systemName: "chevron.down").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Close")
-                    .accessibilityIdentifier("gallery.info.close")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top) {
+                fileHeader
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "chevron.down").frame(width: 44, height: 44)
                 }
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("gallery.info.close")
+            }
 
-                if let exif {
-                    cameraDetails(exif)
+            if let exif {
+                cameraDetails(exif)
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+
+            if let location {
+                if loadsLocationMap {
+                    PhotoLocationMap(location: location, poster: poster)
                 } else {
-                    ProgressView().frame(maxWidth: .infinity)
+                    RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
+                        .frame(height: PhotoLocationMap.height).accessibilityHidden(true)
                 }
-
-                if let location {
-                    let coordinate = CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude)
-                    Map(initialPosition: .region(MKCoordinateRegion(center: coordinate, latitudinalMeters: 1000,
-                        longitudinalMeters: 1000)), interactionModes: []) {
-                        Marker("Photo location", coordinate: coordinate)
-                    }
-                    .frame(height: 150)
-                    .clipShape(.rect(cornerRadius: 16))
-                    .accessibilityLabel("Photo location")
-                    .accessibilityIdentifier("gallery.info.map")
-                    if let altitude = location.altitude {
-                        Text("Altitude \(String(format: "%.1f", altitude))m").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-
-                if let editedLook {
-                    PhotoLookCard(look: editedLook.displayed(over: captureLook),
-                                  showsNoLUT: editedLook.filmID == nil && captureLook == nil)
-                    if let captureLook, captureLook.hasRecord {
-                        DisclosureGroup("As Shot") {
-                            PhotoLookCard(look: captureLook).padding(.top, 8)
-                        }
-                        .font(.subheadline)
-                        .tint(.secondary)
-                    }
-                } else if let captureLook, captureLook.hasRecord {
-                    PhotoLookCard(look: captureLook)
+                if let altitude = location.altitude {
+                    Text("Altitude \(String(format: "%.1f", altitude))m").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: 560, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity)
-            .onGeometryChange(for: Bool.self) { $0.frame(in: .named("photoInfoScroll")).minY >= -1 } action: { atTop = $0 }
-        }
-        .coordinateSpace(name: "photoInfoScroll")
-        .simultaneousGesture(DragGesture(coordinateSpace: .global)
-            .onChanged { _ in if startedAtTop == nil { startedAtTop = atTop } }
-            .onEnded { drag in
-                defer { startedAtTop = nil }
-                if startedAtTop == true, drag.translation.height > 55, drag.translation.height > abs(drag.translation.width) {
-                    onClose()
+
+            if let editedLook {
+                PhotoLookCard(look: editedLook.displayed(over: captureLook),
+                              showsNoLUT: editedLook.filmID == nil && captureLook == nil)
+                if let captureLook, captureLook.hasRecord {
+                    DisclosureGroup("As Shot") {
+                        PhotoLookCard(look: captureLook).padding(.top, 8)
+                    }
+                    .font(.subheadline)
+                    .tint(.secondary)
                 }
-            })
-        .scrollBounceBehavior(.basedOnSize)
-        .appPageBackground(showsGradient: false)
+            } else if let captureLook, captureLook.hasRecord {
+                PhotoLookCard(look: captureLook)
+            }
+        }
+        .frame(maxWidth: 560, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity)
         .accessibilityAction(.escape, onClose)
         .task(id: PhotoFileReference(photo)) {
             let file = PhotoFileReference(photo)
@@ -176,13 +158,9 @@ struct PhotoInfoPanel: View {
                         Text(verbatim: headerText).font(.body)
                         Spacer(minLength: 0)
                         if let fired = info.flashFired {
-                            Label {
-                                if fired { Text("Flash fired") } else { Text("No flash") }
-                            } icon: {
-                                Image(systemName: fired ? "bolt.fill" : "bolt.slash")
-                            }
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: fired ? "bolt.fill" : "bolt.slash")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .accessibilityLabel(fired ? Text("Flash fired") : Text("No flash"))
                         }
                         if let format = info.fileFormat {
                             Text(verbatim: format == "JPG" ? "JPEG" : format)

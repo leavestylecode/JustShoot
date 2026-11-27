@@ -423,22 +423,21 @@ final class PhotoDetailTransitionTests: XCTestCase {
                 capture("gallery-expanded", window)
                 let viewport = try XCTUnwrap(visiblePhoto(in: root.view))
                 let originalHeight = viewport.bounds.height
-                let pan = GalleryTestPan()
-                func swipeVertically(_ distance: CGFloat) {
-                    pan.displacement = .zero
-                    pan.simulatedVelocity = CGPoint(x: 0, y: distance * 5)
-                    pan.simulatedState = .began
-                    _ = viewport.perform(NSSelectorFromString("handleDismissPan:"), with: pan)
-                    pan.displacement.y = distance
-                    pan.simulatedState = .ended
-                    _ = viewport.perform(NSSelectorFromString("handleDismissPan:"), with: pan)
-                }
-                swipeVertically(-120)
-                try await waitFor { viewport.window === window && viewport.bounds.height < originalHeight * 0.65 }
+                let scroll: PhotoInformationScrollView = try XCTUnwrap(identifiedView("gallery.information.scroll", in: root.view))
+                let origin = viewport.convert(viewport.bounds, to: window).midY
+                scroll.reveal(true)
+                try await waitFor { abs(scroll.contentOffset.y - scroll.revealOffset) < 1 }
+                let revealed = viewport.convert(viewport.bounds, to: window).midY
+                XCTAssertLessThan(revealed, origin)
+                XCTAssertEqual(viewport.bounds.height, originalHeight, accuracy: 1)
+                let dy: CGFloat = 70
+                scroll.contentOffset.y += dy
+                XCTAssertEqual(viewport.convert(viewport.bounds, to: window).midY, revealed - dy, accuracy: 1)
                 XCTAssertNil(root.presentedViewController)
                 XCTAssertEqual(navigation.viewControllers.count, stackDepth)
-                swipeVertically(120)
-                try await waitFor { self.visiblePhoto(in: root.view) === viewport && abs(viewport.bounds.height - originalHeight) < 1 }
+                scroll.reveal(false)
+                try await waitFor { self.visiblePhoto(in: root.view) === viewport && scroll.contentOffset.y < 1 }
+                XCTAssertEqual(viewport.convert(viewport.bounds, to: window).midY, origin, accuracy: 1)
                 let strip: UICollectionView = try XCTUnwrap(identifiedView("gallery.scrubber", in: root.view))
                 let neighbor = IndexPath(item: path.item + 2, section: 0)
                 let target = try XCTUnwrap((grid.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>)?.itemIdentifier(for: neighbor))
@@ -620,9 +619,7 @@ extension PhotoDetailTransitionTests {
 @MainActor
 private final class GalleryTestPan: UIPanGestureRecognizer {
     var displacement = CGPoint.zero
-    var simulatedVelocity = CGPoint.zero
     override func translation(in view: UIView?) -> CGPoint { displacement }
-    override func velocity(in view: UIView?) -> CGPoint { simulatedVelocity }
     var simulatedState = UIGestureRecognizer.State.possible
     override var state: UIGestureRecognizer.State {
         get { simulatedState }

@@ -77,6 +77,14 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         private var lastSize = CGSize.zero
         private weak var outgoingFrame: UIView?
 
+        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            if gesture === panGestureRecognizer, style == .pages {
+                let velocity = panGestureRecognizer.velocity(in: self)
+                if abs(velocity.y) > abs(velocity.x) { return false }
+            }
+            return super.gestureRecognizerShouldBegin(gesture)
+        }
+
         override func layoutSubviews() {
             if let style, !bounds.isEmpty, bounds.size != lastSize || needsPosition {
                 lastSize = bounds.size
