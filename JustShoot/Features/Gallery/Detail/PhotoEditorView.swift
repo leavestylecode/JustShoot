@@ -2,15 +2,13 @@ import SwiftData
 import SwiftUI
 
 enum PhotoEditTool: CaseIterable {
-    case film, curve, hue, tint, exposure, crop
+    case film, curve, adjustments, crop
 
     var label: LocalizedStringKey {
         switch self {
         case .film: "Film LUT"
         case .curve: "Tone Curve"
-        case .hue: "Hue"
-        case .tint: "Tint"
-        case .exposure: "Exposure compensation"
+        case .adjustments: "Adjust"
         case .crop: "Crop"
         }
     }
@@ -19,9 +17,7 @@ enum PhotoEditTool: CaseIterable {
         switch self {
         case .film: "camera.filters"
         case .curve: "point.topleft.down.to.point.bottomright.curvepath"
-        case .hue: "circle.lefthalf.filled"
-        case .tint: "eyedropper"
-        case .exposure: "plusminus.circle"
+        case .adjustments: "slider.horizontal.3"
         case .crop: "crop"
         }
     }
@@ -170,6 +166,8 @@ struct PhotoEditorActions: View {
 
 /// Controls for the current gallery page. The page owns the image viewport for both modes.
 struct PhotoEditorView: View {
+    private enum Adjustment { case hue, tint, exposure }
+
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Query(sort: \CustomLUT.displayName) private var customLUTs: [CustomLUT]
     @Bindable var editor: PhotoEditorState
@@ -179,6 +177,7 @@ struct PhotoEditorView: View {
     @State private var definitions: [String: PhotoEditCurve] = [:]
     @State private var editingPoints = false
     @State private var selectedPoint: Int?
+    @State private var selectedAdjustment = Adjustment.hue
 
     var body: some View {
         VStack(spacing: 2) {
@@ -268,12 +267,25 @@ struct PhotoEditorView: View {
                 } label: { Image(systemName: editingPoints ? "checkmark" : "pencil").frame(width: 44, height: 44) }
                 .accessibilityLabel(editingPoints ? Text("Done") : Text("Custom curve"))
             }
-        case .hue:
-            adjustment("Hue", value: $editor.recipe.hue, range: -180...180, step: 1, unit: "°")
-        case .tint:
-            adjustment("Tint", value: $editor.recipe.tint, range: -100...100, step: 1)
-        case .exposure:
-            adjustment("Exposure compensation", value: $editor.recipe.exposure, range: -3...3, step: 0.1, unit: " EV")
+        case .adjustments:
+            VStack(spacing: 4) {
+                Picker("Adjust", selection: $selectedAdjustment) {
+                    Text("Hue").tag(Adjustment.hue)
+                    Text("Tint").tag(Adjustment.tint)
+                    Text("Exposure").tag(Adjustment.exposure)
+                }
+                .pickerStyle(.segmented)
+
+                switch selectedAdjustment {
+                case .hue:
+                    adjustment("Hue", value: $editor.recipe.hue, range: -180...180, step: 1, unit: "°")
+                case .tint:
+                    adjustment("Tint", value: $editor.recipe.tint, range: -100...100, step: 1)
+                case .exposure:
+                    adjustment("Exposure compensation", value: $editor.recipe.exposure, range: -3...3, step: 0.1, unit: " EV")
+                }
+            }
+            .padding(.horizontal, 24)
         case .crop:
             VStack(spacing: 2) {
                 HStack {
@@ -294,15 +306,16 @@ struct PhotoEditorView: View {
 
     private func adjustment(_ label: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>,
                             step: Double, unit: String = "") -> some View {
-        VStack {
-            HStack {
-                Text(label)
-                Spacer()
-                Text(verbatim: value.wrappedValue.formatted(.number.precision(.fractionLength(0...1))) + unit).monospacedDigit()
-            }
-            Slider(value: value, in: range, step: step).accessibilityLabel(label)
+        let reading = Text(verbatim: value.wrappedValue.formatted(.number.precision(.fractionLength(0...1))) + unit)
+        return HStack {
+            Slider(value: value, in: range, step: step)
+                .accessibilityLabel(label)
+                .accessibilityValue(reading)
+            reading.monospacedDigit()
+                .frame(minWidth: 58, alignment: .trailing)
+                .accessibilityHidden(true)
         }
-        .font(.subheadline).padding(.horizontal, 24)
+        .font(.subheadline)
     }
 
     private func installCurve(_ definition: PhotoEditCurve) {

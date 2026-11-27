@@ -404,6 +404,16 @@
         }
       }
     },
+    "Adjust" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整"
+          }
+        }
+      }
+    },
     "Adjust color temperature" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2419,6 +2429,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "导出原片"
+          }
+        }
+      }
+    },
+    "Exposure" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "曝光补偿"
           }
         }
       }
