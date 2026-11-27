@@ -145,7 +145,7 @@ private struct GalleryFixture: View {
     var body: some View {
         NavigationStack {
             GeometryReader { geometry in
-                PhotoGridView(photos: [photo],
+                PhotoGridView(catalog: PhotoGalleryCatalog([photo]),
                     defaultColumns: SquareGridLayout.defaultColumns(forWidth: geometry.size.width,
                         isRegular: true),
                     zoomColumns: .constant(0),

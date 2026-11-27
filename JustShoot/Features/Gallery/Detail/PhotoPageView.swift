@@ -47,10 +47,10 @@ struct PagerImage: View {
     ///    立刻有图（虽糊），等 preview 解码完再升清。
     private var displayImage: UIImage? {
         (loadsPreview ? preview ?? ImageLoader.shared.cachedPreview(for: photo.id, maxPixel: previewMaxPixel) : nil)
+            ?? initialImage
             ?? asyncThumb
             ?? assetCachedThumb
             ?? ImageLoader.shared.anyCachedThumbnail(for: photo.id)
-            ?? initialImage
     }
 
     /// 资产路径的同步首帧探测：grid/scrubber 已把 placeholder 尺寸缩略图写进 AssetImageLoader
@@ -79,7 +79,7 @@ struct PagerImage: View {
                     loadAttempt: $loadAttempt
                 )
             } else if let image = displayImage {
-                ZoomablePhotoView(image: image, isCurrent: isCurrent, dismisser: dismisser)
+                ZoomablePhotoView(image: image, photoID: photo.id, isCurrent: isCurrent, dismisser: dismisser)
             } else if loadFailed {
                 PhotoLoadRetry(label: "Unable to load photo") { loadAttempt += 1 }
             } else {
@@ -146,12 +146,10 @@ private struct LivePhotoPage: View {
             if let livePhoto {
                 // 可缩放 Live Photo：放进通用 ZoomingScrollView（双指缩放/双击/平移），PHLivePhotoView
                 // 自带的长按播放照常。使用 Live Photo 自身尺寸，不依赖静态占位图加载成功。
-                ZoomableLivePhotoView(livePhoto: livePhoto, naturalSize: livePhoto.size, isCurrent: isCurrent, dismisser: dismisser)
+                ZoomableLivePhotoView(livePhoto: livePhoto, photoID: photo.id, poster: fallback,
+                    naturalSize: livePhoto.size, isCurrent: isCurrent, dismisser: dismisser)
             } else if let fallback {
-                Image(uiImage: fallback)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZoomablePhotoView(image: fallback, photoID: photo.id, isCurrent: isCurrent, dismisser: dismisser)
                 if isCurrent, liveLoadFailed {
                     PhotoLoadRetry(label: "Unable to load Live Photo") { loadAttempt += 1 }
                     .frame(maxHeight: .infinity, alignment: .bottom)
@@ -216,6 +214,8 @@ private struct PhotoLoadRetry: View {
 /// 边界翻页逻辑。PHLivePhotoView 自带的「触摸长按播放」（含音轨）是长按手势，与缩放/平移互不冲突。
 private struct ZoomableLivePhotoView: UIViewRepresentable {
     let livePhoto: PHLivePhoto
+    let photoID: UUID
+    let poster: UIImage?
     let naturalSize: CGSize
     let isCurrent: Bool
     let dismisser: DragDismissController
@@ -231,6 +231,9 @@ private struct ZoomableLivePhotoView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ZoomingScrollView, context: Context) {
+        view.photoID = photoID
+        view.livePoster = poster
+        if isCurrent { dismisser.currentViewport = view }
         if let lpv = context.coordinator.liveView, lpv.livePhoto !== livePhoto {
             lpv.livePhoto = livePhoto
             view.updateNaturalSize(naturalSize)

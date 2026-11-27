@@ -40,13 +40,14 @@ final class AssetImageLoader: @unchecked Sendable {
         cache.object(forKey: thumbnailKey(id: id, maxPixel: maxPixel))
     }
 
-    /// Grid cells can display an opportunistic preview while waiting for the cacheable image.
+    /// Keep the entire composition in the thumbnail. The grid crops it for display
+    /// and the viewer can reveal its edges before the full preview arrives.
     func thumbnail(id: String, maxPixel: Int, trace: DiagnosticTrace? = nil,
                    onDegraded: (@Sendable (UIImage) -> Void)? = nil) async -> UIImage? {
         let key = thumbnailKey(id: id, maxPixel: maxPixel)
         if let cached = cache.object(forKey: key) { return cached }
         let img = await requestImage(id: id, targetSize: CGSize(width: maxPixel, height: maxPixel),
-                                     contentMode: .aspectFill, resize: .fast, trace: trace, kind: "thumbnail",
+                                     contentMode: .aspectFit, resize: .fast, trace: trace, kind: "thumbnail",
                                      onDegraded: onDegraded)
         if let img { cache.setObject(img, forKey: key, cost: cost(img)) }
         return img
@@ -148,32 +149,31 @@ final class AssetImageLoader: @unchecked Sendable {
         }
     }
 
-    /// 预取（滚动 prefetch / 详情翻页预热）：PHCachingImageManager 在 idle 时段后台预解码到目标尺寸。
-    func startCaching(ids: [String], maxPixel: Int) {
-        guard !ids.isEmpty else { return }
-        let fetch = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-        var assets: [PHAsset] = []
-        fetch.enumerateObjects { a, _, _ in assets.append(a) }
-        guard !assets.isEmpty else { return }
-        let opts = PHImageRequestOptions()
-        opts.deliveryMode = .highQualityFormat
-        opts.resizeMode = .fast
-        opts.isNetworkAccessAllowed = true
-        manager.startCachingImages(for: assets, targetSize: CGSize(width: maxPixel, height: maxPixel),
-                                   contentMode: .aspectFill, options: opts)
+    /// Retain the fetched assets so cancellation never has to query the library again.
+    struct Preheat: Sendable {
+        let stop: @Sendable () -> Void
     }
 
-    func stopCaching(ids: [String], maxPixel: Int) {
-        guard !ids.isEmpty else { return }
+    @concurrent func startCaching(ids: [String], maxPixel: Int) async -> Preheat? {
+        guard !ids.isEmpty, !Task.isCancelled else { return nil }
         let fetch = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-        var assets: [PHAsset] = []
-        fetch.enumerateObjects { asset, _, _ in assets.append(asset) }
-        let opts = PHImageRequestOptions()
-        opts.deliveryMode = .highQualityFormat
-        opts.resizeMode = .fast
-        opts.isNetworkAccessAllowed = true
-        manager.stopCachingImages(for: assets, targetSize: CGSize(width: maxPixel, height: maxPixel),
-                                  contentMode: .aspectFill, options: opts)
+        let assets = fetch.objects(at: IndexSet(integersIn: 0..<fetch.count))
+        guard !assets.isEmpty, !Task.isCancelled else { return nil }
+        let size = CGSize(width: maxPixel, height: maxPixel)
+        manager.startCachingImages(for: assets, targetSize: size, contentMode: .aspectFit, options: Self.preheatOptions())
+        return Preheat { [manager] in
+            DispatchQueue.global(qos: .utility).async {
+                manager.stopCachingImages(for: assets, targetSize: size, contentMode: .aspectFit, options: Self.preheatOptions())
+            }
+        }
+    }
+
+    private static func preheatOptions() -> PHImageRequestOptions {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        return options
     }
 
     func clearCache() {

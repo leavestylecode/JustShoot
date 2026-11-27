@@ -164,28 +164,6 @@ final class PhotoGridZoomTests: XCTestCase {
         XCTAssertEqual(dataSource.itemIdentifier(for: IndexPath(item: 12, section: 0)), 12)
     }
 
-    func testBrowseTapZoomsFromDenseLayoutsAndOpensAtThreeColumnsOrFewer() throws {
-        let (grid, layout, dataSource) = makeGrid(count: 600, columns: 9)
-        let zoom = PhotoGridZoom()
-        zoom.install(in: grid, layout: layout)
-        defer { zoom.uninstall() }
-        let path = IndexPath(item: 275, section: 0)
-        for columns in [4, 5, 9] {
-            layout.update(columns: columns, around: nil)
-            grid.scrollToItem(at: path, at: .centeredVertically, animated: false)
-            grid.layoutIfNeeded()
-            XCTAssertTrue(zoom.handleBrowseTap(at: path))
-            zoom.completeImmediately()
-            XCTAssertEqual(layout.columns, 3)
-            XCTAssertNotNil(grid.cellForItem(at: path))
-        }
-        for columns in [3, 2, 1] {
-            layout.update(columns: columns, around: nil)
-            XCTAssertFalse(zoom.handleBrowseTap(at: path))
-        }
-        XCTAssertEqual(dataSource.itemIdentifier(for: path), 275)
-    }
-
     func testPinchTracksScaleAndRestoresOneFingerScrollingOnRelease() async throws {
         let (grid, layout, dataSource) = makeGrid(count: 600)
         grid.contentOffset.y = 2_000
@@ -305,7 +283,7 @@ final class PhotoGridZoomTests: XCTestCase {
         photos.forEach { container.mainContext.insert($0) }
         try container.mainContext.save()
         let host = UIHostingController(rootView: NavigationStack { GalleryView(isRevealed: false) }
-            .defaultAppStorage(defaults).preferredColorScheme(.light).modelContainer(container))
+            .galleryViewerHost().defaultAppStorage(defaults).preferredColorScheme(.light).modelContainer(container))
         let window = UIWindow(windowScene: scene)
         window.rootViewController = host
         window.makeKeyAndVisible()

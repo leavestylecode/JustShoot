@@ -1,0 +1,231 @@
+import SwiftUI
+import UIKit
+
+/// Use fixed-size reusable cells so both tracks can open directly at any library index.
+struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
+    enum Style: Equatable {
+        case pages
+        case thumbnails(CGFloat)
+    }
+
+    let style: Style
+    let catalog: PhotoGalleryCatalog
+    @Binding var selection: UUID?
+    var previewIDs: Set<UUID> = []
+    let configure: (Cell, PhotoGalleryCatalog.Item, Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> TrackView {
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.minimumInteritemSpacing = 0
+        layout.estimatedItemSize = .zero
+        let view = TrackView(frame: .zero, collectionViewLayout: layout)
+        view.backgroundColor = .clear
+        view.showsHorizontalScrollIndicator = false
+        view.scrollsToTop = false
+        view.contentInsetAdjustmentBehavior = .never
+        view.selfSizingInvalidation = .disabled
+        view.isPagingEnabled = style == .pages
+        view.allowsSelection = style != .pages
+        view.accessibilityIdentifier = style == .pages ? "gallery.pager" : "gallery.scrubber"
+        view.register(Cell.self, forCellWithReuseIdentifier: "image")
+        view.dataSource = context.coordinator
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: TrackView, context: Context) {
+        let old = context.coordinator.parent
+        context.coordinator.parent = self
+        let catalogChanged = old.catalog !== catalog
+        let revision = selection.flatMap { catalog[$0] }.map { PhotoEditChanges.shared[$0] } ?? 0
+        let edited = view.editRevision != revision
+        view.editRevision = revision
+        let index = selection.flatMap { catalog.indexByID[$0] }
+        let moved = view.targetIndex != index
+        let adjacent = index.flatMap { i in view.targetIndex.map { abs(i - $0) == 1 } } ?? false
+        view.targetIndex = index
+        let styleChanged = style != view.style
+        if styleChanged || catalogChanged {
+            view.style = style
+            view.needsPosition = true
+            if catalogChanged { view.reloadData() }
+            view.setNeedsLayout()
+        }
+        if moved {
+            // UIKit already positioned the pager when the user finished a swipe.
+            view.position(animated: adjacent && !catalogChanged && !UIAccessibility.isReduceMotionEnabled)
+        }
+        guard edited || moved || styleChanged || catalogChanged || old.previewIDs != previewIDs else { return }
+        for cell in view.visibleCells {
+            guard let path = view.indexPath(for: cell) else { continue }
+            context.coordinator.configure(cell, at: path)
+        }
+    }
+
+    final class TrackView: UICollectionView {
+        var editRevision = 0
+        var style: Style?
+        var targetIndex: Int?
+        var needsPosition = true
+        private var lastSize = CGSize.zero
+
+        override func layoutSubviews() {
+            if let style, !bounds.isEmpty, bounds.size != lastSize || needsPosition {
+                lastSize = bounds.size
+                let layout = collectionViewLayout as! UICollectionViewFlowLayout
+                switch style {
+                case .pages:
+                    layout.minimumLineSpacing = 0
+                    layout.itemSize = bounds.size
+                    layout.sectionInset = .zero
+                case .thumbnails(let side):
+                    // The cell includes room for the enlarged selected thumbnail.
+                    let width = side + 6
+                    let inset = max(0, (bounds.width - width) / 2)
+                    layout.minimumLineSpacing = 0
+                    layout.itemSize = CGSize(width: width, height: bounds.height)
+                    layout.sectionInset = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
+                }
+                needsPosition = true
+            }
+            super.layoutSubviews()
+            if needsPosition, !bounds.isEmpty {
+                needsPosition = false
+                position(animated: false)
+            }
+        }
+
+        func position(animated: Bool) {
+            guard !needsPosition, !bounds.isEmpty, let targetIndex,
+                  numberOfSections > 0, targetIndex < numberOfItems(inSection: 0) else { return }
+            let path = IndexPath(item: targetIndex, section: 0)
+            if let frame = layoutAttributesForItem(at: path)?.frame, abs(frame.midX - bounds.midX) < 0.5 { return }
+            scrollToItem(at: path, at: .centeredHorizontally, animated: animated)
+        }
+    }
+
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+        var parent: PhotoBrowserTrack
+
+        init(_ parent: PhotoBrowserTrack) { self.parent = parent }
+
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            parent.catalog.items.count
+        }
+
+        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+            collectionView.dequeueReusableCell(withReuseIdentifier: "image", for: indexPath)
+        }
+
+        func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+            configure(cell, at: indexPath)
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+            (cell as? PhotoStripCell)?.endDisplay()
+            (cell as? PhotoPageCell)?.endDisplay()
+        }
+
+        func configure(_ cell: UICollectionViewCell, at path: IndexPath) {
+            guard let cell = cell as? Cell, parent.catalog.items.indices.contains(path.item) else { return }
+            let item = parent.catalog.items[path.item]
+            parent.configure(cell, item, item.id == parent.selection)
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            collectionView.deselectItem(at: indexPath, animated: false)
+            UISelectionFeedbackGenerator().selectionChanged()
+            select(indexPath)
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { commitPage(in: scrollView) }
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { commitPage(in: scrollView) }
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { commitPage(in: scrollView) }
+        }
+
+        private func commitPage(in scrollView: UIScrollView) {
+            guard parent.style == .pages, let view = scrollView as? TrackView,
+                  let path = view.indexPathForItem(at: CGPoint(x: view.bounds.midX, y: view.bounds.midY)) else { return }
+            select(path)
+        }
+
+        private func select(_ path: IndexPath) {
+            guard parent.catalog.ids.indices.contains(path.item) else { return }
+            let id = parent.catalog.ids[path.item]
+            if parent.selection != id { parent.selection = id }
+        }
+    }
+}
+
+/// Keep the hosted viewport independent of system bar insets and UICollectionView's cell layout.
+/// Only this inner surface moves with the finger.
+final class PhotoPageCell: UICollectionViewCell {
+    struct Page: View {
+        let image: PagerImage
+        let id: UUID
+        let revision: Int
+
+        var body: some View { image.id(revision).id(id) }
+    }
+
+    let surface = UIView()
+    private var host: UIHostingController<Page>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.addSubview(surface)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        surface.bounds = CGRect(origin: .zero, size: contentView.bounds.size)
+        surface.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    }
+
+    func display(_ image: PagerImage, id: UUID, revision: Int) {
+        let page = Page(image: image, id: id, revision: revision)
+        if let host { host.rootView = page; return }
+        let controller = UIHostingController(rootView: page)
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .clear
+        host = controller
+        attachHost()
+        controller.view.frame = surface.bounds
+        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.addSubview(controller.view)
+        if let parent = controller.parent { controller.didMove(toParent: parent) }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, let host, host.parent == nil {
+            attachHost()
+            if let parent = host.parent { host.didMove(toParent: parent) }
+        }
+    }
+
+    private func attachHost() {
+        var responder: UIResponder? = self
+        while let next = responder?.next {
+            if let parent = next as? UIViewController {
+                if let host { parent.addChild(host) }
+                return
+            }
+            responder = next
+        }
+    }
+
+    func endDisplay() {
+        host?.willMove(toParent: nil)
+        host?.view.removeFromSuperview()
+        host?.removeFromParent()
+        host = nil
+        surface.transform = .identity
+    }
+}

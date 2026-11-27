@@ -116,7 +116,7 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
                 CapturePreviewReview(preview: preview, pipeline: CapturePipeline(), onClose: {})
             }
         }
-        .environment(\.colorScheme, .dark)
+        .modifier(CameraColorScheme(scheme: .dark))
         .defaultAppStorage(defaults)
         .modelContainer(container))
         window.rootViewController = root

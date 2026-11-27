@@ -19,7 +19,7 @@ final class PhotoDetailTransitionTests: XCTestCase {
     }
 
     private func grid(_ photos: [Photo], source: PhotoGridTransitionSource) -> (UICollectionView, PhotoGridView.Coordinator) {
-        let parent = PhotoGridView(photos: photos, zoomColumns: .constant(0),
+        let parent = PhotoGridView(catalog: PhotoGalleryCatalog(photos), zoomColumns: .constant(0),
             isSelecting: .constant(false), selectedPhotos: .constant([]), onOpen: { _ in }, transitionSource: source)
         let coordinator = PhotoGridView.Coordinator(parent)
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 600),
@@ -27,7 +27,7 @@ final class PhotoDetailTransitionTests: XCTestCase {
         collection.register(PhotoCell.self, forCellWithReuseIdentifier: PhotoCell.reuseID)
         coordinator.makeDataSource(for: collection)
         collection.delegate = coordinator
-        coordinator.apply(photos: photos, animating: false)
+        coordinator.apply(PhotoGalleryCatalog(photos), animating: false)
         collection.layoutIfNeeded()
         source.collectionView = collection
         return (collection, coordinator)
@@ -42,77 +42,73 @@ final class PhotoDetailTransitionTests: XCTestCase {
         let source = PhotoGridTransitionSource()
         let (collection, coordinator) = grid([first, second], source: source)
         source.currentPhotoID = second.id
-        XCTAssertTrue(source.sourceView === source.cell(for: second.id)?.contentView)
-        XCTAssertNotNil(source.sourceView)
-        coordinator.apply(photos: [second, first], animating: false)
+        XCTAssertTrue(source.cell(for: second.id) === collection.cellForItem(at: IndexPath(item: 1, section: 0)))
+        coordinator.apply(PhotoGalleryCatalog([second, first]), animating: false)
         collection.layoutIfNeeded()
-        XCTAssertTrue(source.sourceView === collection.cellForItem(at: IndexPath(item: 0, section: 0))?.contentView)
-        coordinator.apply(photos: [first], animating: false)
+        XCTAssertTrue(source.cell(for: second.id) === collection.cellForItem(at: IndexPath(item: 0, section: 0)))
+        coordinator.apply(PhotoGalleryCatalog([first]), animating: false)
         collection.layoutIfNeeded()
-        XCTAssertNil(source.sourceView, "A deleted source must fall back instead of zooming to a reused cell")
+        XCTAssertNil(source.cell(for: second.id))
         let offset = collection.contentOffset
         source.revealCurrentPhotoIfNeeded()
         XCTAssertEqual(collection.contentOffset, offset)
-        source.currentPhotoID = first.id
-        XCTAssertNotNil(source.sourceView)
+        XCTAssertNotNil(source.cell(for: first.id))
         collection.contentOffset.y = 500
-        XCTAssertNil(source.sourceView, "An offscreen source must not return an unrelated visible cell")
+        XCTAssertNil(source.cell(for: first.id))
     }
 
-    func testClosingDetailRevealsCurrentPhotoAndKeepsAnAlreadyVisiblePhotoInPlace() async throws {
-        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
-        let first = try await makePhoto()
-        let last = try await makePhoto()
-        let cachedIDs = [first.id, last.id]
-        defer {
-            for id in cachedIDs { ImageLoader.shared.removeDiskCache(for: id) }
-            withExtendedLifetime(container) {}
-        }
-        let photos = [first] + (0..<40).map { _ in Photo(assetLocalIdentifier: nil, imageData: nil) } + [last]
-        for photo in photos { container.mainContext.insert(photo) }
-        try container.mainContext.save()
-
+    func testClosingAfterPagingMatchesTheNewCellBeforeAnimation() async throws {
+        let first = try await makePhoto(), last = try await makePhoto()
+        let photos = [first] + (0..<90).map { _ in Photo(assetLocalIdentifier: nil, imageData: nil) } + [last]
+        defer { [first, last].forEach { ImageLoader.shared.removeDiskCache(for: $0.id) } }
         let source = PhotoGridTransitionSource()
-        let (collection, gridCoordinator) = grid(photos, source: source)
-        let anchor = PhotoPresentationAnchor()
+        let (collection, coordinator) = grid(photos, source: source)
         let window = UIWindow(windowScene: try await TestWindowScene.foreground())
-        window.rootViewController = anchor
+        let root = UIViewController()
+        window.rootViewController = root
         window.makeKeyAndVisible()
-        anchor.view.addSubview(collection)
+        root.view.addSubview(collection)
+        let canvas = PhotoTransitionCanvas()
+        canvas.frame = root.view.bounds
+        root.view.addSubview(canvas)
+        source.canvas = canvas
         defer { window.isHidden = true; window.rootViewController = nil }
-
-        var selection: PhotoDetailSelection?
-        let presentation = PhotoDetailPresentation(selection: Binding(get: { selection }, set: { selection = $0 }),
-            source: source, container: container)
-        let coordinator = PhotoDetailPresentation.Coordinator(presentation)
-        let initialOffset = collection.contentOffset
-        XCTAssertNotNil(source.cell(for: first.id))
+        let startOffset = collection.contentOffset
+        let expansion = GalleryPhotoExpansion(photo: first, catalog: PhotoGalleryCatalog(photos), source: source)
+        let firstCell = try XCTUnwrap(source.cell(for: first.id))
+        XCTAssertTrue(expansion.initialImage === firstCell.transitionImage)
+        XCTAssertEqual(expansion.match?.tile, firstCell.convert(firstCell.bounds, to: window))
+        expansion.open(reduceMotion: false)
+        try await waitFor { expansion.phase == .viewing }
+        XCTAssertEqual(collection.contentOffset, startOffset)
         XCTAssertNil(source.cell(for: last.id))
+        var closed = false
+        expansion.close(photoID: last.id, viewport: nil, reduceMotion: false) { closed = true }
+        let lastCell = try XCTUnwrap(source.cell(for: last.id))
+        XCTAssertEqual(expansion.match?.tile, lastCell.convert(lastCell.bounds, to: window))
+        XCTAssertTrue(expansion.match?.image === lastCell.transitionImage)
+        XCTAssertNotEqual(collection.contentOffset.y, startOffset.y)
+        try await waitFor { closed }
+        XCTAssertNil(source.currentPhotoID)
+        withExtendedLifetime(coordinator) {}
+    }
 
-        for (start, current, useCloseButton) in [(first, first, true), (first, last, true), (last, first, false)] {
-            selection = PhotoDetailSelection(startPhoto: start, photos: photos)
-            coordinator.update(in: anchor)
-            try await waitFor {
-                guard let host = coordinator.host else { return false }
-                return host.presentingViewController != nil && !host.isBeingPresented && host.transitionCoordinator == nil
-            }
-            let host = try XCTUnwrap(coordinator.host)
-            let offsetBeforeClose = collection.contentOffset
-            source.currentPhotoID = current.id
-            if useCloseButton { try tapClose(in: host) }
-            else { host.dismiss(animated: true) }
-            try await waitFor { coordinator.host == nil }
-            XCTAssertNil(selection)
-            XCTAssertNotNil(source.cell(for: current.id))
-            if start === current {
-                XCTAssertEqual(collection.contentOffset, offsetBeforeClose)
-            } else {
-                XCTAssertNotEqual(collection.contentOffset.y, offsetBeforeClose.y)
-            }
-            XCTAssertEqual(collection.contentOffset.x, initialOffset.x)
-        }
-        withExtendedLifetime(gridCoordinator) {}
+    func testReducedMotionAndDeletionDuringOpeningCanCloseWithoutAMatch() async throws {
+        let photo = try await makePhoto()
+        defer { ImageLoader.shared.removeDiskCache(for: photo.id) }
+        let source = PhotoGridTransitionSource()
+        let (collection, coordinator) = grid([photo], source: source)
+        let expansion = GalleryPhotoExpansion(photo: photo, catalog: PhotoGalleryCatalog([photo]), source: source)
+        expansion.open(reduceMotion: true)
+        XCTAssertNil(expansion.match)
+        coordinator.apply(PhotoGalleryCatalog([]), animating: false)
+        collection.layoutIfNeeded()
+        var completions = 0
+        expansion.close(photoID: nil, viewport: nil, reduceMotion: true) { completions += 1 }
+        expansion.close(photoID: nil, viewport: nil, reduceMotion: true) { completions += 1 }
+        try await waitFor { completions == 1 }
+        XCTAssertEqual(expansion.phase, .closing)
+        XCTAssertNil(source.currentPhotoID)
     }
 
     func testCoveredGridKeepsVisibleTransitionImagesButOrdinaryHidingReleasesThem() async throws {
@@ -132,231 +128,14 @@ final class PhotoDetailTransitionTests: XCTestCase {
         XCTAssertNil(cell.transitionImage)
     }
 
-    func testNativeDismissalYieldsToMagnifiedPhotoAndDoesNotInstallCompetingPan() throws {
-        let viewport = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        let photo = ZoomingScrollView(contentView: UIImageView(), naturalSize: CGSize(width: 1200, height: 900),
-            dismiss: DragDismissController(usesSystemTransition: true))
-        photo.frame = viewport.bounds
-        viewport.addSubview(photo)
-        photo.layoutIfNeeded()
-        let dismissPans = (photo.gestureRecognizers ?? []).compactMap { $0 as? UIPanGestureRecognizer }
-            .filter { $0 !== photo.panGestureRecognizer }
-        XCTAssertEqual(dismissPans.count, 1)
-        XCTAssertFalse(try XCTUnwrap(dismissPans.first).isEnabled)
-        let center = CGPoint(x: 195, y: 422)
-        XCTAssertTrue(PhotoDetailHostingController.canBeginDismissal(at: center, in: viewport))
-        let alignment = try XCTUnwrap(PhotoDetailHostingController.photoAlignmentRect(in: viewport))
-        XCTAssertEqual(alignment.width, viewport.bounds.width, accuracy: 0.5)
-        XCTAssertEqual(alignment.height, viewport.bounds.width * 0.75, accuracy: 0.5)
-        XCTAssertEqual(alignment.midY, viewport.bounds.midY, accuracy: 0.5)
-        photo.setZoomScale(2, animated: false)
-        photo.layoutIfNeeded()
-        XCTAssertFalse(PhotoDetailHostingController.canBeginDismissal(at: center, in: viewport))
-        XCTAssertTrue(photo.isScrollEnabled)
-        photo.setZoomScale(1, animated: false)
-        XCTAssertTrue(PhotoDetailHostingController.canBeginDismissal(at: center, in: viewport))
-    }
-
-    func testNativePresentationPreservesSelectionWhileCoveredAndCanReopenAfterDismissal() async throws {
-        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
-        let photo = try await makePhoto()
-        let photoID = photo.id
-        defer { ImageLoader.shared.removeDiskCache(for: photoID) }
-        container.mainContext.insert(photo)
-        try container.mainContext.save()
-        let source = PhotoGridTransitionSource()
-        let (collection, gridCoordinator) = grid([photo], source: source)
-        let anchor = PhotoPresentationAnchor()
-        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
-        window.rootViewController = anchor
-        window.makeKeyAndVisible()
-        anchor.view.addSubview(collection)
-        defer { window.isHidden = true; window.rootViewController = nil }
-        var selection: PhotoDetailSelection? = PhotoDetailSelection(startPhoto: photo, photos: [photo])
-        let presentation = PhotoDetailPresentation(selection: Binding(get: { selection }, set: { selection = $0 }),
-            source: source, container: container)
-        let coordinator = PhotoDetailPresentation.Coordinator(presentation)
-        coordinator.update(in: anchor)
-        try await waitFor { coordinator.host != nil }
-        let first = try XCTUnwrap(coordinator.host)
-        XCTAssertEqual(first.modalPresentationStyle, .fullScreen)
-        if #available(iOS 18.0, *) { XCTAssertNotNil(first.preferredTransition) }
-        try await waitFor { first.presentingViewController != nil && !first.isBeingPresented && first.transitionCoordinator == nil }
-        // A full-screen sharing destination makes the viewer disappear without
-        // dismissing it. Returning must retain the photo and its presentation.
-        let selectedID = selection?.id
-        let cover = UIViewController()
-        cover.modalPresentationStyle = .fullScreen
-        first.present(cover, animated: false)
-        try await waitFor { first.viewIfLoaded?.window == nil && cover.presentingViewController != nil }
-        await Task.yield()
-        XCTAssertTrue(coordinator.host === first)
-        XCTAssertEqual(selection?.id, selectedID)
-        XCTAssertEqual(source.currentPhotoID, photoID)
-        cover.dismiss(animated: false)
-        try await waitFor { first.presentedViewController == nil && first.viewIfLoaded?.window != nil }
-        XCTAssertTrue(coordinator.host === first)
-        XCTAssertEqual(selection?.id, selectedID)
-        // Simulate the same UIKit dismissal used by the interactive zoom gesture.
-        let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        })
-        attachment.name = "Photo detail after native zoom"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        first.dismiss(animated: false)
-        try await waitFor { coordinator.host == nil && anchor.presentedViewController == nil && anchor.transitionCoordinator == nil }
-        XCTAssertNil(selection)
-        XCTAssertNil(source.currentPhotoID)
-        selection = PhotoDetailSelection(startPhoto: photo, photos: [photo])
-        coordinator.update(in: anchor)
-        try await waitFor { coordinator.host != nil }
-        let second = try XCTUnwrap(coordinator.host)
-        XCTAssertFalse(first === second)
-        try await waitFor { !second.isBeingPresented && second.transitionCoordinator == nil }
-        selection = nil
-        coordinator.update(in: anchor)
-        try await waitFor { coordinator.host == nil }
-        withExtendedLifetime(gridCoordinator) {}
-    }
-
-    func testCloseButtonDismissesWithoutAnotherRepresentableUpdate() async throws {
-        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
-        let photo = try await makePhoto()
-        let photoID = photo.id
-        container.mainContext.insert(photo)
-        try container.mainContext.save()
-        let anchor = PhotoPresentationAnchor()
-        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
-        window.rootViewController = anchor
-        window.makeKeyAndVisible()
-        defer {
-            anchor.dismiss(animated: false)
-            window.isHidden = true
-            window.rootViewController = nil
-            ImageLoader.shared.removeDiskCache(for: photoID)
-        }
-        var selection: PhotoDetailSelection? = PhotoDetailSelection(startPhoto: photo, photos: [photo])
-        let presentation = PhotoDetailPresentation(selection: Binding(get: { selection }, set: { selection = $0 }),
-            source: PhotoGridTransitionSource(), container: container)
-        let coordinator = PhotoDetailPresentation.Coordinator(presentation)
-        coordinator.update(in: anchor)
-        try await waitFor {
-            guard let host = coordinator.host else { return false }
-            return !host.isBeingPresented && host.transitionCoordinator == nil
-        }
-        try tapClose(in: XCTUnwrap(coordinator.host))
-        XCTAssertNil(selection)
-        // UIKit must close even when the covered gallery produces no SwiftUI update.
-        try await waitFor { coordinator.host == nil && anchor.presentedViewController == nil }
-
-        // A close received during opening must run after the presentation finishes.
-        selection = PhotoDetailSelection(startPhoto: photo, photos: [photo])
-        coordinator.update(in: anchor)
-        try await waitFor { coordinator.host?.isBeingPresented == true }
-        selection = nil
-        coordinator.update(in: anchor)
-        try await waitFor { coordinator.host == nil && anchor.presentedViewController == nil }
-    }
-
-    func testStaleDismissedSelectionCannotReopenAndLateCallbackCannotClearNextSession() async throws {
-        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
-        let photo = try await makePhoto()
-        let photoID = photo.id
-        container.mainContext.insert(photo)
-        try container.mainContext.save()
-        let anchor = PhotoPresentationAnchor()
-        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
-        window.rootViewController = anchor
-        window.makeKeyAndVisible()
-        defer {
-            anchor.dismiss(animated: false)
-            window.isHidden = true
-            window.rootViewController = nil
-            ImageLoader.shared.removeDiskCache(for: photoID)
-        }
-        let firstSelection = PhotoDetailSelection(startPhoto: photo, photos: [photo])
-        var selection: PhotoDetailSelection? = firstSelection
-        let source = PhotoGridTransitionSource()
-        // Model a binding value captured before the native interactive dismissal.
-        let presentation = PhotoDetailPresentation(selection: Binding(get: { firstSelection }, set: { selection = $0 }),
-            source: source, container: container)
-        let coordinator = PhotoDetailPresentation.Coordinator(presentation)
-        coordinator.update(in: anchor)
-        try await waitFor {
-            guard let host = coordinator.host else { return false }
-            return !host.isBeingPresented && host.transitionCoordinator == nil
-        }
-        let first = try XCTUnwrap(coordinator.host)
-        let lateCompletion = first.onDismiss
-        first.dismiss(animated: true)
-        try await waitFor { coordinator.host == nil && anchor.presentedViewController == nil }
-        XCTAssertNil(selection)
-        coordinator.update(in: anchor)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertNil(coordinator.host, "A stale binding snapshot must not resurrect the dismissed presentation")
-        let nextSelection = PhotoDetailSelection(startPhoto: photo, photos: [photo])
-        XCTAssertNotEqual(firstSelection.id, nextSelection.id, "Opening the same photo is a new presentation")
-        selection = nextSelection
-        coordinator.parent = PhotoDetailPresentation(selection: Binding(get: { selection }, set: { selection = $0 }),
-            source: source, container: container)
-        coordinator.update(in: anchor)
-        try await waitFor {
-            guard let host = coordinator.host else { return false }
-            return host !== first && !host.isBeingPresented && host.transitionCoordinator == nil
-        }
-        let next = try XCTUnwrap(coordinator.host)
-        lateCompletion?()
-        XCTAssertTrue(coordinator.host === next)
-        XCTAssertEqual(selection?.id, nextSelection.id)
-        try tapClose(in: next)
-        try await waitFor { coordinator.host == nil && anchor.presentedViewController == nil }
-    }
-
-    func testQueuedPresentationHonorsCancellationAndDismantling() async throws {
-        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
-        let photo = try await makePhoto()
-        let photoID = photo.id
-        defer { ImageLoader.shared.removeDiskCache(for: photoID) }
-        container.mainContext.insert(photo)
-        try container.mainContext.save()
-        let anchor = PhotoPresentationAnchor()
-        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
-        window.rootViewController = anchor
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
-        var selection: PhotoDetailSelection? = PhotoDetailSelection(startPhoto: photo, photos: [photo])
-        let presentation = PhotoDetailPresentation(selection: Binding(get: { selection }, set: { selection = $0 }),
-            source: PhotoGridTransitionSource(), container: container)
-        let coordinator = PhotoDetailPresentation.Coordinator(presentation)
-        coordinator.update(in: anchor)
-        XCTAssertNil(coordinator.host, "Presentation must leave the SwiftUI update before creating its navigation stack")
-        selection = nil
-        coordinator.update(in: anchor)
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertNil(coordinator.host, "The queued update must read the latest selection")
-        XCTAssertNil(anchor.presentedViewController)
-        selection = PhotoDetailSelection(startPhoto: photo, photos: [photo])
-        coordinator.update(in: anchor)
-        coordinator.invalidate()
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertNil(coordinator.host, "A dismantled presenter must cancel queued work")
-        XCTAssertNil(anchor.presentedViewController)
-        withExtendedLifetime(container) {}
-    }
-
     func testGalleryKeepsChosenLightAppearanceAcrossFirstPhotoAndLastDeletion() async throws {
         let container = try ModelContainer(for: Photo.self, CustomLUT.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
         let scene = try await TestWindowScene.foreground()
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let root = UIHostingController(rootView: NavigationStack { GalleryView() }
-            .preferredColorScheme(AppAppearance.light.scheme).modelContainer(container))
+        let root = UIHostingController(rootView: NavigationStack { GalleryView(isRevealed: false) }
+            .galleryViewerHost().preferredColorScheme(AppAppearance.light.scheme).modelContainer(container))
         window.rootViewController = root
         let photo = try await makePhoto()
         let id = photo.id
@@ -404,7 +183,7 @@ final class PhotoDetailTransitionTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         window.overrideUserInterfaceStyle = .dark
         func gallery(_ scheme: ColorScheme?) -> some View {
-            NavigationStack { GalleryView() }.modelContainer(container).preferredColorScheme(scheme)
+            NavigationStack { GalleryView(isRevealed: false) }.galleryViewerHost().modelContainer(container).preferredColorScheme(scheme)
         }
         let root = UIHostingController(rootView: gallery(.light))
         window.rootViewController = root
@@ -419,16 +198,14 @@ final class PhotoDetailTransitionTests: XCTestCase {
         try await waitFor { self.photoGrid(in: root.view)?.numberOfItems(inSection: 0) == 1 }
         let grid = try XCTUnwrap(photoGrid(in: root.view))
         grid.delegate?.collectionView?(grid, didSelectItemAt: IndexPath(item: 0, section: 0))
-        try await waitFor {
-            guard let detail = root.presentedViewController as? PhotoDetailHostingController else { return false }
-            return !detail.isBeingPresented && detail.transitionCoordinator == nil
-                && PhotoDetailHostingController.photoAlignmentRect(in: detail.view) != nil
-        }
-        let detail = try XCTUnwrap(root.presentedViewController as? PhotoDetailHostingController)
+        try await waitFor { self.visiblePhoto(in: root.view) != nil }
+        let detail = root
+        try await Task.sleep(for: .milliseconds(450))
         let context = CIContext()
         func backgroundPixel(_ name: String) throws -> [UInt8] {
             let view = try XCTUnwrap(detail.view)
-            let fitted = try XCTUnwrap(PhotoDetailHostingController.photoAlignmentRect(in: view))
+            let photo = try XCTUnwrap(visiblePhoto(in: view))
+            let fitted = photo.contentView.convert(photo.contentView.bounds, to: view)
             let navigation = try XCTUnwrap(viewControllers(in: detail).compactMap { $0 as? UINavigationController }.first)
             let top = navigation.navigationBar.convert(navigation.navigationBar.bounds, to: view).maxY
             XCTAssertGreaterThan(fitted.minY, top + 4)
@@ -483,9 +260,9 @@ final class PhotoDetailTransitionTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         let selection = Binding<MainTab>.constant(.photos)
         let root = UIHostingController(rootView: TabView(selection: selection) {
-            NavigationStack { GalleryView() }.mainTabItem(.photos)
+            NavigationStack { GalleryView(isRevealed: false) }.mainTabItem(.photos)
             Color.clear.mainTabItem(.films)
-        }.environment(\.capsuleTabSelection, selection).modelContainer(container))
+        }.galleryViewerHost().environment(\.capsuleTabSelection, selection).modelContainer(container))
         window.rootViewController = root
         window.makeKeyAndVisible()
         defer {
@@ -531,117 +308,126 @@ final class PhotoDetailTransitionTests: XCTestCase {
         XCTAssertEqual(selectedTab, .photos)
     }
 
-    func testGalleryToolbarStaysUnchangedWhileOpeningAndClosingPhoto() async throws {
-        let suite = "gallery-toolbar-\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.set(3, forKey: "gallery.density")
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
-        let photo = try await makePhoto()
-        let photoID = photo.id
-        container.mainContext.insert(photo)
-        try container.mainContext.save()
-        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
-        let root = UIHostingController(rootView: TabView {
-            NavigationStack { GalleryView() }.tabItem { Label("Photos", systemImage: "photo.stack") }
-            Color.black.tabItem { Label("Films", systemImage: "camera.filters") }
-        }.defaultAppStorage(defaults).modelContainer(container).tint(.white).preferredColorScheme(.dark))
-        window.rootViewController = root
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            ImageLoader.shared.removeDiskCache(for: photoID)
-        }
-        try await waitFor { self.photoGrid(in: root.view)?.numberOfItems(inSection: 0) == 1 }
-        let collection = try XCTUnwrap(photoGrid(in: root.view))
-        let navigation = try XCTUnwrap(viewControllers(in: root).compactMap { $0 as? UINavigationController }
-            .first { collection.isDescendant(of: $0.view) })
-        let originalButtons = toolbarSignature(navigation)
-        XCTAssertEqual(toolbarItems(navigation).count, 1, "The gallery should only show the selection button")
-        for _ in 0..<2 {
-            collection.delegate?.collectionView?(collection, didSelectItemAt: IndexPath(item: 0, section: 0))
-            try await assertToolbar(navigation, remains: originalButtons)
-            try await waitFor {
-                guard let detail = root.presentedViewController as? PhotoDetailHostingController else { return false }
-                return !detail.isBeingPresented && detail.transitionCoordinator == nil
-            }
-            let detail = try XCTUnwrap(root.presentedViewController as? PhotoDetailHostingController)
-            if #available(iOS 18.0, *) { XCTAssertNotNil(detail.preferredTransition) }
-            let detailNavigation = try XCTUnwrap(viewControllers(in: detail).compactMap { $0 as? UINavigationController }.first)
-            XCTAssertEqual(toolbarItems(detailNavigation).count, photo.assetLocalIdentifier == nil ? 1 : 2,
-                "Closing is always available; finding a photo requires a library asset")
-            XCTAssertFalse(detailNavigation.isToolbarHidden, "Photo actions belong to the bottom toolbar")
-            detail.dismiss(animated: true)
-            try await assertToolbar(navigation, remains: originalButtons)
-            try await waitFor { root.presentedViewController == nil && root.transitionCoordinator == nil }
-            XCTAssertEqual(toolbarSignature(navigation), originalButtons)
-            // Let SwiftUI apply the UIKit dismissal callback to the grid's presentation binding.
-            await Task.yield()
-        }
-        withExtendedLifetime(container) {}
-    }
-
-    func testGalleryCloseButtonAndNativeDismissalAllowImmediateSingleTapReopening() async throws {
-        let suite = "gallery-reopen-\(UUID())"
+    func testOneTapExpandsInPlaceAndRestoresGridAndToolbar() async throws {
+        let suite = "gallery-inline-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set(9, forKey: "gallery.density")
         defer { defaults.removePersistentDomain(forName: suite) }
         let container = try ModelContainer(for: Photo.self, CustomLUT.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
-        let photo = try await makePhoto()
-        let photoID = photo.id
-        container.mainContext.insert(photo)
+        let samples = try FilmSampleScene.allCases.prefix(10).map { scene in
+            try Data(contentsOf: XCTUnwrap(Bundle.main.url(forResource: scene.filename, withExtension: nil)))
+        }
+        let photos = (0..<90).map { Photo(assetLocalIdentifier: nil, imageData: samples[$0 % samples.count]) }
+        photos.forEach { container.mainContext.insert($0) }
         try container.mainContext.save()
         let window = UIWindow(windowScene: try await TestWindowScene.foreground())
-        let root = UIHostingController(rootView: NavigationStack { GalleryView() }
-            .defaultAppStorage(defaults).modelContainer(container).tint(.white).preferredColorScheme(.dark))
+        let previous = window.windowScene?.windows.first(where: \.isKeyWindow)
+        let root = UIHostingController(rootView: TabView {
+            NavigationStack { GalleryView(isRevealed: false) }.mainTabItem(.photos)
+            Color.clear.mainTabItem(.films)
+        }.galleryViewerHost().defaultAppStorage(defaults).modelContainer(container))
         window.rootViewController = root
         window.makeKeyAndVisible()
         defer {
-            root.dismiss(animated: false)
             window.isHidden = true
             window.rootViewController = nil
-            ImageLoader.shared.removeDiskCache(for: photoID)
+            previous?.makeKey()
+            photos.forEach { ImageLoader.shared.removeDiskCache(for: $0.id) }
         }
-        try await waitFor { self.photoGrid(in: root.view)?.numberOfItems(inSection: 0) == 1 }
-        let collection = try XCTUnwrap(photoGrid(in: root.view))
-        let layout = try XCTUnwrap(collection.collectionViewLayout as? SquareGridLayout)
-        let coordinator = try XCTUnwrap(collection.delegate as? PhotoGridView.Coordinator)
-        let path = IndexPath(item: 0, section: 0)
-        XCTAssertEqual(layout.columns, 9)
-        collection.layoutIfNeeded()
-        coordinator.collectionView(collection, didSelectItemAt: path)
-        XCTAssertNil(root.presentedViewController)
-        try await waitFor { layout.columns == 3 && !coordinator.zoom.isZooming }
-        XCTAssertNotNil(collection.cellForItem(at: path))
-        for cycle in 0..<4 {
-            // One user selection only. Do not manually refresh the representable/coordinator.
-            collection.delegate?.collectionView?(collection, didSelectItemAt: IndexPath(item: 0, section: 0))
+        let path = IndexPath(item: 30, section: 0)
+        try await waitFor {
+            let grid = self.photoGrid(in: root.view)
+            return (grid?.cellForItem(at: path) as? PhotoCell)?.transitionImage != nil
+        }
+        let grid = try XCTUnwrap(photoGrid(in: root.view))
+        let cell = try XCTUnwrap(grid.cellForItem(at: path) as? PhotoCell)
+        let navigation = try XCTUnwrap(viewControllers(in: root).compactMap { $0 as? UINavigationController }
+            .first { grid.isDescendant(of: $0.view) })
+        let stackDepth = navigation.viewControllers.count
+        let originalToolbar = toolbarSignature(navigation)
+        let tabs = try XCTUnwrap(viewControllers(in: root).compactMap { $0 as? UITabBarController }.first)
+        let tabFrame = tabs.tabBar.convert(tabs.tabBar.bounds, to: window)
+        let originalTab = tabs.selectedIndex
+        let tabHidden = tabs.tabBar.isHidden
+        let bottomBarHidden = navigation.isToolbarHidden
+        let offset = grid.contentOffset
+        func geometry() -> String {
+            "grid=\(grid.convert(grid.bounds, to: window)) offset=\(grid.contentOffset) inset=\(grid.adjustedContentInset) cell=\(cell.frame)"
+        }
+        let originalGeometry = geometry()
+        let tile = cell.convert(cell.bounds, to: window)
+        let moving: UIView = try XCTUnwrap(identifiedView("gallery.movingPhoto", in: root.view))
+        capture("gallery-before-expansion", window)
+        for cycle in 0..<2 {
+            grid.delegate?.collectionView?(grid, didSelectItemAt: path)
+            // The grid must also hold still while the navigation and tab bars change.
+            var sawMovingPhoto = false
+            for _ in 0..<25 {
+                try await Task.sleep(for: .milliseconds(12))
+                if !moving.isHidden, let width = moving.layer.presentation()?.bounds.width,
+                   width > tile.width + 2, width < window.bounds.width - 2 {
+                    sawMovingPhoto = true
+                }
+                XCTAssertEqual(cell.convert(cell.bounds, to: window).midY, tile.midY, accuracy: 1, "\(originalGeometry) → \(geometry())")
+                XCTAssertEqual(toolbarSignature(navigation), originalToolbar)
+                XCTAssertEqual(navigation.isToolbarHidden, bottomBarHidden)
+                XCTAssertEqual(tabs.tabBar.convert(tabs.tabBar.bounds, to: window), tabFrame)
+                XCTAssertEqual(tabs.selectedIndex, originalTab)
+                XCTAssertEqual(tabs.tabBar.isHidden, tabHidden)
+            }
+            if !UIAccessibility.isReduceMotionEnabled { XCTAssertTrue(sawMovingPhoto, "The selected thumbnail must visibly expand through intermediate sizes") }
+            XCTAssertTrue(grid.accessibilityElementsHidden)
             try await waitFor {
-                guard let detail = root.presentedViewController as? PhotoDetailHostingController else { return false }
-                return !detail.isBeingPresented && detail.transitionCoordinator == nil
+                self.visiblePhoto(in: root.view) != nil
             }
-            let detail = try XCTUnwrap(root.presentedViewController as? PhotoDetailHostingController)
-            if cycle.isMultiple(of: 2) {
-                try tapClose(in: detail)
-            } else {
-                detail.dismiss(animated: true)
+            XCTAssertNil(root.presentedViewController)
+            XCTAssertEqual(navigation.viewControllers.count, stackDepth)
+            XCTAssertEqual(toolbarSignature(navigation), originalToolbar)
+            XCTAssertEqual((grid.collectionViewLayout as? SquareGridLayout)?.columns, 9)
+            if cycle == 0 {
+                capture("gallery-expanded", window)
+                let strip: UICollectionView = try XCTUnwrap(identifiedView("gallery.scrubber", in: root.view))
+                let neighbor = IndexPath(item: path.item + 2, section: 0)
+                let target = try XCTUnwrap((grid.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>)?.itemIdentifier(for: neighbor))
+                strip.delegate?.collectionView?(strip, didSelectItemAt: neighbor)
+                try await waitFor { self.visiblePhoto(in: root.view)?.photoID == target }
+                try await waitFor { (strip.cellForItem(at: neighbor)?.accessibilityTraits.contains(.selected)) == true }
             }
-            // The next tap happens as soon as UIKit finishes closing, with no extra
-            // run-loop/animation delay to conceal stale gallery selection.
-            try await waitFor { root.presentedViewController == nil && root.transitionCoordinator == nil }
+            let visible = try XCTUnwrap(visiblePhoto(in: root.view))
+            XCTAssertTrue(visible.accessibilityPerformEscape())
+            let returnDeadline = ContinuousClock.now + .seconds(2)
+            while !moving.isHidden, ContinuousClock.now < returnDeadline {
+                XCTAssertEqual(toolbarSignature(navigation), originalToolbar)
+                XCTAssertEqual(tabs.tabBar.isHidden, tabHidden)
+                XCTAssertEqual(tabs.tabBar.convert(tabs.tabBar.bounds, to: window), tabFrame)
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            try await waitFor { grid.isUserInteractionEnabled && !grid.accessibilityElementsHidden && moving.isHidden }
+            XCTAssertNil(visiblePhoto(in: root.view))
+            XCTAssertTrue(self.photoGrid(in: root.view) === grid)
+            XCTAssertTrue(grid.cellForItem(at: path) === cell)
+            XCTAssertEqual(grid.contentOffset, offset)
         }
     }
 
-    private func tapClose(in detail: UIViewController) throws {
-        let navigation = try XCTUnwrap(viewControllers(in: detail).compactMap { $0 as? UINavigationController }.first)
-        let item = try XCTUnwrap(navigation.navigationBar.topItem)
-        let close = try XCTUnwrap(item.leftBarButtonItems?.first
-            ?? item.leadingItemGroups.flatMap(\.barButtonItems).first)
-        let action = try XCTUnwrap(close.action)
-        XCTAssertTrue(UIApplication.shared.sendAction(action, to: close.target, from: close, for: nil))
+    private func capture(_ name: String, _ view: UIView) {
+        let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        })
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func visiblePhoto(in view: UIView) -> ZoomingScrollView? {
+        let point = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        var candidate = view.hitTest(point, with: nil)
+        while let hit = candidate {
+            if let viewport = hit as? ZoomingScrollView { return viewport }
+            candidate = hit.superview
+        }
+        return nil
     }
 
     private func viewControllers(in controller: UIViewController) -> [UIViewController] {
@@ -662,23 +448,16 @@ final class PhotoDetailTransitionTests: XCTestCase {
             }
     }
 
-    private func assertToolbar(_ navigation: UINavigationController, remains expected: [String],
-        file: StaticString = #filePath, line: UInt = #line) async throws {
-        // Sample throughout the animation, including the first destination layout.
-        // Checking only the final state misses preferences leaking into the source.
-        for _ in 0..<60 {
-            XCTAssertEqual(toolbarSignature(navigation), expected, file: file, line: line)
-            try await Task.sleep(for: .milliseconds(10))
-        }
-    }
-
     private func photoGrid(in view: UIView) -> UICollectionView? {
         identifiedView("gallery.grid", in: view)
     }
 
     private func identifiedView<T: UIView>(_ identifier: String, in view: UIView) -> T? {
         if view.accessibilityIdentifier == identifier, let match = view as? T { return match }
-        return view.subviews.lazy.compactMap { self.identifiedView(identifier, in: $0) as T? }.first
+        for child in view.subviews {
+            if let match: T = identifiedView(identifier, in: child) { return match }
+        }
+        return nil
     }
 
     private func waitFor(_ predicate: () -> Bool) async throws {
@@ -687,5 +466,142 @@ final class PhotoDetailTransitionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertTrue(predicate(), "Presentation did not settle")
+    }
+}
+
+extension PhotoDetailTransitionTests {
+    func testDeepLibraryInteractionFrameIntervals() async throws {
+        let suite = "gallery-frames-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(4, forKey: "gallery.density")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let samples = try FilmSampleScene.allCases.prefix(8).map { scene in
+            try Data(contentsOf: XCTUnwrap(Bundle.main.url(forResource: scene.filename, withExtension: nil)))
+        }
+        let photos = (0..<800).map { index in
+            let photo = Photo(assetLocalIdentifier: nil, imageData: samples[index % samples.count])
+            photo.timestamp = Date(timeIntervalSince1970: Double(2000 - index))
+            container.mainContext.insert(photo)
+            return photo
+        }
+        try container.mainContext.save()
+        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
+        let previous = window.windowScene?.windows.first(where: \.isKeyWindow)
+        let root = UIHostingController(rootView: NavigationStack { GalleryView(isRevealed: false) }
+            .galleryViewerHost().defaultAppStorage(defaults).modelContainer(container))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            photos.forEach { ImageLoader.shared.removeDiskCache(for: $0.id) }
+        }
+        try await waitFor { self.photoGrid(in: root.view)?.numberOfItems(inSection: 0) == photos.count }
+        let grid = try XCTUnwrap(photoGrid(in: root.view))
+        let path = IndexPath(item: 670, section: 0)
+        grid.scrollToItem(at: path, at: .centeredVertically, animated: false)
+        grid.layoutIfNeeded()
+        try await waitFor { (grid.cellForItem(at: path) as? PhotoCell)?.transitionImage != nil }
+        let frames = GalleryFrameProbe()
+        frames.start()
+        defer { frames.stop() }
+        for cycle in 1...3 {
+            try await Task.sleep(for: .milliseconds(500))
+            frames.begin("open", cycle: cycle)
+            grid.delegate?.collectionView?(grid, didSelectItemAt: path)
+            try await Task.sleep(for: .milliseconds(950))
+            frames.report()
+            let viewport = try XCTUnwrap(visiblePhoto(in: root.view))
+            XCTAssertEqual(viewport.photoID, photos[path.item].id)
+            let pager: UICollectionView = try XCTUnwrap(identifiedView("gallery.pager", in: root.view))
+            XCTAssertLessThanOrEqual(pager.visibleCells.count, 2)
+            frames.begin("page", cycle: cycle)
+            pager.setContentOffset(CGPoint(x: pager.contentOffset.x + pager.bounds.width, y: pager.contentOffset.y), animated: true)
+            try await Task.sleep(for: .milliseconds(850))
+            frames.report()
+            let next = try XCTUnwrap(visiblePhoto(in: root.view))
+            XCTAssertEqual(next.photoID, photos[path.item + 1].id)
+            let pan = GalleryTestPan()
+            let callback = NSSelectorFromString("handleDismissPan:")
+            XCTAssertTrue(next.responds(to: callback))
+            let restingCenter = next.contentView.convert(next.contentView.bounds, to: window).midY
+            XCTAssertEqual(next.bounds.height, pager.bounds.height, accuracy: 1, "The page must fill its viewport")
+            frames.begin("drag", cycle: cycle)
+            pan.simulatedState = .began
+            _ = next.perform(callback, with: pan)
+            for step in 1...18 {
+                try await Task.sleep(for: .milliseconds(16))
+                pan.simulatedState = .changed
+                pan.displacement = CGPoint(x: 0, y: step * 5)
+                _ = next.perform(callback, with: pan)
+            }
+            try await Task.sleep(for: .milliseconds(20))
+            let visibleDuringDrag = try XCTUnwrap(visiblePhoto(in: root.view))
+            XCTAssertEqual(visibleDuringDrag.photoID, photos[path.item + 1].id)
+            let image = visibleDuringDrag.contentView
+            let draggedFrame = image.convert(image.bounds, to: window)
+            XCTAssertEqual(draggedFrame.midY - restingCenter, pan.displacement.y, accuracy: 1)
+            pan.simulatedState = .cancelled
+            _ = next.perform(callback, with: pan)
+            try await Task.sleep(for: .milliseconds(450))
+            frames.report()
+            let restored = try XCTUnwrap(visiblePhoto(in: root.view))
+            XCTAssertEqual(restored.photoID, photos[path.item + 1].id)
+            XCTAssertEqual(restored.contentView.convert(restored.contentView.bounds, to: window).midY, restingCenter, accuracy: 1)
+            frames.begin("close", cycle: cycle)
+            XCTAssertTrue(restored.accessibilityPerformEscape())
+            try await Task.sleep(for: .milliseconds(750))
+            frames.report()
+            XCTAssertFalse(grid.accessibilityElementsHidden)
+        }
+    }
+}
+
+@MainActor
+private final class GalleryTestPan: UIPanGestureRecognizer {
+    var displacement = CGPoint.zero
+    override func translation(in view: UIView?) -> CGPoint { displacement }
+    var simulatedState = UIGestureRecognizer.State.possible
+    override var state: UIGestureRecognizer.State {
+        get { simulatedState }
+        set { simulatedState = newValue }
+    }
+}
+
+@MainActor
+private final class GalleryFrameProbe: NSObject {
+    private var link: CADisplayLink?
+    private var previous = CACurrentMediaTime()
+    private var label = ""
+    private var intervals: [Double] = []
+
+    func start() {
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop() { link?.invalidate() }
+
+    func begin(_ stage: String, cycle: Int) {
+        label = "\(stage) cycle=\(cycle)"
+        intervals.removeAll(keepingCapacity: true)
+    }
+
+    @objc private func tick() {
+        let now = CACurrentMediaTime()
+        if !label.isEmpty { intervals.append((now - previous) * 1000) }
+        previous = now
+    }
+
+    func report() {
+        let sorted = intervals.sorted()
+        guard !sorted.isEmpty else { XCTFail("No display callbacks for \(label)"); return }
+        print("GALLERY_FRAMES \(label) callbacks=\(sorted.count) max_ms=\(Int(sorted.last!)) p95_ms=\(Int(sorted[Int(Double(sorted.count - 1) * 0.95)])) over50=\(sorted.filter { $0 > 50 }.count)")
+        label = ""
     }
 }

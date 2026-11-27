@@ -13,7 +13,7 @@ struct PhotoGridItemRevision: Equatable {
 
 struct PhotoGridView: UIViewRepresentable {
     fileprivate static let thumbnailSizes = [96, 160, 256, 320, 384, 512, 768, 1024, 1536, 2048]
-    let photos: [Photo]
+    let catalog: PhotoGalleryCatalog
     var defaultColumns = 4
     @Binding var zoomColumns: Int
     @Binding var isSelecting: Bool
@@ -51,7 +51,7 @@ struct PhotoGridView: UIViewRepresentable {
         cv.register(PhotoCell.self, forCellWithReuseIdentifier: PhotoCell.reuseID)
         context.coordinator.installZoom(in: cv, layout: layout)
         context.coordinator.makeDataSource(for: cv)
-        context.coordinator.apply(photos: photos, animating: false)
+        context.coordinator.apply(catalog, animating: false)
         return cv
     }
 
@@ -59,7 +59,11 @@ struct PhotoGridView: UIViewRepresentable {
         let coord = context.coordinator
         coord.parent = self
         transitionSource?.collectionView = cv
-        coord.apply(photos: photos, animating: true)
+        coord.apply(catalog, animating: true)
+        let covered = transitionSource?.currentPhotoID != nil
+        if !covered { transitionSource?.releaseLegacyInsets() }
+        cv.accessibilityElementsHidden = covered
+        cv.isUserInteractionEnabled = !covered
         coord.setActive(isActive, in: cv)
         coord.syncPreferredColumns(preferredColumns)
         // 同步编辑模式（isSelecting）→ 刷新可见 cell 的角标 + 选中暗化
@@ -86,9 +90,7 @@ struct PhotoGridView: UIViewRepresentable {
         var parent: PhotoGridView
         let zoom = PhotoGridZoom()
         private var dataSource: UICollectionViewDiffableDataSource<Int, UUID>!
-        private var photoByID: [UUID: Photo] = [:]
-        private var lastIDs: [UUID] = []
-        private var lastRevisions: [UUID: PhotoGridItemRevision] = [:]
+        private var catalog: PhotoGalleryCatalog?
         private var prefetches: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
         private var isActive: Bool
         private var defersSharpThumbnails = false
@@ -120,7 +122,7 @@ struct PhotoGridView: UIViewRepresentable {
             zoom.photoAt = { [weak self, weak cv] index in
                 guard let self, let cv,
                       let id = dataSource.itemIdentifier(for: IndexPath(item: index, section: 0)),
-                      let photo = photoByID[id] else { return nil }
+                      let photo = catalog?[id] else { return nil }
                 return PhotoGridZoomOverlay.PhotoContent(photo: photo,
                     isSelected: cv.isEditing && parent.selectedPhotos.contains(id))
             }
@@ -139,7 +141,7 @@ struct PhotoGridView: UIViewRepresentable {
             dataSource = UICollectionViewDiffableDataSource<Int, UUID>(collectionView: cv) {
                 [weak self] cv, indexPath, id in
                 let cell = cv.dequeueReusableCell(withReuseIdentifier: PhotoCell.reuseID, for: indexPath) as! PhotoCell
-                guard let self, let photo = self.photoByID[id] else { return cell }
+                guard let self, let photo = self.catalog?[id] else { return cell }
                 cell.configure(photo: photo, editing: cv.isEditing,
                                maxPixel: self.thumbnailPixels(for: cv),
                                isActive: self.isActive && !self.zoom.isPresentingOverlay,
@@ -151,23 +153,17 @@ struct PhotoGridView: UIViewRepresentable {
             }
         }
 
-        func apply(photos: [Photo], animating: Bool) {
-            let current = photos.filter { !$0.isDeleted }
-            let ids = current.map { $0.id }
-            photoByID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let revisions = photoByID.mapValues { PhotoGridItemRevision(assetID: $0.assetLocalIdentifier, isLive: $0.isLivePhoto, editRevision: PhotoEditChanges.shared[$0]) }
-            let changedIDs = PhotoGridItemRevision.changedIDs(from: lastRevisions, to: revisions)
-            // A retry/migration can change content without changing identity. Selection-only
-            // updates still avoid a snapshot, but a newly saved asset must refresh its cell.
-            guard ids != lastIDs || !changedIDs.isEmpty else { return }
+        func apply(_ updated: PhotoGalleryCatalog, animating: Bool) {
+            guard catalog !== updated else { return }
+            let previous = catalog
+            catalog = updated
+            let changedIDs = PhotoGridItemRevision.changedIDs(from: previous?.revisions ?? [:], to: updated.revisions)
+            guard previous?.ids != updated.ids || !changedIDs.isEmpty else { return }
             cancelPrefetches()
-            lastIDs = ids
-            lastRevisions = revisions
             var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
             snapshot.appendSections([0])
-            snapshot.appendItems(ids)
-            let existingIDs = Set(dataSource.snapshot().itemIdentifiers)
-            snapshot.reconfigureItems(changedIDs.filter { existingIDs.contains($0) })
+            snapshot.appendItems(updated.ids)
+            snapshot.reconfigureItems(changedIDs)
             let wasZooming = zoom.isZooming
             zoom.completeImmediately()
             dataSource.apply(snapshot, animatingDifferences: animating && !wasZooming)
@@ -317,9 +313,8 @@ struct PhotoGridView: UIViewRepresentable {
                 UISelectionFeedbackGenerator().selectionChanged()
             } else {
                 cv.deselectItem(at: indexPath, animated: false)
-                if zoom.handleBrowseTap(at: indexPath) { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                if let photo = photoByID[id] { parent.onOpen(photo) }
+                if let photo = catalog?[id] { parent.onOpen(photo) }
             }
         }
 
@@ -341,7 +336,7 @@ struct PhotoGridView: UIViewRepresentable {
             let px = min(thumbnailPixels(for: cv), 320)
             // Bound speculative requests. Visible cells keep their own independent demand.
             for ip in indexPaths.prefix(max(0, 8 - prefetches.count)) {
-                guard let id = dataSource.itemIdentifier(for: ip), let photo = photoByID[id] else { continue }
+                guard let id = dataSource.itemIdentifier(for: ip), let photo = catalog?[id] else { continue }
                 guard prefetches[id] == nil else { continue }
                 let token = UUID()
                 let task = Task(priority: .utility) { @MainActor [weak self] in
@@ -391,10 +386,12 @@ final class PhotoCell: UICollectionViewCell {
     static let reuseID = "PhotoCell"
     private let thumbnail = PhotoGridThumbnailView()
     var transitionImage: UIImage? { thumbnail.image }
+    private(set) var photoID: UUID?
     private var loadToken = UUID()
     private var loadTask: Task<Void, Never>?
     private var configuredPhoto: Photo?
     private var maxPixel = 96
+    private var loadedThumbnailPixels = 0
     private var isSuspended = true
 
     var onZoom: ((PhotoCell, Int) -> Bool)?
@@ -444,6 +441,8 @@ final class PhotoCell: UICollectionViewCell {
         super.prepareForReuse()
         cancelLoading()
         configuredPhoto = nil
+        photoID = nil
+        setTransitionCovered(false)
         onZoom = nil
         setZoomCovered(false)
         isSuspended = true
@@ -459,8 +458,13 @@ final class PhotoCell: UICollectionViewCell {
 
     func configure(photo: Photo, editing: Bool, maxPixel: Int, isActive: Bool = true,
                    retainingImage: Bool = false) {
-        if configuredPhoto?.id != photo.id { thumbnail.image = nil }
+        if photoID != photo.id {
+            thumbnail.image = nil
+            setTransitionCovered(false)
+        }
+        loadedThumbnailPixels = 0
         configuredPhoto = photo
+        photoID = photo.id
         self.maxPixel = maxPixel
         configureAccessibility()
         accessibilityIdentifier = "photo.\(photo.id.uuidString)"
@@ -490,6 +494,10 @@ final class PhotoCell: UICollectionViewCell {
         }
     }
 
+    func setTransitionCovered(_ covered: Bool) {
+        thumbnail.isHidden = covered
+    }
+
     func setZoomCovered(_ covered: Bool) {
         contentView.isHidden = covered
     }
@@ -506,12 +514,16 @@ final class PhotoCell: UICollectionViewCell {
     func suspendLoading(retainingImage: Bool = false) {
         isSuspended = true
         cancelLoading()
-        if !retainingImage { thumbnail.image = nil }
+        if !retainingImage {
+            thumbnail.image = nil
+            loadedThumbnailPixels = 0
+        }
     }
 
     func resumeLoading() {
         guard isSuspended, let photo = configuredPhoto, !photo.isDeleted else { return }
         isSuspended = false
+        guard thumbnail.image == nil || loadedThumbnailPixels < maxPixel else { return }
         loadThumbnail(photo: photo, maxPixel: maxPixel)
     }
 
@@ -528,6 +540,7 @@ final class PhotoCell: UICollectionViewCell {
             let loader = AssetImageLoader.shared
             for size in PhotoGridView.thumbnailSizes where size >= maxPixel {
                 if let image = loader.cachedThumbnail(id: aid, maxPixel: size) {
+                    loadedThumbnailPixels = size
                     thumbnail.image = image
                     return
                 }
@@ -548,6 +561,7 @@ final class PhotoCell: UICollectionViewCell {
                     }
                 })
                 guard !Task.isCancelled, let self, self.loadToken == token, let image else { return }
+                self.loadedThumbnailPixels = maxPixel
                 self.thumbnail.image = image
             }
             return
@@ -555,6 +569,7 @@ final class PhotoCell: UICollectionViewCell {
 
         // 遗留内部字节路径（迁移完成前）：缓存→磁盘→fault 原图，逐级降级，token 防错位。
         if let img = ImageLoader.shared.cachedThumbnail(for: id, maxPixel: maxPixel) {
+            loadedThumbnailPixels = maxPixel
             thumbnail.image = img
             return
         }
@@ -564,6 +579,7 @@ final class PhotoCell: UICollectionViewCell {
         loadTask = Task { @MainActor [weak self] in
             let img = await PhotoImage.thumbnail(for: photo, maxPixel: maxPixel)
             guard !Task.isCancelled, let self, self.loadToken == token, let img else { return }
+            self.loadedThumbnailPixels = maxPixel
             self.thumbnail.image = img
         }
     }

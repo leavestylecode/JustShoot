@@ -73,12 +73,6 @@ final class PhotoGridZoom: NSObject, UIGestureRecognizerDelegate {
         return animate(to: layout.columns + delta, around: indexPath, duration: 0.22)
     }
 
-    func handleBrowseTap(at indexPath: IndexPath) -> Bool {
-        guard let layout, layout.columns > 3 else { return false }
-        _ = animate(to: 3, around: indexPath, duration: 0.34)
-        return true
-    }
-
     private func animate(to columns: Int, around indexPath: IndexPath, duration: CFTimeInterval) -> Bool {
         guard !isZooming, let cv = collectionView, let layout, SquareGridLayout.columnRange.contains(columns),
               let frame = layout.layoutAttributesForItem(at: indexPath)?.frame else { return false }

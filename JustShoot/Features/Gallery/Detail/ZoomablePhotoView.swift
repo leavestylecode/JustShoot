@@ -18,6 +18,7 @@ import os
 // 同款交互——零自定义状态。
 struct ZoomablePhotoView: UIViewRepresentable {
     let image: UIImage
+    var photoID: UUID?
     /// 当前是否为外层 paging ScrollView 的可见页。从 true → false 时强制把 zoomScale 还原成 fit——
     /// scrubber 切走某页时，下次切回来不会带着旧 zoom + 偏移（与 Photos.app 一致：
     /// 滑离当前页等于"放手"，再回来从头开始）。
@@ -35,6 +36,8 @@ struct ZoomablePhotoView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ZoomingScrollView, context: Context) {
+        view.photoID = photoID
+        if isCurrent { dismisser.currentViewport = view }
         if let iv = context.coordinator.imageView, iv.image !== image {
             // 同源 thumb→preview 升清：直接换 UIImageView 的图，aspect 一致时 updateNaturalSize
             // 不重排、保留 zoom（从软到锐零位移）；aspect 变才重排。
@@ -56,6 +59,9 @@ struct ZoomablePhotoView: UIViewRepresentable {
 // naturalSize（用于 aspect-fit）。缩放/平移/双击/边界翻页逻辑两类内容完全复用。
 final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let contentView: UIView
+    var photoID: UUID?
+    var livePoster: UIImage?
+    var transitionImage: UIImage? { (contentView as? UIImageView)?.image ?? livePoster }
     private var naturalSize: CGSize
     private var lastBoundsSize: CGSize = .zero
     private var resizeAnchor: CGPoint?
@@ -111,9 +117,6 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureReco
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
-        // The native zoom transition owns interactive dismissal on iOS 18+.
-        // A second dismiss pan would move the photo twice and steal its gesture.
-        pan.isEnabled = !dismiss.usesSystemTransition
         addGestureRecognizer(pan)
         dismissPan = pan
     }
@@ -297,16 +300,25 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGestureReco
 
     // 下拉退出手势驱动。位移/速度用 **window 坐标** 量取——内容正被 SwiftUI offset 下移，若用 self
     // 坐标会与位移形成反馈环（量到的位移被自身移动抵消）。window 不变换，量到的就是真实手指位移。
+    override func accessibilityPerformEscape() -> Bool {
+        guard let close = dismissController?.onDismiss else { return super.accessibilityPerformEscape() }
+        close()
+        return true
+    }
+
     @objc private func handleDismissPan(_ gr: UIPanGestureRecognizer) {
         let ref: UIView = window ?? self
         switch gr.state {
         case .began:
+            dismissController?.currentViewport = self
             dismissController?.begin()
         case .changed:
             dismissController?.update(gr.translation(in: ref).y)
-        case .ended, .cancelled, .failed:
+        case .ended:
             dismissController?.end(translation: gr.translation(in: ref).y,
                                    velocity: gr.velocity(in: ref).y)
+        case .cancelled, .failed:
+            dismissController?.end(translation: 0, velocity: 0)
         default:
             break
         }

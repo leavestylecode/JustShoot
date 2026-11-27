@@ -96,7 +96,7 @@ struct CameraView: View {
         }
         .cameraButtonOnlyNavigation()
         .ignoresSafeArea(.container, edges: isIPad ? .all : [])
-        .environment(\.colorScheme, cameraColorScheme)
+        .modifier(CameraColorScheme(scheme: cameraColorScheme))
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onAppear {

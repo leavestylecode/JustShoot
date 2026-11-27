@@ -144,20 +144,20 @@ final class LibraryFlowTests: XCTestCase {
 
     func testGridRefreshesLiveAccessibilityWithoutShowingAnIcon() throws {
         let photo = Photo(assetLocalIdentifier: nil, imageData: nil)
-        let grid = PhotoGridView(photos: [photo], defaultColumns: 3, zoomColumns: .constant(0),
+        let grid = PhotoGridView(catalog: PhotoGalleryCatalog([photo]), defaultColumns: 3, zoomColumns: .constant(0),
             isSelecting: .constant(false), selectedPhotos: .constant([]), onOpen: { _ in })
         let coordinator = PhotoGridView.Coordinator(grid)
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), collectionViewLayout: SquareGridLayout())
         collection.register(PhotoCell.self, forCellWithReuseIdentifier: PhotoCell.reuseID)
         coordinator.makeDataSource(for: collection)
-        coordinator.apply(photos: [photo], animating: false)
+        coordinator.apply(PhotoGalleryCatalog([photo]), animating: false)
         let dataSource = collection.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>
         XCTAssertEqual(dataSource?.snapshot().itemIdentifiers, [photo.id])
         collection.layoutIfNeeded()
         let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)))
         XCTAssertNil(cell.accessibilityValue)
         photo.isLivePhoto = true
-        coordinator.apply(photos: [photo], animating: false)
+        coordinator.apply(PhotoGalleryCatalog([photo]), animating: false)
         collection.layoutIfNeeded()
         XCTAssertEqual(cell.accessibilityValue, String(localized: "Live Photo"))
         XCTAssertNil(cell.contentView.subviews.first { $0.accessibilityIdentifier == "photo.liveBadge" })

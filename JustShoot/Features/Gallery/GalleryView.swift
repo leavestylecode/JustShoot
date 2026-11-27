@@ -12,13 +12,25 @@ import ImageIO
 struct GalleryView: View {
     var isRevealed = true
 
+    @Query(sort: \Photo.timestamp, order: .reverse) private var photos: [Photo]
+
+    var body: some View {
+        GalleryContent(isRevealed: isRevealed, catalog: PhotoGalleryCatalog(photos))
+    }
+}
+
+private struct GalleryContent: View {
+    let isRevealed: Bool
+    let catalog: PhotoGalleryCatalog
+    private var photos: [Photo] { catalog.photos }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.modelContext) private var modelContext
     @Environment(\.capsuleTabSelection) private var capsuleTabSelection
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Query(sort: \Photo.timestamp, order: .reverse) private var photos: [Photo]
 
-    @State private var selectedDetail: PhotoDetailSelection?
-    @State private var transitionSource = PhotoGridTransitionSource()
+    @Environment(GalleryViewer.self) private var viewer
+    private var transitionSource: PhotoGridTransitionSource { viewer.source }
     @State private var isSelecting = false
     @State private var selectedPhotos: Set<UUID> = []
     @State private var isPreparingShare = false
@@ -27,6 +39,12 @@ struct GalleryView: View {
     @AppStorage("gallery.density") private var zoomColumns = 0
 
     var body: some View {
+        gridPage
+            .onAppear { isVisible = true }
+            .onDisappear { isVisible = false }
+    }
+
+    private var gridPage: some View {
         ZStack {
             AppPageBackground(lightBase: photos.isEmpty ? AppBrand.paper : Color(uiColor: .systemBackground))
             if photos.isEmpty {
@@ -34,18 +52,18 @@ struct GalleryView: View {
             } else {
                 GeometryReader { geometry in
                     PhotoGridView(
-                        photos: photos,
+                        catalog: catalog,
                         defaultColumns: SquareGridLayout.defaultColumns(forWidth: geometry.size.width,
                             isRegular: sizeClass == .regular),
                         zoomColumns: $zoomColumns,
                         isSelecting: $isSelecting,
                         selectedPhotos: $selectedPhotos,
                         onOpen: { photo in
-                            guard selectedDetail == nil else { return }
-                            transitionSource.currentPhotoID = photo.id
-                            selectedDetail = PhotoDetailSelection(startPhoto: photo, photos: photos)
+                            guard viewer.selection == nil, transitionSource.currentPhotoID == nil else { return }
+                            let detail = GalleryPhotoExpansion(photo: photo, catalog: catalog, source: transitionSource)
+                            detail.open(reduceMotion: reduceMotion) { viewer.selection = detail }
                         },
-                        isActive: isVisible && selectedDetail == nil,
+                        isActive: isVisible && (viewer.selection?.showsGridDuringReturn ?? true),
                         transitionSource: transitionSource
                     )
                     // UIKit adjusts for system bars, but only SwiftUI knows the capsule's inset.
@@ -54,9 +72,7 @@ struct GalleryView: View {
                 .pageContentWidth(PageLayout.browseWidth)
             }
         }
-        .navigationTitle(isSelecting ? Text("\(selectedPhotos.count) selected") : Text("Gallery"))
-        .onAppear { isVisible = true }
-        .onDisappear { isVisible = false }
+        .navigationTitle(galleryTitle)
         .navigationBarTitleDisplayMode(.inline)
         .softScrollEdges()
         // 选择模式隐藏底部 tab 栏，让位给 Download / Delete 操作栏（Photos.app 一致）。
@@ -139,10 +155,10 @@ struct GalleryView: View {
             await CapturePipeline.shared.retryPending()
             await PhotoLibrarySync.shared.reconcile(container: modelContext.container)
         }
-        .background {
-            PhotoDetailPresentation(selection: $selectedDetail, source: transitionSource,
-                container: modelContext.container)
-        }
+    }
+
+    private var galleryTitle: Text {
+        return isSelecting ? Text("\(selectedPhotos.count) selected") : Text("Gallery")
     }
 
     // MARK: - Actions

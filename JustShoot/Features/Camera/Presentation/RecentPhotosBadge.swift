@@ -379,3 +379,43 @@ struct CapturePreviewReview: View {
         }
     }
 }
+
+extension EnvironmentValues {
+    @Entry var photoReviewColorScheme: ColorScheme? = nil
+}
+
+/// Keep the surrounding app appearance available to photo review inside the camera.
+struct CameraColorScheme: ViewModifier {
+    @Environment(\.colorScheme) private var appScheme
+    let scheme: ColorScheme
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.colorScheme, scheme)
+            .environment(\.photoReviewColorScheme, appScheme)
+    }
+}
+
+/// Photo review is an app page even when it is opened over a separately themed camera.
+struct PhotoReviewNavigation<Content: View>: View {
+    @Environment(\.photoReviewColorScheme) private var appScheme
+    @Environment(\.colorScheme) private var inheritedScheme
+    @AppStorage(AppAppearance.key) private var appearance = AppAppearance.automatic
+    let onClose: () -> Void
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        NavigationStack {
+            content.toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark").fontWeight(.semibold).toolbarControlSurface()
+                    }
+                    .accessibilityLabel("Close")
+                }
+            }
+        }
+        .tint(.primary)
+        .environment(\.colorScheme, appearance.scheme ?? appScheme ?? inheritedScheme)
+    }
+}

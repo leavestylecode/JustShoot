@@ -30,6 +30,7 @@ struct MainTabView: View {
         }
         .environment(\.capsuleTabSelection, capsuleSelection)
         .keepTabBarExpanded()
+        .galleryViewerHost()
         .tint(.primary)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             ImageLoader.shared.clearCache()
