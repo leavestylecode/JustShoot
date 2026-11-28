@@ -2,14 +2,15 @@ import SwiftUI
 
 /// The same square response graph and output swatches identify a curve in the editor and its metadata.
 struct PhotoCurveThumbnail: View {
-    let curve: FilmCurve
+    let data: CurvePreviewData
+    let preset: CurvePreset?
     var selected = false
 
     var body: some View {
-        let accent = curve.builtInPreset?.graphAccent ?? Color.mint
+        let accent = preset?.graphAccent ?? Color.mint
         VStack(spacing: 2) {
-            CurveGraphView(data: curve.previewData, accent: accent, showsGrid: true, guideColor: .white)
-            CurveOutputStrip(data: curve.previewData).frame(height: 4)
+            CurveGraphView(data: data, accent: accent, showsGrid: true, guideColor: .white)
+            CurveOutputStrip(data: data).frame(height: 4)
         }
         .padding(6)
         .aspectRatio(1, contentMode: .fit)

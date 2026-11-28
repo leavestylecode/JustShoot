@@ -5,12 +5,16 @@ import XCTest
 
 final class PhotoEditTests: XCTestCase {
     @MainActor func testAdjustmentTracksRoundToTheirDisplayedStepsAndStayInRange() {
-        XCTAssertEqual(PhotoAdjustmentSlider.Kind.exposure.quantize(0.26), 0.3)
-        XCTAssertEqual(PhotoAdjustmentSlider.Kind.exposure.quantize(-4), -3)
-        XCTAssertEqual(PhotoAdjustmentSlider.Kind.hue.quantize(-45.6), -46)
-        XCTAssertEqual(PhotoAdjustmentSlider.Kind.hue.quantize(181), 180)
-        XCTAssertEqual(PhotoAdjustmentSlider.Kind.tint.quantize(2.8), 3)
-        XCTAssertEqual(PhotoAdjustmentSlider.Kind.tint.quantize(-110), -100)
+        let exposure = PhotoAdjustmentSlider.Kind.exposure
+        XCTAssertEqual(exposure.quantize(0.26, in: -0.5...0.5), 0.25)
+        XCTAssertEqual(exposure.quantize(-4, in: -0.5...0.5), -0.5)
+        let temperature = PhotoAdjustmentSlider.Kind.temperature
+        XCTAssertEqual(temperature.quantize(-41, in: -500...500), -50)
+        XCTAssertEqual(temperature.quantize(800, in: -500...500), 500)
+        let tint = PhotoAdjustmentSlider.Kind.tint
+        XCTAssertEqual(tint.quantize(2.8, in: -10...10), 3)
+        XCTAssertEqual(tint.range(initial: -80), -80 ... -60)
+        XCTAssertEqual(tint.range(initial: 0), -10...10)
     }
 
     func testCropUsesTopLeftAnchorsAndIntegerPixelsAtEveryRotation() throws {
@@ -71,7 +75,7 @@ final class PhotoEditTests: XCTestCase {
         let encoded = try PhotoEditSession.Adjustment(recipe: recipe, hasCameraOriginal: false).encoded()
         var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded.data) as? [String: Any])
         var old = try XCTUnwrap(payload["recipe"] as? [String: Any])
-        for key in ["exposure", "hue", "tint"] { old.removeValue(forKey: key) }
+        for key in ["exposure", "hue", "tint", "temperatureOffset"] { old.removeValue(forKey: key) }
         var crop = try XCTUnwrap(old["crop"] as? [String: Any])
         for key in ["flipped", "straighten", "freeRatio"] { crop.removeValue(forKey: key) }
         old["crop"] = crop
@@ -80,6 +84,18 @@ final class PhotoEditTests: XCTestCase {
             data: try JSONSerialization.data(withJSONObject: payload))
         XCTAssertEqual(PhotoEditSession.Adjustment.decode(legacy, films: [])?.recipe, recipe)
         XCTAssertEqual(encoded.formatVersion, "2")
+
+        let savedColor = PhotoEditRecipe(hue: -93, tint: 47, exposure: 1.6)
+        let savedData = try JSONEncoder().encode(savedColor)
+        var previous = try XCTUnwrap(JSONSerialization.jsonObject(with: savedData) as? [String: Any])
+        previous.removeValue(forKey: "temperatureOffset")
+        let reopened = try JSONDecoder().decode(PhotoEditRecipe.self, from: JSONSerialization.data(withJSONObject: previous))
+        XCTAssertEqual(reopened, savedColor)
+
+        let grade = PhotoEditRecipe(hue: -93, temperatureOffset: 350, tint: 47, exposure: 1.6)
+        let newEdit = try PhotoEditSession.Adjustment(recipe: grade, hasCameraOriginal: false).encoded()
+        XCTAssertEqual(newEdit.formatVersion, "3")
+        XCTAssertEqual(PhotoEditSession.Adjustment.decode(newEdit, films: [])?.recipe, grade)
     }
 
     func testLockedAndFreeCornerDragsPreserveTheOppositeCorner() {
@@ -119,6 +135,11 @@ final class PhotoEditTests: XCTestCase {
         for adjustment in [PhotoEditRecipe(hue: 90), .init(tint: 70), .init(exposure: 1)] {
             XCTAssertNotEqual(try pixel(adjustment), neutral)
         }
+        let warm = try pixel(.init(temperatureOffset: 500))
+        let cool = try pixel(.init(temperatureOffset: -500))
+        XCTAssertGreaterThan(warm[0], cool[0])
+        XCTAssertLessThan(warm[2], cool[2])
+        XCTAssertThrowsError(try PhotoEditRender(.init(temperatureOffset: 501), films: []))
         XCTAssertThrowsError(try PhotoEditRender(.init(exposure: 3.1), films: []))
         var edit = PhotoEditRecipe()
         edit.crop.straighten = 30

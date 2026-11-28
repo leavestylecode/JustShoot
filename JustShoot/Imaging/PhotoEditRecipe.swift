@@ -26,7 +26,9 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var intensity = 1.0
     var curve = PhotoEditCurve.preset(.none)
     var crop = PhotoEditCrop()
+    // Saved hue rotations remain part of the render when reopening an older edit.
     var hue = 0.0
+    var temperatureOffset = 0.0
     var tint = 0.0
     var exposure = 0.0
 }
@@ -40,6 +42,7 @@ extension PhotoEditRecipe {
         curve = try values.decode(PhotoEditCurve.self, forKey: .curve)
         crop = try values.decode(PhotoEditCrop.self, forKey: .crop)
         hue = try values.decodeIfPresent(Double.self, forKey: .hue) ?? 0
+        temperatureOffset = try values.decodeIfPresent(Double.self, forKey: .temperatureOffset) ?? 0
         tint = try values.decodeIfPresent(Double.self, forKey: .tint) ?? 0
         exposure = try values.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
     }
@@ -73,9 +76,9 @@ struct PhotoEditRender: Sendable {
         if recipe.exposure != 0 {
             image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: recipe.exposure])
         }
-        if recipe.tint != 0 {
+        if recipe.temperatureOffset != 0 || recipe.tint != 0 {
             image = image.applyingFilter("CITemperatureAndTint", parameters: [
-                "inputNeutral": CIVector(x: 6500, y: 0),
+                "inputNeutral": CIVector(x: 6500 + recipe.temperatureOffset, y: 0),
                 "inputTargetNeutral": CIVector(x: 6500, y: recipe.tint)
             ])
         }
@@ -130,7 +133,7 @@ extension PhotoEditRecipe {
         (0..<4).contains(crop.turns) && (1...4).contains(crop.zoom) && (0...1).contains(crop.x)
             && (0...1).contains(crop.y) && (0...1).contains(intensity)
             && (-180...180).contains(hue) && (-100...100).contains(tint) && (-3...3).contains(exposure)
-            && (-45...45).contains(crop.straighten)
+            && (-500...500).contains(temperatureOffset) && (-45...45).contains(crop.straighten)
             && (crop.freeRatio.map { $0.isFinite && $0 > 0 } ?? true)
     }
 }

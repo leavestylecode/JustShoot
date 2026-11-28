@@ -25,6 +25,13 @@ final class FilmCurveLibrary: ObservableObject {
             }
         }
 
+        var editCurve: PhotoEditCurve {
+            switch self {
+            case .builtIn(let preset): .preset(preset)
+            case .custom(let curve): .custom(curve)
+            }
+        }
+
         var customCurve: CustomFilmCurve? {
             guard case .custom(let curve) = self else { return nil }
             return curve
@@ -130,11 +137,7 @@ final class FilmCurveLibrary: ObservableObject {
     var selectedCurve: FilmCurve { curve(id: selectedCurveID) ?? .builtIn(.none) }
 
     var selectedCurveDefinition: PhotoEditCurve {
-        guard let entry = entries.first(where: { $0.id == selectedCurveID }) else { return .preset(.none) }
-        switch entry {
-        case .builtIn(let preset): return .preset(preset)
-        case .custom(let definition): return .custom(definition)
-        }
+        entries.first { $0.id == selectedCurveID }?.editCurve ?? .preset(.none)
     }
 
     func previewData(for entry: Entry) -> CurvePreviewData? {

@@ -22,7 +22,7 @@ struct PhotoLookCard: View {
                 if showsFilm { Divider() }
                 lookRow("Tone Curve", name: curve.label) {
                     if let graph {
-                        PhotoCurveThumbnail(curve: graph)
+                        PhotoCurveThumbnail(data: graph.previewData, preset: graph.builtInPreset)
                     }
                 }
             }

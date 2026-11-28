@@ -41,6 +41,7 @@ final class PhotoEditorState {
     var saving = false
     var failure: String?
     var confirmingDiscard = false
+    var usesSavedAdjustmentRange = true
     var attempt = 0
 
     struct PreviewRequest: Equatable {
@@ -114,7 +115,10 @@ struct PhotoEditorActions: View {
                 .accessibilityLabel("Aspect ratio")
                 .accessibilityValue(editor.recipe.crop.aspect.label)
             } else if editor.recipe != PhotoEditRecipe() {
-                Button("Reset") { editor.recipe = .init() }
+                Button("Reset") {
+                    editor.usesSavedAdjustmentRange = false
+                    editor.recipe = .init()
+                }
             }
             Spacer()
             Button(action: save) {
@@ -178,10 +182,9 @@ struct PhotoEditorView: View {
     @Bindable var editor: PhotoEditorState
     let onCancel: () -> Void
     @State private var films: [FilmSource] = []
-    @State private var curves: [FilmCurve] = []
-    @State private var definitions: [String: PhotoEditCurve] = [:]
-    @State private var editingPoints = false
-    @State private var selectedPoint: Int?
+    @ObservedObject private var filmSettings = FilmPageSettings.shared
+    @ObservedObject private var curveLibrary = FilmCurveLibrary.shared
+    @State private var showsCurveManager = false
 
     var body: some View {
         VStack(spacing: 2) {
@@ -194,9 +197,7 @@ struct PhotoEditorView: View {
             HStack(spacing: 0) {
                 ForEach(PhotoEditTool.allCases, id: \.self) { tool in
                     Button {
-                        if editingPoints { installCurve(editor.recipe.curve) }
                         editor.tool = tool
-                        editingPoints = false
                     } label: {
                         VStack(spacing: 3) {
                             Image(systemName: tool.icon).font(.system(size: 18, weight: .medium))
@@ -216,6 +217,10 @@ struct PhotoEditorView: View {
         }
         .pageContentWidth(PageLayout.cameraControlsWidth)
         .disabled(editor.saving)
+        .sheet(isPresented: $showsCurveManager) {
+            NavigationStack { FilmCurveLibraryView(showsDoneButton: true) }
+                .environmentObject(curveLibrary)
+        }
         .task(id: editor.attempt) { await load() }
         .onChange(of: editor.request, initial: true) { _, request in
             if let request { editor.previews.continuation.yield(request) }
@@ -238,35 +243,15 @@ struct PhotoEditorView: View {
     @ViewBuilder private var controls: some View {
         switch editor.tool {
         case .film:
-            PhotoEditFilmStrip(films: films, hasCameraOriginal: editor.session?.hasCameraOriginal == true, recipe: $editor.recipe)
+            let choices = filmSettings.preferences.ordered(films).filter(filmSettings.preferences.isVisible)
+            PhotoEditFilmStrip(films: choices, hasCameraOriginal: editor.session?.hasCameraOriginal == true, recipe: $editor.recipe)
         case .curve:
-            HStack(spacing: 4) {
-                if editingPoints, case .custom(let curve) = editor.recipe.curve {
-                    PhotoshopCurveEditor(points: Binding(get: { curve.masterPoints }, set: { points in
-                        var updated = curve
-                        updated.masterPoints = points
-                        editor.recipe.curve = .custom(updated)
-                    }), selectedIndex: $selectedPoint, accent: .accentColor)
-                    .padding(.leading)
-                } else {
-                    curveChoices
-                }
-                Button {
-                    if editingPoints {
-                        installCurve(editor.recipe.curve)
-                    } else if case .preset = editor.recipe.curve {
-                        editor.recipe.curve = .custom(CustomFilmCurve(name: String(localized: "Custom curve")))
-                    }
-                    selectedPoint = nil
-                    editingPoints.toggle()
-                } label: { Image(systemName: editingPoints ? "checkmark" : "pencil").frame(width: 44, height: 44) }
-                .accessibilityLabel(editingPoints ? Text("Done") : Text("Custom curve"))
-            }
+            curveChoices
         case .adjustments:
             VStack(spacing: 0) {
-                adjustment(.exposure, value: $editor.recipe.exposure)
-                adjustment(.hue, value: $editor.recipe.hue)
-                adjustment(.tint, value: $editor.recipe.tint)
+                adjustment(.exposure, key: \.exposure)
+                adjustment(.temperature, key: \.temperatureOffset)
+                adjustment(.tint, key: \.tint)
             }
             .padding(.horizontal, 16)
         case .crop:
@@ -294,67 +279,71 @@ struct PhotoEditorView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
-                        ForEach(curves) { curve in
-                            let selected = definitions[curve.id] == editor.recipe.curve
-                            Button {
-                                if let value = definitions[curve.id] { editor.recipe.curve = value }
-                            } label: {
+                        ForEach(curveLibrary.visibleEntries) { entry in
+                            let selected = entry.editCurve == editor.recipe.curve
+                            Button { editor.recipe.curve = entry.editCurve } label: {
                                 VStack(spacing: 4) {
-                                    PhotoCurveThumbnail(curve: curve, selected: selected).frame(width: 54, height: 54)
-                                    Text(verbatim: curve.displayName).font(.caption2)
+                                    if let data = curveLibrary.previewData(for: entry) {
+                                        PhotoCurveThumbnail(data: data, preset: CurvePreset(rawValue: entry.id), selected: selected)
+                                            .frame(width: 54, height: 54)
+                                    }
+                                    Text(verbatim: entry.displayName).font(.caption2)
                                         .lineLimit(1).minimumScaleFactor(0.75)
                                 }
                                 .frame(width: width)
                             }
                             .buttonStyle(.plain)
-                            .id(curve.id)
-                            .accessibilityLabel(curve.displayName)
+                            .id(entry.id)
+                            .accessibilityLabel(entry.displayName)
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
+                        Button { showsCurveManager = true } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .frame(width: 54, height: 54)
+                                    .background(.quaternary, in: .rect(cornerRadius: 8))
+                                Text("Manage").font(.caption2)
+                            }
+                            .frame(width: width)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Manage Curves")
+                        .accessibilityIdentifier("editor.manageCurves")
                     }
                     .scrollTargetLayout()
                 }
                 .scrollIndicators(.hidden)
                 .scrollTargetBehavior(.viewAligned)
-                .onAppear { proxy.scrollTo(editor.recipe.curve.resolved.id, anchor: .leading) }
+                .onAppear {
+                    if let selected = curveLibrary.visibleEntries.first(where: { $0.editCurve == editor.recipe.curve }) {
+                        proxy.scrollTo(selected.id, anchor: .leading)
+                    }
+                }
             }
         }
         .frame(height: 78)
         .padding(.leading, 8)
     }
 
-    private func adjustment(_ kind: PhotoAdjustmentSlider.Kind, value: Binding<Double>) -> some View {
-        HStack(spacing: 10) {
+    private func adjustment(_ kind: PhotoAdjustmentSlider.Kind, key: WritableKeyPath<PhotoEditRecipe, Double>) -> some View {
+        let value = $editor.recipe[dynamicMember: key]
+        let initial = editor.usesSavedAdjustmentRange ? editor.session?.initialRecipe[keyPath: key] ?? 0 : 0
+        return HStack(spacing: 10) {
             Text(kind == .exposure ? LocalizedStringResource("Exposure") : kind.label).font(.caption).lineLimit(2)
                 .frame(width: 72, alignment: .leading).accessibilityHidden(true)
-            PhotoAdjustmentSlider(kind: kind, value: value)
+            PhotoAdjustmentSlider(kind: kind, initial: initial, value: value)
             Text(verbatim: kind.reading(value.wrappedValue)).font(.caption.monospacedDigit())
                 .frame(minWidth: 50, alignment: .trailing).accessibilityHidden(true)
         }
         .frame(maxHeight: .infinity)
     }
 
-    private func installCurve(_ definition: PhotoEditCurve) {
-        let curve = definition.resolved
-        definitions[curve.id] = definition
-        if let index = curves.firstIndex(where: { $0.id == curve.id }) { curves[index] = curve }
-        else { curves.append(curve) }
-    }
-
     private func load() async {
-        let available = FilmPagePreferences.catalogPresets.map(FilmSource.preset) + customLUTs.map(FilmSource.from)
+        let available = FilmPreset.allCases.map(FilmSource.preset) + customLUTs.map(FilmSource.from)
         do {
             let session = try await PhotoEditSession.open(id: editor.assetID, films: available)
             try Task.checkCancellation()
             films = available
-            curves = FilmCurveLibrary.shared.visibleCurves
-            for entry in FilmCurveLibrary.shared.visibleEntries {
-                switch entry {
-                case .builtIn(let preset): definitions[entry.id] = .preset(preset)
-                case .custom(let curve): definitions[entry.id] = .custom(curve)
-                }
-            }
-            installCurve(session.initialRecipe.curve)
             editor.recipe = session.initialRecipe
             editor.session = session
         } catch {

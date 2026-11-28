@@ -30,12 +30,12 @@ actor PhotoEditSession {
         var captureLook: PhotoFilmLook? = nil
 
         func encoded() throws -> PHAdjustmentData {
-            PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: "2",
+            PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: recipe.temperatureOffset == 0 ? "2" : "3",
                              data: try JSONEncoder().encode(self))
         }
 
         static func decode(_ data: PHAdjustmentData?) -> Self? {
-            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2"].contains(data.formatVersion),
+            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2", "3"].contains(data.formatVersion),
                   let edit = try? JSONDecoder().decode(Self.self, from: data.data), edit.recipe.isValid,
                   !edit.recipe.useCameraOriginal || edit.hasCameraOriginal else { return nil }
             return edit
