@@ -4,6 +4,20 @@ import XCTest
 @testable import JustShoot
 
 final class PhotoEditTests: XCTestCase {
+    func testPrimaryEditorActionTracksPendingAndPreviouslySavedEdits() {
+        let original = PhotoEditRecipe()
+        var saved = original
+        saved.exposure = 0.4
+        var draft = saved
+        draft.tint = 10
+        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: original, saved: nil), .inactive)
+        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: original, saved: original), .inactive)
+        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: draft, saved: original), .save)
+        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: saved, saved: saved), .reset)
+        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: draft, saved: saved), .save)
+        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: original, saved: saved), .save)
+    }
+
     @MainActor func testEveryAdjustmentHasAVisibleSystemSymbol() {
         for kind in PhotoEditAdjustment.allCases {
             XCTAssertNotNil(UIImage(systemName: kind.symbol), kind.symbol)

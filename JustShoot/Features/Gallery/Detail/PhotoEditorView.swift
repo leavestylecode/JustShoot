@@ -23,6 +23,32 @@ enum PhotoEditTool: CaseIterable {
     }
 }
 
+enum PhotoEditorPrimaryAction {
+    case inactive, save, reset
+
+    init(recipe: PhotoEditRecipe, saved: PhotoEditRecipe?) {
+        guard let saved else { self = .inactive; return }
+        if recipe != saved { self = .save }
+        else { self = saved == PhotoEditRecipe() ? .inactive : .reset }
+    }
+
+    var fill: Color? {
+        switch self {
+        case .inactive: nil
+        case .save: .yellow
+        case .reset: .red
+        }
+    }
+
+    var foreground: Color {
+        switch self {
+        case .inactive: .primary.opacity(0.6)
+        case .save: .black
+        case .reset: .white
+        }
+    }
+}
+
 @MainActor @Observable
 final class PhotoEditorState {
     struct Insets: Equatable {
@@ -127,9 +153,13 @@ final class PhotoEditorState {
         return pixels.cropping(to: topLeft).map { UIImage(cgImage: $0) }
     }
 
+    var primaryAction: PhotoEditorPrimaryAction {
+        PhotoEditorPrimaryAction(recipe: recipe, saved: session?.initialRecipe)
+    }
+
     func cancel(or close: () -> Void) {
         guard !saving else { return }
-        if let session, recipe != session.initialRecipe { confirmingDiscard = true }
+        if primaryAction == .save { confirmingDiscard = true }
         else { close() }
     }
 }
@@ -140,50 +170,80 @@ struct PhotoEditorActions: View {
     let onSave: (UIImage?) -> Void
 
     var body: some View {
-        HStack {
-            Button { editor.cancel(or: onCancel) } label: { Text("Cancel").frame(minHeight: 44).contentShape(.rect) }
-            Spacer()
-            if editor.tool == .crop {
-                Button { editor.recipe.crop.flipHorizontally() } label: {
-                    cropIcon("arrow.left.and.right.righttriangle.left.righttriangle.right")
-                }
-                .accessibilityLabel("Flip horizontally")
-                Button { editor.recipe.crop.rotateLeft() } label: { cropIcon("rotate.left") }
-                    .accessibilityLabel("Rotate left")
-                Menu {
-                    Button(editor.recipe.crop.aspect == .freeform ? "Lock aspect ratio" : "Unlock aspect ratio") {
-                        changeAspect(editor.recipe.crop.aspect == .freeform ? .locked : .freeform)
-                    }
-                    Picker("Aspect ratio", selection: Binding(get: { editor.recipe.crop.aspect }, set: changeAspect)) {
-                        ForEach(PhotoCropAspect.allCases.filter { $0 != .locked || editor.recipe.crop.aspect == .locked }, id: \.self) { Text($0.label).tag($0) }
-                    }
-                } label: { cropIcon("aspectratio") }
-                .accessibilityLabel("Aspect ratio")
-                .accessibilityValue(editor.recipe.crop.aspect.label)
-            } else if editor.recipe != PhotoEditRecipe() {
-                Button("Reset") {
-                    editor.finishAdjustmentDrag()
-                    editor.recipe = .init()
-                }
+        let primary = editor.primaryAction
+        HStack(spacing: 12) {
+            Button { editor.cancel(or: onCancel) } label: {
+                actionIcon("xmark")
             }
-            Spacer()
-            Button(action: save) {
-                Text("Done").fontWeight(.semibold)
-                    .opacity(editor.saving ? 0 : 1)
-                    .overlay { if editor.saving { ProgressView() } }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(.rect)
+            .accessibilityLabel("Cancel")
+            .accessibilityIdentifier("editor.cancel")
+
+            if editor.tool != .crop && primary == .save && editor.recipe != PhotoEditRecipe() {
+                Button(action: reset) { actionIcon("arrow.counterclockwise") }
+                    .accessibilityLabel("Reset")
+                    .accessibilityIdentifier("editor.reset")
             }
-            .disabled(editor.session == nil)
+            Spacer(minLength: 0)
+            Button {
+                if primary == .reset { reset() } else { save() }
+            } label: {
+                actionIcon(primary == .reset ? "arrow.counterclockwise" : "checkmark",
+                           fill: primary.fill, foreground: primary.foreground, saving: editor.saving)
+            }
+            .accessibilityLabel(primary == .reset ? Text("Reset") : Text("Done"))
+            .accessibilityIdentifier(primary == .reset ? "editor.reset" : "editor.done")
+            .disabled(primary == .inactive)
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal)
-        .frame(minHeight: 44)
+        .overlay {
+            if editor.tool == .crop { cropControls }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .frame(height: 44)
         .disabled(editor.saving)
         .confirmationDialog("Discard photo edits?", isPresented: $editor.confirmingDiscard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive, action: onCancel)
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private func reset() {
+        editor.finishAdjustmentDrag()
+        editor.recipe = .init()
+    }
+
+    private func actionIcon(_ symbol: String, fill: Color? = nil, foreground: Color = .primary,
+                            saving: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 21, weight: .medium))
+            .opacity(saving ? 0 : 1)
+            .overlay { if saving { ProgressView().controlSize(.small).tint(foreground) } }
+            .foregroundStyle(foreground)
+            .frame(width: 44, height: 44)
+            .modifier(EditorActionSurface(fill: fill))
+            .contentShape(.circle)
+    }
+
+    private var cropControls: some View {
+        HStack(spacing: 0) {
+            Button { editor.recipe.crop.flipHorizontally() } label: {
+                cropIcon("arrow.left.and.right.righttriangle.left.righttriangle.right")
+            }
+            .accessibilityLabel("Flip horizontally")
+            Button { editor.recipe.crop.rotateLeft() } label: { cropIcon("rotate.left") }
+                .accessibilityLabel("Rotate left")
+            Menu {
+                Button(editor.recipe.crop.aspect == .freeform ? "Lock aspect ratio" : "Unlock aspect ratio") {
+                    changeAspect(editor.recipe.crop.aspect == .freeform ? .locked : .freeform)
+                }
+                Picker("Aspect ratio", selection: Binding(get: { editor.recipe.crop.aspect }, set: changeAspect)) {
+                    ForEach(PhotoCropAspect.allCases.filter { $0 != .locked || editor.recipe.crop.aspect == .locked }, id: \.self) { Text($0.label).tag($0) }
+                }
+            } label: { cropIcon("aspectratio") }
+            .accessibilityLabel("Aspect ratio")
+            .accessibilityValue(editor.recipe.crop.aspect.label)
+        }
+        .foregroundStyle(.primary)
     }
 
     private func cropIcon(_ symbol: String) -> some View {
@@ -216,6 +276,26 @@ struct PhotoEditorActions: View {
                 try await session.save(edit)
                 onSave(poster)
             } catch { editor.failure = error.localizedDescription }
+        }
+    }
+}
+
+private struct EditorActionSurface: ViewModifier {
+    let fill: Color?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), !reduceTransparency {
+            content
+                .glassEffect(.regular.tint(fill).interactive(), in: .circle)
+                .background(fill ?? .clear, in: .circle)
+        } else {
+            content
+                .background {
+                    if let fill { Circle().fill(fill) }
+                    else { Circle().fill(AppSurfaceMaterial.regular) }
+                }
+                .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5).allowsHitTesting(false) }
         }
     }
 }
