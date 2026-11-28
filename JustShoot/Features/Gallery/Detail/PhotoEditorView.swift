@@ -32,6 +32,7 @@ final class PhotoEditorState {
     var insets = Insets()
     let assetID: String
     var tool = PhotoEditTool.film
+    var adjustment = PhotoAdjustmentSlider.Kind.exposure
     var recipe = PhotoEditRecipe()
     var session: PhotoEditSession?
     var preview: UIImage?
@@ -176,7 +177,7 @@ struct PhotoEditorActions: View {
 /// Controls for the current gallery page. The page owns the image viewport for both modes.
 struct PhotoEditorView: View {
     @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 50
-    @ScaledMetric(relativeTo: .subheadline) private var labelWidth: CGFloat = 92
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Query(sort: \CustomLUT.displayName) private var customLUTs: [CustomLUT]
@@ -194,17 +195,20 @@ struct PhotoEditorView: View {
                 else { controls }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: verticalSizeClass == .compact ? max(90, rowHeight * 1.8) : rowHeight * 3 + 8)
+            .frame(height: verticalSizeClass == .compact ? max(108, rowHeight * 2.2) : rowHeight * 2.65)
             HStack(spacing: 0) {
                 ForEach(PhotoEditTool.allCases, id: \.self) { tool in
                     Button {
                         editor.tool = tool
                     } label: {
-                        VStack(spacing: 3) {
+                        VStack(spacing: 2) {
+                            Circle().fill(Color(uiColor: .systemYellow))
+                                .frame(width: 4, height: 4)
+                                .opacity(editor.tool == tool ? 1 : 0)
                             Image(systemName: tool.icon).font(.system(size: 18, weight: .medium))
-                            Text(tool.label).font(.caption2).lineLimit(1)
+                            Text(tool.label).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
                         }
-                        .foregroundStyle(editor.tool == tool ? Color.accentColor : .secondary)
+                        .foregroundStyle(editor.tool == tool ? Color.primary : .secondary)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .contentShape(.rect)
                     }
@@ -214,6 +218,10 @@ struct PhotoEditorView: View {
                 }
             }
             .buttonStyle(.plain)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .frame(maxWidth: 270)
+            .cameraControlSurface()
             .disabled(editor.session == nil)
         }
         .pageContentWidth(PageLayout.cameraControlsWidth)
@@ -249,17 +257,7 @@ struct PhotoEditorView: View {
         case .curve:
             curveChoices
         case .adjustments:
-            let compact = verticalSizeClass == .compact
-            let layout = compact ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 0))
-            layout {
-                adjustment(.exposure, key: \.exposure)
-                adjustment(.temperature, key: \.temperatureOffset)
-                adjustment(.tint, key: \.tint)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 4)
-            .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 18))
-            .padding(.horizontal, 12)
+            adjustmentControls
         case .crop:
             VStack(spacing: 2) {
                 HStack {
@@ -331,30 +329,82 @@ struct PhotoEditorView: View {
         .padding(.leading, 8)
     }
 
-    private func adjustment(_ kind: PhotoAdjustmentSlider.Kind, key: WritableKeyPath<PhotoEditRecipe, Double>) -> some View {
-        let value = $editor.recipe[dynamicMember: key]
-        let initial = editor.usesSavedAdjustmentRange ? editor.session?.initialRecipe[keyPath: key] ?? 0 : 0
-        let compact = verticalSizeClass == .compact
-        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
-        let reading = value.wrappedValue
-        return layout {
-            let textLayout = compact ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
-            textLayout {
-                Text(kind == .exposure ? LocalizedStringResource("Exposure") : kind.label)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(2)
-                if compact { Spacer(minLength: 0) }
-                Text(verbatim: kind.reading(reading))
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: true, vertical: false)
+    private var adjustmentControls: some View {
+        let adjustment = editor.adjustment
+        let position = Binding<PhotoAdjustmentSlider.Kind?>(get: { editor.adjustment }, set: {
+            if let kind = $0 { editor.adjustment = kind }
+        })
+        let initial = editor.usesSavedAdjustmentRange ? editor.session?.initialRecipe[keyPath: adjustment.recipeKey] ?? 0 : 0
+        return VStack(spacing: 0) {
+            Text(adjustment.label)
+                .font(.subheadline.weight(.medium))
+                .textCase(.uppercase)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .accessibilityHidden(true)
+            GeometryReader { geometry in
+                let slot = min(70, max(48, (geometry.size.width - 50) / 4))
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(PhotoAdjustmentSlider.Kind.allCases, id: \.self) { kind in
+                            Button {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { editor.adjustment = kind }
+                            } label: {
+                                adjustmentDial(kind)
+                                    .frame(width: slot, height: geometry.size.height)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("editor.adjustment.\(kind)")
+                            .accessibilityLabel(Text(kind.label))
+                            .accessibilityValue(kind.reading(editor.recipe[keyPath: kind.recipeKey]))
+                            .accessibilityAddTraits(kind == adjustment ? .isSelected : [])
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .safeAreaPadding(.horizontal, max(0, (geometry.size.width - slot) / 2))
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+                .scrollPosition(id: position, anchor: .center)
             }
-            .frame(width: compact ? nil : labelWidth, alignment: .leading)
-            .accessibilityHidden(true)
-            PhotoAdjustmentSlider(kind: kind, initial: initial, value: value)
-                .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(height: verticalSizeClass == .compact ? 48 : 60)
+            PhotoAdjustmentSlider(kind: adjustment, initial: initial, value: $editor.recipe[dynamicMember: adjustment.recipeKey])
+                .id(adjustment)
+                .frame(height: 44)
+                .accessibilityIdentifier("editor.adjustment.ruler")
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 16)
+    }
+
+    private func adjustmentDial(_ kind: PhotoAdjustmentSlider.Kind) -> some View {
+        let reading = editor.recipe[keyPath: kind.recipeKey]
+        let selected = kind == editor.adjustment
+        let accent = kind.indicatorColor(for: reading)
+        let amount = min(1, abs(reading) / kind.limit)
+        let diameter: CGFloat = verticalSizeClass == .compact ? 44 : 50
+        return ZStack {
+            Circle()
+                .fill(Color(uiColor: .tertiarySystemFill))
+                .overlay { Circle().strokeBorder(.secondary.opacity(selected ? 0.8 : 0.45), lineWidth: 1.25) }
+            if reading != 0 {
+                Circle()
+                    .inset(by: 0.75)
+                    .trim(from: reading < 0 ? 1 - amount : 0, to: reading < 0 ? 1 : amount)
+                    .stroke(accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            if selected && reading != 0 {
+                Text(verbatim: kind.dialReading(reading))
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(kind == .exposure ? accent : Color.primary)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .padding(.horizontal, 3)
+            } else {
+                Image(systemName: kind.symbol).font(.system(size: 20, weight: .medium))
+            }
+        }
+        .frame(width: diameter, height: diameter)
     }
 
     private func load() async {

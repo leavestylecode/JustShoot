@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// A native adjustable control with one engraved tick per editable step.
+/// Drag the scale under a fixed index. A single native accessibility slider owns the focused adjustment.
 struct PhotoAdjustmentSlider: UIViewRepresentable {
-    enum Kind {
+    enum Kind: Int, CaseIterable {
         case exposure, temperature, tint
 
         var label: LocalizedStringResource {
@@ -24,7 +24,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
 
         var step: Double {
             switch self {
-            case .exposure: 0.05
+            case .exposure: 0.1
             case .temperature: 25
             case .tint: 0.5
             }
@@ -39,9 +39,33 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
 
         var colors: [UIColor] {
             switch self {
-            case .temperature: [.systemBlue, .tertiaryLabel, .systemOrange]
-            case .tint: [.systemPurple, .tertiaryLabel, .systemGreen]
-            case .exposure: [.secondaryLabel, .secondaryLabel]
+            case .temperature: [.systemBlue, .systemGray4, .systemOrange]
+            case .tint: [.systemPurple, .systemGray4, .systemGreen]
+            case .exposure: [.tertiaryLabel, .secondaryLabel]
+            }
+        }
+
+        var recipeKey: WritableKeyPath<PhotoEditRecipe, Double> {
+            switch self {
+            case .exposure: \.exposure
+            case .temperature: \.temperatureOffset
+            case .tint: \.tint
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .exposure: "plusminus.circle"
+            case .temperature: "thermometer.medium"
+            case .tint: "drop.halffull"
+            }
+        }
+
+        @MainActor func indicatorColor(for value: Double) -> Color {
+            switch self {
+            case .exposure: Color(uiColor: Track.accent)
+            case .temperature: value < 0 ? .blue : .orange
+            case .tint: value < 0 ? .purple : .green
             }
         }
 
@@ -53,7 +77,11 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
 
         func reading(_ number: Double) -> String {
             let unit = self == .exposure ? " EV" : self == .temperature ? " K" : ""
-            return number.formatted(.number.precision(.fractionLength(0...2)).sign(strategy: .always(includingZero: false))) + unit
+            return dialReading(number) + unit
+        }
+
+        func dialReading(_ number: Double) -> String {
+            number.formatted(.number.precision(.fractionLength(0...2)).sign(strategy: .always(includingZero: false)))
         }
     }
 
@@ -79,7 +107,8 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Track, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
-        return CGSize(width: width, height: 44)
+        let height = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 44
+        return CGSize(width: width, height: max(44, height))
     }
 
     final class Track: UISlider {
@@ -87,71 +116,113 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         private var range: ClosedRange<Double>
         private var startX: CGFloat = 0
         private var startValue = 0.0
+        private var dragValue: Double?
+        private var settling = false
         fileprivate private(set) var detentValue = 0.0
         private let feedback = UISelectionFeedbackGenerator()
         private var lastFeedback = -Double.infinity
-        private let gradient = CAGradientLayer()
+        static let accent = UIColor { $0.userInterfaceStyle == .dark ? .systemYellow : UIColor(red: 0.66, green: 0.45, blue: 0.02, alpha: 1) }
+        private let marks = CAGradientLayer()
         private let ticks = CAShapeLayer()
+        private let index = CALayer()
         private let zero = CALayer()
-        private var cachedScale = CGRect.null
+        private var scaleSize = CGSize.zero
+        private var travel: CGFloat { max(1, bounds.width - 12) }
+        private var reversed: Bool { effectiveUserInterfaceLayoutDirection == .rightToLeft }
 
         init(kind: Kind) {
             self.kind = kind
             range = -kind.limit...kind.limit
             super.init(frame: .zero)
+            minimumValue = Float(range.lowerBound)
+            maximumValue = Float(range.upperBound)
+            value = 0
             minimumTrackTintColor = .clear
             maximumTrackTintColor = .clear
-            gradient.startPoint = CGPoint(x: 0, y: 0.5)
-            gradient.endPoint = CGPoint(x: 1, y: 0.5)
-            gradient.mask = ticks
-            layer.insertSublayer(gradient, at: 0)
-            layer.insertSublayer(zero, above: gradient)
-            updateAppearance()
+            let clear = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+            setThumbImage(clear, for: .normal)
+            setThumbImage(clear, for: .highlighted)
+            clipsToBounds = true
+            marks.startPoint = CGPoint(x: 0, y: 0.5)
+            marks.endPoint = CGPoint(x: 1, y: 0.5)
+            marks.mask = ticks
+            layer.addSublayer(marks)
+            layer.addSublayer(zero)
+            layer.addSublayer(index)
             registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
-                                     UITraitLayoutDirection.self, UITraitDisplayScale.self]) { (slider: Track, _) in
-                slider.updateAppearance()
+                                     UITraitLayoutDirection.self]) { (slider: Track, _) in
+                slider.scaleSize = .zero
+                slider.setNeedsLayout()
             }
         }
 
         required init?(coder: NSCoder) { fatalError() }
 
         func configure(range: ClosedRange<Double>, value: Double) {
-            if self.range != range || minimumValue != Float(range.lowerBound) || maximumValue != Float(range.upperBound) {
+            let rangeChanged = self.range != range
+            if rangeChanged {
                 self.range = range
                 minimumValue = Float(range.lowerBound)
                 maximumValue = Float(range.upperBound)
-                cachedScale = .null
+                scaleSize = .zero
                 setNeedsLayout()
             }
-            detentValue = value
-            if self.value != Float(value) { self.value = Float(value) }
+            // UISlider's normalized Float can differ from the exact recipe detent.
+            if rangeChanged || detentValue != value {
+                dragValue = nil
+                detentValue = value
+                self.value = Float(value)
+                setNeedsLayout()
+            }
         }
 
         override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-            startX = touch.location(in: self).x
+            startX = touch.location(in: window).x
             startValue = detentValue
+            settling = false
+            dragValue = startValue
             lastFeedback = -.infinity
             feedback.prepare()
             return true
         }
 
         override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-            let track = trackRect(forBounds: bounds)
-            let thumb = thumbRect(forBounds: bounds, trackRect: track, value: value)
-            let distance = (touch.location(in: self).x - startX) / max(1, track.width - thumb.width)
-            let direction = effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1.0 : 1.0
-            select(startValue + distance * direction * (range.upperBound - range.lowerBound), haptic: true)
+            let distance = (touch.location(in: window).x - startX) / travel
+            // The scale follows the finger under a stationary index, just like a physical ruler.
+            let delta = distance * (reversed ? 1 : -1) * (range.upperBound - range.lowerBound)
+            dragValue = min(range.upperBound, max(range.lowerBound, startValue + delta))
+            setNeedsLayout()
+            if detentValue != startValue || abs(delta) >= kind.step / 2 {
+                select(startValue + delta, haptic: true)
+            }
             return true
         }
 
-        override func accessibilityIncrement() { select(detentValue + kind.step, haptic: false) }
-        override func accessibilityDecrement() { select(detentValue - kind.step, haptic: false) }
+        override func endTracking(_ touch: UITouch?, with event: UIEvent?) { settleOnDetent() }
+        override func cancelTracking(with event: UIEvent?) { settleOnDetent() }
+
+        private func settleOnDetent() {
+            settling = dragValue != nil && dragValue != detentValue && !UIAccessibility.isReduceMotionEnabled
+            dragValue = nil
+            setNeedsLayout()
+        }
+
+        override func accessibilityIncrement() { advance(by: kind.step) }
+        override func accessibilityDecrement() { advance(by: -kind.step) }
+
+        private func advance(by step: Double) {
+            // Older exposure edits can sit halfway between two current detents.
+            let nearest = kind.quantize(detentValue, in: range)
+            let alreadyAhead = step > 0 ? nearest > detentValue : nearest < detentValue
+            select(alreadyAhead ? nearest : nearest + step, haptic: false)
+        }
 
         private func select(_ raw: Double, haptic: Bool) {
             let next = kind.quantize(raw, in: range)
             guard next != detentValue else { return }
             detentValue = next
             value = Float(next)
+            setNeedsLayout()
             sendActions(for: .valueChanged)
             let now = CACurrentMediaTime()
             if haptic, now - lastFeedback >= 0.035 {
@@ -161,57 +232,47 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             }
         }
 
-        private func updateAppearance() {
-            // Supply the same pointer while tracking to avoid the system thumb's change of shape.
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = max(1, traitCollection.displayScale)
-            let pointer = UIGraphicsImageRenderer(size: CGSize(width: 11, height: 24), format: format).image { _ in
-                let stem = UIBezierPath(roundedRect: CGRect(x: 4, y: 2, width: 3, height: 20), cornerRadius: 1.5)
-                UIColor.secondarySystemBackground.resolvedColor(with: traitCollection).setStroke()
-                stem.lineWidth = 3
-                stem.stroke()
-                UIColor.label.resolvedColor(with: traitCollection).setFill()
-                stem.fill()
-            }.withRenderingMode(.alwaysOriginal)
-            setThumbImage(pointer, for: .normal)
-            setThumbImage(pointer, for: .highlighted)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let colors = kind.colors
-            let ordered = effectiveUserInterfaceLayoutDirection == .rightToLeft ? Array(colors.reversed()) : colors
-            gradient.colors = ordered.map { $0.resolvedColor(with: traitCollection).cgColor }
-            zero.backgroundColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
-            CATransaction.commit()
-            cachedScale = .null
-            setNeedsLayout()
-        }
-
         override func layoutSubviews() {
             super.layoutSubviews()
-            let track = trackRect(forBounds: bounds)
-            let first = thumbRect(forBounds: bounds, trackRect: track, value: minimumValue).midX
-            let last = thumbRect(forBounds: bounds, trackRect: track, value: maximumValue).midX
-            let scale = CGRect(x: min(first, last), y: track.midY - 8, width: abs(last - first), height: 16)
-            guard scale.width > 0, scale != cachedScale else { return }
-            cachedScale = scale
-            let count = max(1, Int(((range.upperBound - range.lowerBound) / kind.step).rounded()))
-            let path = CGMutablePath()
-            for index in 0...count {
-                let height: CGFloat = index.isMultiple(of: 5) ? 14 : 7
-                let x = scale.width * CGFloat(index) / CGFloat(count)
-                path.addRoundedRect(in: CGRect(x: x - 0.75, y: (scale.height - height) / 2, width: 1.5, height: height),
-                                    cornerWidth: 0.75, cornerHeight: 0.75)
-            }
+            guard bounds.width > 12 else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            // Leave both end ticks fully inside the mask.
-            gradient.frame = scale.insetBy(dx: -1, dy: 0)
-            ticks.frame = CGRect(origin: CGPoint(x: 1, y: 0), size: scale.size)
-            ticks.path = path
-            zero.isHidden = !range.contains(0)
-            let fraction = -range.lowerBound / (range.upperBound - range.lowerBound)
-            zero.frame = CGRect(x: first + (last - first) * fraction - 1.5, y: scale.maxY + 2, width: 3, height: 3)
-            zero.cornerRadius = 1.5
+            if scaleSize != bounds.size {
+                scaleSize = bounds.size
+                let stops = max(1, Int(((range.upperBound - range.lowerBound) / kind.step).rounded()))
+                let subdivisions = max(1, Int((travel / CGFloat(stops) / 9).rounded()))
+                let count = stops * subdivisions
+                let path = CGMutablePath()
+                for tick in 0...count {
+                    let x = 1 + travel * CGFloat(tick) / CGFloat(count)
+                    let height: CGFloat = tick.isMultiple(of: subdivisions) ? 12 : 8
+                    path.addRect(CGRect(x: x - 0.75, y: 14 - height, width: 1.5, height: height))
+                }
+                marks.bounds = CGRect(x: 0, y: 0, width: travel + 2, height: 14)
+                ticks.frame = marks.bounds
+                ticks.path = path
+                let palette = reversed ? Array(kind.colors.reversed()) : kind.colors
+                marks.colors = palette.map { $0.resolvedColor(with: traitCollection).cgColor }
+                zero.backgroundColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
+                zero.cornerRadius = 2
+            }
+            let span = range.upperBound - range.lowerBound
+            let visibleValue = dragValue ?? detentValue
+            let position = (visibleValue - range.lowerBound) / span
+            let direction: CGFloat = reversed ? -1 : 1
+            if settling {
+                CATransaction.setDisableActions(false)
+                CATransaction.setAnimationDuration(0.12)
+                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+                settling = false
+            }
+            marks.position = CGPoint(x: bounds.midX + (0.5 - position) * travel * direction, y: bounds.midY + 3)
+            let neutralX = bounds.midX - visibleValue / span * travel * direction
+            zero.isHidden = !range.contains(0) || abs(neutralX - bounds.midX) < 2
+            zero.frame = CGRect(x: neutralX - 2, y: bounds.midY - 12, width: 4, height: 4)
+            CATransaction.setDisableActions(true)
+            index.frame = CGRect(x: bounds.midX - 1, y: bounds.midY - 13, width: 2, height: 24)
+            index.backgroundColor = (detentValue == 0 ? UIColor.label : Self.accent).resolvedColor(with: traitCollection).cgColor
             CATransaction.commit()
         }
     }

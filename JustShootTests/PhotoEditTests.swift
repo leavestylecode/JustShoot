@@ -4,7 +4,46 @@ import XCTest
 @testable import JustShoot
 
 final class PhotoEditTests: XCTestCase {
-    @MainActor func testFineRulerKeepsVoiceOverOnTheSameDetentsAsDragging() {
+    @MainActor func testEveryAdjustmentHasAVisibleSystemSymbol() {
+        for kind in PhotoAdjustmentSlider.Kind.allCases {
+            XCTAssertNotNil(UIImage(systemName: kind.symbol), kind.symbol)
+        }
+    }
+
+    @MainActor func testExposureRulerFollowsTheFingerBetweenRecipeChanges() throws {
+        final class Contact: UITouch {
+            var x: CGFloat = 0
+            override func location(in view: UIView?) -> CGPoint { CGPoint(x: x, y: 22) }
+        }
+        let slider = PhotoAdjustmentSlider.Track(kind: .exposure)
+        slider.frame = CGRect(x: 0, y: 0, width: 212, height: 44)
+        slider.configure(range: -0.5...0.5, value: 0)
+        slider.layoutIfNeeded()
+        let scale = try XCTUnwrap(slider.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
+        let center = scale.position.x
+        let touch = Contact()
+        touch.x = 106
+        XCTAssertTrue(slider.beginTracking(touch, with: nil))
+
+        touch.x -= 6
+        XCTAssertTrue(slider.continueTracking(touch, with: nil))
+        slider.configure(range: -0.5...0.5, value: 0)
+        slider.layoutIfNeeded()
+        XCTAssertEqual(scale.position.x, center - 6, accuracy: 0.01)
+        XCTAssertEqual(slider.value, 0)
+
+        touch.x -= 8
+        XCTAssertTrue(slider.continueTracking(touch, with: nil))
+        slider.configure(range: -0.5...0.5, value: 0.1)
+        slider.layoutIfNeeded()
+        XCTAssertEqual(scale.position.x, center - 14, accuracy: 0.01)
+        XCTAssertEqual(slider.value, 0.1, accuracy: 0.000001)
+        slider.endTracking(touch, with: nil)
+        slider.layoutIfNeeded()
+        XCTAssertEqual(scale.position.x, center - 20, accuracy: 0.01)
+    }
+
+    @MainActor func testFineAdjustmentsKeepVoiceOverOnTheSameDetentsAsDragging() {
         let kind = PhotoAdjustmentSlider.Kind.temperature
         let slider = PhotoAdjustmentSlider.Track(kind: kind)
         slider.configure(range: kind.range(initial: 0), value: 475)
@@ -17,9 +56,25 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertEqual(slider.value, 475)
     }
 
+    @MainActor func testSavedHalfTenthExposureIsKeptUntilAdjustedInEitherDirection() {
+        let kind = PhotoAdjustmentSlider.Kind.exposure
+        let slider = PhotoAdjustmentSlider.Track(kind: kind)
+        for saved in [0.15, -0.15] {
+            let range = kind.range(initial: saved)
+            slider.configure(range: range, value: saved)
+            XCTAssertEqual(slider.value, Float(saved), accuracy: 0.000001)
+            slider.accessibilityIncrement()
+            XCTAssertEqual(slider.value, Float(saved + 0.05), accuracy: 0.00001)
+            slider.configure(range: range, value: saved)
+            slider.accessibilityDecrement()
+            XCTAssertEqual(slider.value, Float(saved - 0.05), accuracy: 0.00001)
+        }
+    }
+
     @MainActor func testAdjustmentTracksRoundToTheirDisplayedStepsAndStayInRange() {
         let exposure = PhotoAdjustmentSlider.Kind.exposure
-        XCTAssertEqual(exposure.quantize(0.26, in: -0.5...0.5), 0.25)
+        XCTAssertEqual(exposure.quantize(0.26, in: -0.5...0.5), 0.3)
+        XCTAssertEqual(exposure.quantize(-0.07, in: -0.5...0.5), -0.1)
         XCTAssertEqual(exposure.quantize(-4, in: -0.5...0.5), -0.5)
         let temperature = PhotoAdjustmentSlider.Kind.temperature
         XCTAssertEqual(temperature.quantize(-41, in: -500...500), -50)
