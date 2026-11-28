@@ -57,45 +57,63 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertEqual(slider.value, 100)
     }
 
-    @MainActor func testExposureRulerReleasesCrossedMarksAndReversesWithoutASecondHighlight() throws {
-        let ruler = PhotoAdjustmentSlider.ExposureRuler()
+    @MainActor func testAllRulersReleaseCrossedMarksAndReverseTheHighlight() throws {
+        let ruler = PhotoAdjustmentSlider.Ruler()
         let bounds = CGRect(x: 0, y: 0, width: 690, height: 44)
-        ruler.layout(in: bounds, startX: 160, baseline: 34, spacing: 9.25, reversed: false, traits: .current)
-        ruler.select(at: 0, engaged: false, animatePassage: false)
-        let strokes = try XCTUnwrap(ruler.layer.sublayers)
-        let zero = strokes.count / 2
-        XCTAssertTrue(ruler.isAtZeroMark)
-        XCTAssertLessThan(ruler.layer.opacity, 1)
+        for kind in PhotoEditAdjustment.allCases {
+            ruler.layout(for: kind, in: bounds, startX: 160, baseline: 34, spacing: 9.25, reversed: false, traits: .current)
+            ruler.select(at: 0, engaged: false, animatePassage: false)
+            let strokes = try XCTUnwrap(ruler.layer.sublayers?.first?.mask?.sublayers)
+            let highlight = try XCTUnwrap(ruler.layer.sublayers?.last)
+            let zero = strokes.count / 2
+            XCTAssertTrue(ruler.isAtZeroMark)
+            XCTAssertLessThan(ruler.layer.opacity, 1)
+            XCTAssertTrue(strokes.allSatisfy { $0.animation(forKey: "passage") == nil })
 
-        ruler.select(at: 12, engaged: true, animatePassage: true)
-        XCTAssertEqual(ruler.layer.opacity, 1)
-        XCTAssertEqual(strokes.filter { $0.transform.m22 == 2 }.count, 1)
-        XCTAssertEqual(strokes[zero + 2].transform.m22, 2)
-        XCTAssertNil(strokes[zero + 3].animation(forKey: "passage"))
-        for stroke in strokes[zero...zero + 1] {
-            let passage = try XCTUnwrap(stroke.animation(forKey: "passage") as? CAAnimationGroup)
-            XCTAssertGreaterThan(passage.duration, 0)
-            XCTAssertEqual(stroke.transform.m22, 1)
+            ruler.select(at: 12, engaged: true, animatePassage: true)
+            XCTAssertEqual(ruler.layer.opacity, 1)
+            XCTAssertEqual(highlight.position, strokes[zero + 2].position)
+            XCTAssertEqual(highlight.frame.height, strokes[zero].bounds.height * 2)
+            XCTAssertNil(strokes[zero + 3].animation(forKey: "passage"))
+            for stroke in strokes[zero...zero + 1] {
+                let passage = try XCTUnwrap(stroke.animation(forKey: "passage") as? CAAnimationGroup)
+                XCTAssertEqual(passage.duration, 0.23, accuracy: 0.001)
+            }
+            ruler.select(at: 7, engaged: true, animatePassage: true)
+            XCTAssertNil(strokes[zero + 1].animation(forKey: "passage"))
+            XCTAssertNotNil(strokes[zero + 2].animation(forKey: "passage"))
+            XCTAssertEqual(highlight.position, strokes[zero + 1].position)
         }
-        ruler.select(at: 7, engaged: true, animatePassage: true)
-        XCTAssertNil(strokes[zero + 1].animation(forKey: "passage"))
-        XCTAssertNotNil(strokes[zero + 2].animation(forKey: "passage"))
-        XCTAssertEqual(strokes[zero + 1].transform.m22, 2)
     }
 
-    @MainActor func testExposureRulerReflectsInRTLAndCanMoveWithoutATrail() throws {
-        let ruler = PhotoAdjustmentSlider.ExposureRuler()
-        ruler.layout(in: CGRect(x: 0, y: 0, width: 690, height: 44), startX: 160, baseline: 34,
-                     spacing: 9.25, reversed: true, traits: .current)
-        let strokes = try XCTUnwrap(ruler.layer.sublayers)
-        let minimum = try XCTUnwrap(strokes.first)
-        let maximum = try XCTUnwrap(strokes.last)
-        XCTAssertGreaterThan(minimum.position.x, maximum.position.x)
-        ruler.select(at: -100, engaged: true, animatePassage: false)
-        XCTAssertEqual(minimum.transform.m22, 2)
-        ruler.select(at: 100, engaged: true, animatePassage: false)
-        XCTAssertEqual(maximum.transform.m22, 2)
-        XCTAssertTrue(strokes.allSatisfy { $0.animation(forKey: "passage") == nil })
+    @MainActor func testRulerReflectsItsPaletteInRTLAndCanMoveWithoutATrail() throws {
+        let ruler = PhotoAdjustmentSlider.Ruler()
+        let palettes: [(PhotoEditAdjustment, UIColor, UIColor)] = [
+            (.exposure, .label, .label), (.temperature, .systemBlue, .systemOrange), (.tint, .systemGreen, .systemPurple)
+        ]
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            for (kind, low, high) in palettes {
+                ruler.layout(for: kind, in: CGRect(x: 0, y: 0, width: 690, height: 44), startX: 160, baseline: 34,
+                             spacing: 9.25, reversed: true, traits: traits)
+                let ink = try XCTUnwrap(ruler.layer.sublayers?.first as? CAGradientLayer)
+                let strokes = try XCTUnwrap(ink.mask?.sublayers)
+                let colors = try XCTUnwrap(ink.colors as? [CGColor])
+                let minimum = try XCTUnwrap(strokes.first)
+                let maximum = try XCTUnwrap(strokes.last)
+                let highlight = try XCTUnwrap(ruler.layer.sublayers?.last)
+                XCTAssertGreaterThan(minimum.position.x, maximum.position.x)
+                XCTAssertEqual(ink.startPoint.x * ink.bounds.width, minimum.position.x, accuracy: 0.001)
+                XCTAssertEqual(ink.endPoint.x * ink.bounds.width, maximum.position.x, accuracy: 0.001)
+                XCTAssertEqual(colors.first, low.resolvedColor(with: traits).cgColor)
+                XCTAssertEqual(colors.last, high.resolvedColor(with: traits).cgColor)
+                ruler.select(at: -100, engaged: true, animatePassage: false)
+                XCTAssertEqual(highlight.position, minimum.position)
+                ruler.select(at: 100, engaged: true, animatePassage: false)
+                XCTAssertEqual(highlight.position, maximum.position)
+                XCTAssertTrue(strokes.allSatisfy { $0.animation(forKey: "passage") == nil })
+            }
+        }
     }
 
     func testEveryDisplayedLevelRoundTripsThroughPhysicalUnitsAndKeepsNeutralExact() {
