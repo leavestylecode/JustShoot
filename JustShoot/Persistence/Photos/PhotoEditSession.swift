@@ -12,6 +12,9 @@ actor PhotoEditSession {
     private var cameraPreview: CGImage?
     nonisolated let hasCameraOriginal: Bool
     private var asShotPreview: CGImage?
+    private var previewRender: PhotoEditRender?
+    // The mutable Core Image filter stays on this session's serial executor.
+    private var previewLUTFilter: FilmImagePipeline.LUTFilter?
     nonisolated let initialRecipe: PhotoEditRecipe
 
     private init(asset: PHAsset, input: PHContentEditingInput, recipe: PhotoEditRecipe, films: [FilmSource], hasCameraOriginal: Bool, captureLook: PhotoFilmLook?) {
@@ -31,17 +34,18 @@ actor PhotoEditSession {
 
         func encoded() throws -> PHAdjustmentData {
             let version: String
-            if recipe.exposure != 0 || recipe.legacyExposure != 0 { version = "4" }
+            if !recipe.disabledAdjustments.isEmpty { version = "5" }
+            else if recipe.exposure != 0 || recipe.legacyExposure != 0 { version = "4" }
             else { version = recipe.temperatureOffset == 0 ? "2" : "3" }
             return PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: version,
                                     data: try JSONEncoder().encode(self))
         }
 
         static func decode(_ data: PHAdjustmentData?) -> Self? {
-            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2", "3", "4"].contains(data.formatVersion),
+            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2", "3", "4", "5"].contains(data.formatVersion),
                   var edit = try? JSONDecoder().decode(Self.self, from: data.data), edit.recipe.isValid,
                   !edit.recipe.useCameraOriginal || edit.hasCameraOriginal else { return nil }
-            if data.formatVersion != "4" {
+            if ["1", "2", "3"].contains(data.formatVersion) {
                 edit.recipe.legacyExposure = edit.recipe.exposure
                 edit.recipe.exposure = 0
             }
@@ -124,8 +128,13 @@ actor PhotoEditSession {
         let base = try await basePreview(useCameraOriginal: recipe.useCameraOriginal)
         try Task.checkCancellation()
         let sourceSize = CGSize(width: base.width, height: base.height)
-        if recipe == PhotoEditRecipe() { return Preview(image: base, sourceSize: sourceSize) }
-        let image = try PhotoEditRender(recipe, films: films).apply(to: CIImage(cgImage: base))
+        if recipe.appliedRecipe == PhotoEditRecipe() { return Preview(image: base, sourceSize: sourceSize) }
+        let render = try PhotoEditRender(recipe, films: films, reusing: previewRender)
+        if previewRender?.recipe.filmID != recipe.filmID {
+            previewLUTFilter = render.lut.flatMap(FilmImagePipeline.LUTFilter.init(lut:))
+        }
+        previewRender = render
+        let image = try render.apply(to: CIImage(cgImage: base), lutFilter: previewLUTFilter)
         try Task.checkCancellation()
         guard let result = FilmProcessor.shared.renderingContext().createCGImage(image, from: image.extent) else {
             throw PhotoEditError.render

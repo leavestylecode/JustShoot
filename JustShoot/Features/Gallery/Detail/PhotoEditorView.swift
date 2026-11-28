@@ -31,8 +31,13 @@ final class PhotoEditorState {
     }
     var insets = Insets()
     let assetID: String
-    var tool = PhotoEditTool.film
-    var adjustment = PhotoAdjustmentSlider.Kind.exposure
+    var tool = PhotoEditTool.film {
+        didSet { if tool != oldValue { finishAdjustmentDrag() } }
+    }
+    var adjustment = PhotoEditAdjustment.exposure {
+        didSet { if adjustment != oldValue { finishAdjustmentDrag() } }
+    }
+    @ObservationIgnored private var dragValue: Double?
     var recipe = PhotoEditRecipe()
     var session: PhotoEditSession?
     var preview: UIImage?
@@ -50,9 +55,46 @@ final class PhotoEditorState {
         let cropping: Bool
     }
 
-    var request: PreviewRequest? {
+    var committedRequest: PreviewRequest? {
         guard session != nil else { return nil }
         return PreviewRequest(recipe: previewRecipe, cropping: tool == .crop)
+    }
+
+    var request: PreviewRequest? {
+        guard let committedRequest else { return nil }
+        guard let dragValue, tool == .adjustments else { return committedRequest }
+        var live = recipe
+        live[keyPath: adjustment.recipeKey] = dragValue
+        return PreviewRequest(recipe: live, cropping: false)
+    }
+
+    func dragAdjustment(_ kind: PhotoEditAdjustment, to raw: Double?) {
+        guard tool == .adjustments, kind == adjustment else { return }
+        if raw != nil, recipe.disabledAdjustments.contains(kind) { recipe.disabledAdjustments.remove(kind) }
+        dragValue = raw
+        if let request { previews.continuation.yield(request) }
+    }
+
+    private func finishAdjustmentDrag() {
+        guard dragValue != nil else { return }
+        dragValue = nil
+        if let committedRequest { previews.continuation.yield(committedRequest) }
+    }
+
+    func acceptsCompletedPreview(_ completed: PreviewRequest) -> Bool {
+        // While dragging, a completed frame can lead into the next one. Once the
+        // finger lifts, only the chosen detent may replace the displayed image.
+        guard let current = request else { return false }
+        if completed == current { return true }
+        guard dragValue != nil, tool == .adjustments, !completed.cropping else { return false }
+        var frame = completed.recipe
+        frame[keyPath: adjustment.recipeKey] = current.recipe[keyPath: adjustment.recipeKey]
+        return frame == current.recipe
+    }
+
+    func toggleAdjustment(_ kind: PhotoEditAdjustment) {
+        guard recipe[keyPath: kind.recipeKey] != 0 else { return }
+        recipe.disabledAdjustments.formSymmetricDifference([kind])
     }
 
     let previews = AsyncStream<PreviewRequest>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -118,6 +160,7 @@ struct PhotoEditorActions: View {
             } else if editor.recipe != PhotoEditRecipe() {
                 Button("Reset") {
                     editor.usesSavedAdjustmentRange = false
+                    editor.dragAdjustment(editor.adjustment, to: nil)
                     editor.recipe = .init()
                 }
             }
@@ -208,8 +251,8 @@ struct PhotoEditorView: View {
                 .environmentObject(curveLibrary)
         }
         .task(id: editor.attempt) { await load() }
-        .onChange(of: editor.request, initial: true) { _, request in
-            if let request { editor.previews.continuation.yield(request) }
+        .onChange(of: editor.committedRequest, initial: true) { _, _ in
+            if let request = editor.request { editor.previews.continuation.yield(request) }
         }
         .task {
             // Keep showing completed frames while dragging, and skip superseded requests in the queue.
@@ -318,8 +361,18 @@ struct PhotoEditorView: View {
             if let kind = $0 { editor.adjustment = kind }
         })
         let initial = editor.usesSavedAdjustmentRange ? editor.session?.initialRecipe[keyPath: adjustment.recipeKey] ?? 0 : 0
+        let value = Binding<Double>(
+            get: { editor.recipe[keyPath: adjustment.recipeKey] },
+            set: {
+                var edit = editor.recipe
+                edit.disabledAdjustments.remove(adjustment)
+                edit[keyPath: adjustment.recipeKey] = $0
+                editor.recipe = edit
+            })
         return VStack(spacing: 0) {
             Text(adjustment.label)
+                .contentTransition(.opacity)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: adjustment)
                 .font(.subheadline.weight(.medium))
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary)
@@ -332,7 +385,11 @@ struct PhotoEditorView: View {
                     HStack(spacing: 0) {
                         ForEach(PhotoAdjustmentSlider.Kind.allCases, id: \.self) { kind in
                             Button {
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { editor.adjustment = kind }
+                                if editor.adjustment == kind {
+                                    editor.toggleAdjustment(kind)
+                                } else {
+                                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.27)) { editor.adjustment = kind }
+                                }
                             } label: {
                                 adjustmentDial(kind)
                                     .frame(width: slot, height: geometry.size.height)
@@ -341,7 +398,7 @@ struct PhotoEditorView: View {
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("editor.adjustment.\(kind)")
                             .accessibilityLabel(Text(kind.label))
-                            .accessibilityValue(kind.reading(editor.recipe[keyPath: kind.recipeKey]))
+                            .accessibilityValue(editor.recipe.disabledAdjustments.contains(kind) ? String(localized: "Off") : kind.reading(editor.recipe[keyPath: kind.recipeKey]))
                             .accessibilityAddTraits(kind == adjustment ? .isSelected : [])
                         }
                     }
@@ -353,10 +410,12 @@ struct PhotoEditorView: View {
                 .scrollPosition(id: position, anchor: .center)
             }
             .frame(height: verticalSizeClass == .compact ? 44 : 54)
-            PhotoAdjustmentSlider(kind: adjustment, initial: initial, value: $editor.recipe[dynamicMember: adjustment.recipeKey])
-                .id(adjustment)
-                .frame(height: 44)
-                .accessibilityIdentifier("editor.adjustment.ruler")
+            PhotoAdjustmentSlider(kind: adjustment, initial: initial, value: value,
+                                  bypassed: editor.recipe.disabledAdjustments.contains(adjustment)) { raw in
+                editor.dragAdjustment(adjustment, to: raw)
+            }
+            .frame(height: 44)
+            .accessibilityIdentifier("editor.adjustment.ruler")
         }
         .padding(.horizontal, 16)
     }
@@ -365,30 +424,43 @@ struct PhotoEditorView: View {
         let reading = editor.recipe[keyPath: kind.recipeKey]
         let selected = kind == editor.adjustment
         let accent = kind.indicatorColor(for: reading)
-        let amount = min(1, abs(reading) / kind.limit)
-        let diameter: CGFloat = verticalSizeClass == .compact ? 44 : 50
+        let bypassed = editor.recipe.disabledAdjustments.contains(kind)
+        let amount = bypassed ? 0 : min(1, abs(reading) / kind.limit)
+        let showsNumber = selected && reading != 0 && !bypassed
+        let diameter: CGFloat = verticalSizeClass == .compact ? 42 : 48
+        let motion: Animation? = reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0)
         return ZStack {
             Circle()
                 .fill(Color(uiColor: .tertiarySystemFill))
-                .overlay { Circle().strokeBorder(.secondary.opacity(selected ? 0.8 : 0.45), lineWidth: 1.25) }
-            if reading != 0 {
-                Circle()
-                    .inset(by: 0.75)
-                    .trim(from: reading < 0 ? 1 - amount : 0, to: reading < 0 ? 1 : amount)
+                .overlay { Circle().strokeBorder(.secondary.opacity(selected ? 0.65 : 0.4), lineWidth: 1.2) }
+            ForEach([false, true], id: \.self) { negative in
+                Circle().inset(by: 1)
+                    .trim(from: 0, to: (reading < 0) == negative ? amount : 0)
                     .stroke(accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                    .scaleEffect(x: negative ? -1 : 1, y: 1)
+                    .opacity(amount > 0 ? 1 : 0)
             }
-            if selected && reading != 0 {
+            Image(systemName: kind.symbol)
+                .font(.system(size: 20, weight: .medium))
+                .scaleEffect(showsNumber && !reduceMotion ? 0.82 : 1)
+                .opacity(showsNumber ? 0 : 1)
+            if showsNumber {
                 Text(verbatim: kind.dialReading(reading))
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(kind == .exposure ? accent : Color.primary)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(accent)
+                    .contentTransition(reduceMotion ? .identity : .numericText(value: reading))
                     .lineLimit(1).minimumScaleFactor(0.75)
                     .padding(.horizontal, 3)
-            } else {
-                Image(systemName: kind.symbol).font(.system(size: 20, weight: .medium))
+                    .transition(.opacity)
             }
         }
         .frame(width: diameter, height: diameter)
+        .scaleEffect(selected || reduceMotion ? 1 : 0.92)
+        .opacity(bypassed ? 0.38 : 1)
+        .animation(motion, value: reading)
+        .animation(motion, value: selected)
+        .animation(motion, value: bypassed)
     }
 
     private func load() async {
@@ -407,9 +479,9 @@ struct PhotoEditorView: View {
     private func renderPreview(_ request: PhotoEditorState.PreviewRequest) async {
         guard let session = editor.session else { return }
         let edit = request.recipe, cropping = request.cropping
-        guard editor.request == request else { return }
+        guard editor.request == request, editor.rendered != request else { return }
         // Keep the detail's already displayed, full-quality photo on first entry and after undo.
-        if !cropping && edit == session.initialRecipe {
+        if !cropping && edit.appliedRecipe == session.initialRecipe.appliedRecipe {
             editor.preview = nil
             editor.rendered = request
             return
@@ -422,7 +494,7 @@ struct PhotoEditorView: View {
         do {
             let result = try await session.preview(edit)
             try Task.checkCancellation()
-            guard cropping == (editor.tool == .crop) else { return }
+            guard editor.acceptsCompletedPreview(request) else { return }
             let image = UIImage(cgImage: result.image)
             if cropping {
                 editor.cropImage = image

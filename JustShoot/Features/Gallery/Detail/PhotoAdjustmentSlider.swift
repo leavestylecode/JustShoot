@@ -1,107 +1,103 @@
 import SwiftUI
 import UIKit
 
-/// Drag the scale under a fixed index. A single native accessibility slider owns the focused adjustment.
-struct PhotoAdjustmentSlider: UIViewRepresentable {
-    enum Kind: Int, CaseIterable {
-        case exposure, temperature, tint
-
-        var label: LocalizedStringResource {
-            switch self {
-            case .exposure: "Exposure compensation"
-            case .temperature: "Color temperature"
-            case .tint: "Tint"
-            }
-        }
-
-        var limit: Double {
-            switch self {
-            case .exposure: 0.5
-            case .temperature: 500
-            case .tint: 10
-            }
-        }
-
-        var step: Double {
-            switch self {
-            case .exposure: 0.1
-            case .temperature: 25
-            case .tint: 0.5
-            }
-        }
-
-        func range(initial: Double) -> ClosedRange<Double> {
-            // A legacy grade can sit outside the fine range. Keep its value and allow small moves toward neutral.
-            if initial > limit { return max(0, initial - 2 * limit)...initial }
-            if initial < -limit { return initial...min(0, initial + 2 * limit) }
-            return -limit...limit
-        }
-
-        var colors: [UIColor] {
-            switch self {
-            case .temperature: [.systemBlue, .systemGray4, .systemOrange]
-            case .tint: [.systemPurple, .systemGray4, .systemGreen]
-            case .exposure: [.tertiaryLabel, .secondaryLabel]
-            }
-        }
-
-        var recipeKey: WritableKeyPath<PhotoEditRecipe, Double> {
-            switch self {
-            case .exposure: \.exposure
-            case .temperature: \.temperatureOffset
-            case .tint: \.tint
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .exposure: "plusminus.circle"
-            case .temperature: "thermometer.medium"
-            case .tint: "drop.halffull"
-            }
-        }
-
-        @MainActor func indicatorColor(for value: Double) -> Color {
-            switch self {
-            case .exposure: Color(uiColor: Track.accent)
-            case .temperature: value < 0 ? .blue : .orange
-            case .tint: value < 0 ? .purple : .green
-            }
-        }
-
-        func quantize(_ number: Double, in range: ClosedRange<Double>) -> Double {
-            let ticksPerUnit = 1 / step
-            let snapped = (number * ticksPerUnit).rounded() / ticksPerUnit
-            return min(range.upperBound, max(range.lowerBound, snapped))
-        }
-
-        func reading(_ number: Double) -> String {
-            let unit = self == .exposure ? " EV" : self == .temperature ? " K" : ""
-            return dialReading(number) + unit
-        }
-
-        func dialReading(_ number: Double) -> String {
-            number.formatted(.number.precision(.fractionLength(0...2)).sign(strategy: .always(includingZero: false)))
+extension PhotoEditAdjustment {
+    var label: LocalizedStringResource {
+        switch self {
+        case .exposure: "Exposure"
+        case .temperature: "Color temperature"
+        case .tint: "Tint"
         }
     }
 
+    var limit: Double {
+        switch self {
+        case .exposure: 0.5
+        case .temperature: 500
+        case .tint: 10
+        }
+    }
+
+    var step: Double {
+        switch self {
+        case .exposure: 0.1
+        case .temperature: 25
+        case .tint: 0.5
+        }
+    }
+
+    func range(initial: Double) -> ClosedRange<Double> {
+        // A legacy grade can sit outside the fine range. Keep its value and allow small moves toward neutral.
+        if initial > limit { return max(0, initial - 2 * limit)...initial }
+        if initial < -limit { return initial...min(0, initial + 2 * limit) }
+        return -limit...limit
+    }
+
+    var colors: [UIColor] {
+        switch self {
+        case .temperature: [.systemBlue, .systemGray4, .systemOrange]
+        case .tint: [.systemPurple, .systemGray4, .systemGreen]
+        case .exposure: [.tertiaryLabel, .secondaryLabel]
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .exposure: "plusminus.circle"
+        case .temperature: "thermometer.medium"
+        case .tint: "drop.halffull"
+        }
+    }
+
+    @MainActor func indicatorColor(for value: Double) -> Color {
+        switch self {
+        case .exposure: Color(uiColor: PhotoAdjustmentSlider.Track.accent)
+        case .temperature: value < 0 ? .blue : .orange
+        case .tint: value < 0 ? .purple : .green
+        }
+    }
+
+    func quantize(_ number: Double, in range: ClosedRange<Double>) -> Double {
+        let ticksPerUnit = 1 / step
+        let snapped = (number * ticksPerUnit).rounded() / ticksPerUnit
+        return min(range.upperBound, max(range.lowerBound, snapped))
+    }
+
+    func reading(_ number: Double) -> String {
+        let unit = self == .exposure ? " EV" : self == .temperature ? " K" : ""
+        return dialReading(number) + unit
+    }
+
+    func dialReading(_ number: Double) -> String {
+        number.formatted(.number.precision(.fractionLength(0...2)).sign(strategy: .always(includingZero: false)))
+    }
+}
+
+/// Drag the scale under a fixed index. A single native accessibility slider owns the focused adjustment.
+struct PhotoAdjustmentSlider: UIViewRepresentable {
+    typealias Kind = PhotoEditAdjustment
     let kind: Kind
     let initial: Double
     @Binding var value: Double
+    let bypassed: Bool
+    let onDrag: (Double?) -> Void
     @Environment(\.isEnabled) private var isEnabled
 
     func makeUIView(context: Context) -> Track {
-        let slider = Track(kind: kind)
-        slider.accessibilityLabel = String(localized: kind.label)
-        slider.addAction(UIAction { [weak slider] _ in
-            if let slider { value = slider.detentValue }
-        }, for: .valueChanged)
-        return slider
+        Track(kind: kind)
     }
 
     func updateUIView(_ slider: Track, context: Context) {
-        slider.configure(range: kind.range(initial: initial), value: value)
-        slider.accessibilityValue = kind.reading(value)
+        slider.onDetent = { value = $0 }
+        slider.onDrag = onDrag
+        slider.configure(kind: kind, range: kind.range(initial: initial), value: value)
+        slider.accessibilityLabel = String(localized: kind.label)
+        slider.accessibilityValue = bypassed ? String(localized: "Off") : kind.reading(value)
+        let opacity: CGFloat = bypassed ? 0.4 : 1
+        if slider.alpha != opacity {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) { slider.alpha = opacity }
+        }
         slider.isEnabled = isEnabled
     }
 
@@ -112,13 +108,15 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
     }
 
     final class Track: UISlider {
-        private let kind: Kind
+        private var kind: Kind
+        var onDetent: ((Double) -> Void)?
+        var onDrag: ((Double?) -> Void)?
         private var range: ClosedRange<Double>
         private var startX: CGFloat = 0
         private var startValue = 0.0
         private var dragValue: Double?
         private var settling = false
-        fileprivate private(set) var detentValue = 0.0
+        private var detentValue = 0.0
         private let feedback = UISelectionFeedbackGenerator()
         private var lastFeedback = -Double.infinity
         static let accent = UIColor { $0.userInterfaceStyle == .dark ? .systemYellow : UIColor(red: 0.66, green: 0.45, blue: 0.02, alpha: 1) }
@@ -158,8 +156,23 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func configure(range: ClosedRange<Double>, value: Double) {
-            let rangeChanged = self.range != range
+        func configure(kind: Kind, range: ClosedRange<Double>, value: Double) {
+            let switched = self.kind != kind
+            if switched {
+                self.kind = kind
+                startValue = value
+                dragValue = nil
+                settling = false
+                marks.removeAllAnimations()
+                zero.removeAllAnimations()
+                if window != nil, !UIAccessibility.isReduceMotionEnabled {
+                    let fade = CATransition()
+                    fade.type = .fade
+                    fade.duration = 0.16
+                    marks.add(fade, forKey: "changeScale")
+                }
+            }
+            let rangeChanged = switched || self.range != range
             if rangeChanged {
                 self.range = range
                 minimumValue = Float(range.lowerBound)
@@ -177,20 +190,31 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         }
 
         override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-            startX = touch.location(in: window).x
             startValue = detentValue
+            if marks.animation(forKey: "position") != nil, let visible = marks.presentation() {
+                let distance = (marks.position.x - visible.position.x) / travel
+                startValue += distance * (reversed ? -1 : 1) * (range.upperBound - range.lowerBound)
+            }
+            marks.removeAnimation(forKey: "position")
+            zero.removeAnimation(forKey: "position")
+            startX = touch.location(in: window).x
             settling = false
             dragValue = startValue
+            setNeedsLayout()
             lastFeedback = -.infinity
             feedback.prepare()
             return true
         }
 
         override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            guard dragValue != nil else { return false }
             let distance = (touch.location(in: window).x - startX) / travel
             // The scale follows the finger under a stationary index, just like a physical ruler.
             let delta = distance * (reversed ? 1 : -1) * (range.upperBound - range.lowerBound)
-            dragValue = min(range.upperBound, max(range.lowerBound, startValue + delta))
+            let raw = min(range.upperBound, max(range.lowerBound, startValue + delta))
+            guard raw != dragValue else { return true }
+            dragValue = raw
+            onDrag?(raw)
             setNeedsLayout()
             if detentValue != startValue || abs(delta) >= kind.step / 2 {
                 select(startValue + delta, haptic: true)
@@ -202,8 +226,10 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         override func cancelTracking(with event: UIEvent?) { settleOnDetent() }
 
         private func settleOnDetent() {
-            settling = dragValue != nil && dragValue != detentValue && !UIAccessibility.isReduceMotionEnabled
-            dragValue = nil
+            guard let dragValue else { return }
+            settling = dragValue != detentValue && !UIAccessibility.isReduceMotionEnabled
+            self.dragValue = nil
+            onDrag?(nil)
             setNeedsLayout()
         }
 
@@ -223,6 +249,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             detentValue = next
             value = Float(next)
             setNeedsLayout()
+            onDetent?(next)
             sendActions(for: .valueChanged)
             let now = CACurrentMediaTime()
             if haptic, now - lastFeedback >= 0.035 {

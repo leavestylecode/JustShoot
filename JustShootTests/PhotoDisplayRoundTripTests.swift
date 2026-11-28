@@ -183,6 +183,15 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         XCTAssertEqual(reopened.initialRecipe, recipe)
         let preview = try await reopened.preview(reopened.initialRecipe)
         XCTAssertEqual(log2(luminance(CIImage(cgImage: preview.image)) / baseline), 0.1, accuracy: 0.02)
+
+        var disabled = recipe
+        disabled.disabledAdjustments.insert(.exposure)
+        try await reopened.save(disabled)
+        let offData = await AssetImageLoader.shared.imageData(id: id)
+        let offImage = try XCTUnwrap(CIImage(data: XCTUnwrap(offData)))
+        XCTAssertEqual(log2(luminance(offImage) / baseline), 0, accuracy: 0.03)
+        let offSession = try await PhotoEditSession.open(id: id, films: [])
+        XCTAssertEqual(offSession.initialRecipe, disabled)
     }
 
     func testGalleryEditReopensFromTheSameBaseAndRestoresTheOriginalFraming() async throws {

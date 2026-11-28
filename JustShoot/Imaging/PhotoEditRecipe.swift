@@ -20,6 +20,18 @@ enum PhotoEditCurve: Codable, Hashable, Sendable {
     }
 }
 
+enum PhotoEditAdjustment: String, CaseIterable, Codable, Sendable {
+    case exposure, temperature, tint
+
+    var recipeKey: WritableKeyPath<PhotoEditRecipe, Double> {
+        switch self {
+        case .exposure: \.exposure
+        case .temperature: \.temperatureOffset
+        case .tint: \.tint
+        }
+    }
+}
+
 struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var useCameraOriginal = false
     var filmID: String?
@@ -33,6 +45,16 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var exposure = 0.0
     // Reproduce the saved pre-v4 grade before applying any new EV adjustment.
     var legacyExposure = 0.0
+    var disabledAdjustments: Set<PhotoEditAdjustment> = []
+
+    /// The switches retain their dial values in Photos, while the renderer sees only active edits.
+    var appliedRecipe: Self {
+        guard !disabledAdjustments.isEmpty else { return self }
+        var applied = self
+        for kind in disabledAdjustments { applied[keyPath: kind.recipeKey] = 0 }
+        applied.disabledAdjustments.removeAll()
+        return applied
+    }
 }
 
 extension PhotoEditRecipe {
@@ -47,6 +69,7 @@ extension PhotoEditRecipe {
         temperatureOffset = try values.decodeIfPresent(Double.self, forKey: .temperatureOffset) ?? 0
         tint = try values.decodeIfPresent(Double.self, forKey: .tint) ?? 0
         exposure = try values.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        disabledAdjustments = try values.decodeIfPresent(Set<PhotoEditAdjustment>.self, forKey: .disabledAdjustments) ?? []
         legacyExposure = try values.decodeIfPresent(Double.self, forKey: .legacyExposure) ?? 0
     }
 }
@@ -55,27 +78,33 @@ extension PhotoEditRecipe {
 struct PhotoEditRender: Sendable {
     private static let linearSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
     let recipe: PhotoEditRecipe
-    private let lut: CubeLUT?
+    let lut: CubeLUT?
     private let curveData: Data?
 
-    init(_ recipe: PhotoEditRecipe, films: [FilmSource]) throws {
+    init(_ recipe: PhotoEditRecipe, films: [FilmSource], reusing previous: Self? = nil) throws {
         guard recipe.isValid else { throw PhotoEditError.render }
-        self.recipe = recipe
-        if let id = recipe.filmID {
+        self.recipe = recipe.appliedRecipe
+        if let previous, previous.recipe.filmID == recipe.filmID {
+            lut = previous.lut
+        } else if let id = recipe.filmID {
             guard let source = films.first(where: { $0.id == id }) else { throw CubeLUT.ParseError.malformed }
             lut = try FilmProcessor.shared.loadLUT(source: source)
         } else {
             lut = nil
         }
-        let curve = recipe.curve.resolved
-        curveData = curve.isNeutral ? nil : curve.previewData.interleavedRGBData
+        if let previous, previous.recipe.curve == recipe.curve {
+            curveData = previous.curveData
+        } else {
+            let curve = recipe.curve.resolved
+            curveData = curve.isNeutral ? nil : curve.previewData.interleavedRGBData
+        }
     }
 
-    func apply(to input: CIImage) throws -> CIImage {
-        try framed(graded(input))
+    func apply(to input: CIImage, lutFilter: FilmImagePipeline.LUTFilter? = nil) throws -> CIImage {
+        try framed(graded(input, lutFilter: lutFilter))
     }
 
-    func graded(_ input: CIImage) throws -> CIImage {
+    func graded(_ input: CIImage, lutFilter: FilmImagePipeline.LUTFilter? = nil) throws -> CIImage {
         var image = input
         if recipe.legacyExposure != 0 {
             image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: recipe.legacyExposure])
@@ -98,7 +127,8 @@ struct PhotoEditRender: Sendable {
             image = image.applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: recipe.hue * .pi / 180])
         }
         if let lut {
-            guard let stages = FilmImagePipeline.stages(for: image, lut: lut, lutIntensity: Float(recipe.intensity),
+            guard let stages = FilmImagePipeline.stages(for: image, lut: lutFilter == nil ? lut : nil,
+                lutFilter: lutFilter, lutIntensity: Float(recipe.intensity),
                 chromaticGain: .one, optics: .disabled, grain: .disabled, grainSeed: 1) else { throw PhotoEditError.render }
             image = stages.final
         }

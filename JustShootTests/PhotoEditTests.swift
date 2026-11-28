@@ -17,9 +17,11 @@ final class PhotoEditTests: XCTestCase {
         }
         let slider = PhotoAdjustmentSlider.Track(kind: .exposure)
         slider.frame = CGRect(x: 0, y: 0, width: 212, height: 44)
-        slider.configure(range: -0.5...0.5, value: 0)
+        slider.configure(kind: .exposure, range: -0.5...0.5, value: 0)
         slider.layoutIfNeeded()
         let scale = try XCTUnwrap(slider.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
+        var liveValues = [Double?]()
+        slider.onDrag = { liveValues.append($0) }
         let center = scale.position.x
         let touch = Contact()
         touch.x = 106
@@ -27,26 +29,35 @@ final class PhotoEditTests: XCTestCase {
 
         touch.x -= 6
         XCTAssertTrue(slider.continueTracking(touch, with: nil))
-        slider.configure(range: -0.5...0.5, value: 0)
+        slider.configure(kind: .exposure, range: -0.5...0.5, value: 0)
         slider.layoutIfNeeded()
         XCTAssertEqual(scale.position.x, center - 6, accuracy: 0.01)
         XCTAssertEqual(slider.value, 0)
+        XCTAssertEqual(try XCTUnwrap(liveValues.last ?? nil), 0.03, accuracy: 0.000001)
 
         touch.x -= 8
         XCTAssertTrue(slider.continueTracking(touch, with: nil))
-        slider.configure(range: -0.5...0.5, value: 0.1)
+        slider.configure(kind: .exposure, range: -0.5...0.5, value: 0.1)
         slider.layoutIfNeeded()
         XCTAssertEqual(scale.position.x, center - 14, accuracy: 0.01)
         XCTAssertEqual(slider.value, 0.1, accuracy: 0.000001)
         slider.endTracking(touch, with: nil)
         slider.layoutIfNeeded()
         XCTAssertEqual(scale.position.x, center - 20, accuracy: 0.01)
+        XCTAssertNil(liveValues.last ?? nil)
+
+        slider.configure(kind: .temperature, range: -500...500, value: 50)
+        slider.accessibilityIncrement()
+        XCTAssertEqual(slider.value, 75)
+        slider.configure(kind: .tint, range: -10...10, value: -2)
+        slider.accessibilityDecrement()
+        XCTAssertEqual(slider.value, -2.5)
     }
 
     @MainActor func testFineAdjustmentsKeepVoiceOverOnTheSameDetentsAsDragging() {
         let kind = PhotoAdjustmentSlider.Kind.temperature
         let slider = PhotoAdjustmentSlider.Track(kind: kind)
-        slider.configure(range: kind.range(initial: 0), value: 475)
+        slider.configure(kind: kind, range: kind.range(initial: 0), value: 475)
         XCTAssertTrue(slider.accessibilityTraits.contains(.adjustable))
         slider.accessibilityIncrement()
         XCTAssertEqual(slider.value, 500)
@@ -61,11 +72,11 @@ final class PhotoEditTests: XCTestCase {
         let slider = PhotoAdjustmentSlider.Track(kind: kind)
         for saved in [0.15, -0.15] {
             let range = kind.range(initial: saved)
-            slider.configure(range: range, value: saved)
+            slider.configure(kind: kind, range: range, value: saved)
             XCTAssertEqual(slider.value, Float(saved), accuracy: 0.000001)
             slider.accessibilityIncrement()
             XCTAssertEqual(slider.value, Float(saved + 0.05), accuracy: 0.00001)
-            slider.configure(range: range, value: saved)
+            slider.configure(kind: kind, range: range, value: saved)
             slider.accessibilityDecrement()
             XCTAssertEqual(slider.value, Float(saved - 0.05), accuracy: 0.00001)
         }
@@ -138,6 +149,30 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertNotEqual(try sample(edit), original)
     }
 
+    func testPreviewFilmAndCurveReuseMatchesFreshRenderingWhenSwitchingTools() throws {
+        let films: [FilmSource] = [.preset(.ilfordHP5Plus400), .preset(.fujiC200)]
+        let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let input = CIImage(color: CIColor(red: 0.28, green: 0.52, blue: 0.15)).cropped(to: bounds)
+        let context = FilmProcessor.shared.renderingContext()
+        func pixel(_ image: CIImage) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: bounds, format: .RGBA8, colorSpace: FilmImagePipeline.colorSpace)
+            return bytes
+        }
+        var previous: PhotoEditRender?
+        var filter: FilmImagePipeline.LUTFilter?
+        for recipe in [PhotoEditRecipe(filmID: films[0].id, exposure: 0.1),
+                       .init(filmID: films[0].id, temperatureOffset: 120),
+                       .init(filmID: films[1].id, curve: .preset(.matte), tint: 2),
+                       .init(curve: .preset(.matte)), .init()] {
+            let preview = try PhotoEditRender(recipe, films: films, reusing: previous)
+            if previous?.recipe.filmID != recipe.filmID { filter = preview.lut.flatMap(FilmImagePipeline.LUTFilter.init(lut:)) }
+            let fresh = try PhotoEditRender(recipe, films: films).apply(to: input)
+            XCTAssertEqual(try pixel(preview.apply(to: input, lutFilter: filter)), pixel(fresh))
+            previous = preview
+        }
+    }
+
     func testOriginalAdjustmentOpensWithNeutralNewControls() throws {
         let recipe = PhotoEditRecipe()
         let encoded = try PhotoEditSession.Adjustment(recipe: recipe, hasCameraOriginal: false).encoded()
@@ -184,6 +219,33 @@ final class PhotoEditTests: XCTestCase {
                     XCTAssertEqual(log2(Double(channel) / original), ev, accuracy: 0.008)
                 }
             }
+        }
+    }
+
+    @MainActor func testComparingOneAdjustmentKeepsItsSettingAndOtherEffectsWhenReopened() throws {
+        let editor = PhotoEditorState(assetID: "test")
+        let grade = PhotoEditRecipe(temperatureOffset: 300, tint: -6, exposure: 0.3)
+        let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let input = CIImage(color: .gray).cropped(to: bounds)
+        let context = FilmProcessor.shared.renderingContext()
+        func pixel(_ recipe: PhotoEditRecipe) throws -> [UInt8] {
+            let output = try PhotoEditRender(recipe, films: []).apply(to: input)
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(output, toBitmap: &bytes, rowBytes: 4, bounds: bounds, format: .RGBA8, colorSpace: FilmImagePipeline.colorSpace)
+            return bytes
+        }
+        for kind in PhotoEditAdjustment.allCases {
+            editor.recipe = grade
+            editor.toggleAdjustment(kind)
+            let data = try PhotoEditSession.Adjustment(recipe: editor.recipe, hasCameraOriginal: false).encoded()
+            XCTAssertEqual(data.formatVersion, "5")
+            let reopened = try XCTUnwrap(PhotoEditSession.Adjustment.decode(data, films: []))
+            XCTAssertEqual(reopened.recipe, editor.recipe)
+            var expected = grade
+            expected[keyPath: kind.recipeKey] = 0
+            XCTAssertEqual(try pixel(reopened.recipe), try pixel(expected))
+            editor.toggleAdjustment(kind)
+            XCTAssertEqual(editor.recipe, grade)
         }
     }
 
