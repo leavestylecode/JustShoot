@@ -36,8 +36,7 @@ extension PhotoEditAdjustment {
 
 }
 
-/// UIKit owns the drag, deceleration, edge bounce, and interruption. The index stays fixed
-/// while the tick marks travel with the scroll view's content.
+/// UIKit owns the drag, deceleration, edge bounce, and interruption.
 struct PhotoAdjustmentSlider: UIViewRepresentable {
     let kind: PhotoEditAdjustment
     @Binding var position: Double
@@ -75,10 +74,12 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         private let edges = CAGradientLayer()
         private let marks = CAGradientLayer()
         private let ticks = CAShapeLayer()
+        private let exposureRuler = ExposureRuler()
         private let index = CALayer()
         private let zero = CALayer()
         private let feedback = UISelectionFeedbackGenerator()
         private var moving = false
+        private var hasTrackedExposure = false
         private var bypassed = false
         private var lastRaw: Double?
         private var position = 0.0
@@ -115,6 +116,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             marks.endPoint = CGPoint(x: 1, y: 0.5)
             marks.mask = ticks
             scale.layer.addSublayer(marks)
+            scale.layer.addSublayer(exposureRuler.layer)
             scale.layer.addSublayer(zero)
             layer.addSublayer(index)
             edges.startPoint = CGPoint(x: 0, y: 0.5)
@@ -154,6 +156,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
                 }
             }
             guard changed || switchedOff || abs(position - newPosition) > 0.000001 else { return }
+            hasTrackedExposure = false
             moving = false
             lastRaw = nil
             if scroll.isDragging || scroll.isDecelerating {
@@ -179,18 +182,28 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             updateIndex()
         }
 
-        private func updateIndex() {
+        private func updateIndex(at livePosition: Double? = nil) {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            let neutral = position.rounded() == 0
-            zero.isHidden = neutral
-            marks.opacity = kind == .exposure ? (neutral ? 0.22 : 0.62) : 1
-            index.backgroundColor = (neutral ? UIColor.secondaryLabel : Self.accent).resolvedColor(with: traitCollection).cgColor
+            if kind == .exposure {
+                exposureRuler.select(at: livePosition ?? position,
+                                     engaged: hasTrackedExposure || position != 0,
+                                     animatePassage: moving && !UIAccessibility.isReduceMotionEnabled)
+                zero.isHidden = exposureRuler.isAtZeroMark
+            } else {
+                let neutral = position.rounded() == 0
+                zero.isHidden = neutral
+                index.backgroundColor = (neutral ? UIColor.secondaryLabel : Self.accent).resolvedColor(with: traitCollection).cgColor
+            }
             CATransaction.commit()
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             moving = true
+            if kind == .exposure {
+                hasTrackedExposure = true
+                updateIndex(at: level(at: scrollView.contentOffset.x))
+            }
             lastRaw = nil
             lastFeedback = -.infinity
             feedback.prepare()
@@ -201,6 +214,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             let raw = level(at: scrollView.contentOffset.x)
             guard raw != lastRaw else { return }
             lastRaw = raw
+            if kind == .exposure { updateIndex(at: raw) }
             onDrag?(raw)
             let next = raw.rounded()
             guard next != position.rounded() else { return }
@@ -254,7 +268,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         private func select(_ level: Double) {
             position = level
             value = Float(level)
-            updateIndex()
+            if kind != .exposure || !moving { updateIndex() }
             onDetent?(level)
             sendActions(for: .valueChanged)
         }
@@ -270,7 +284,15 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             edges.frame = bounds
-            let baseline = bounds.midY + 9
+            let exposure = kind == .exposure
+            marks.isHidden = exposure
+            index.isHidden = exposure
+            exposureRuler.layer.isHidden = !exposure
+            let baseline = bounds.midY + (exposure ? 12 : 9)
+            if exposure {
+                exposureRuler.layout(in: scale.bounds, startX: bounds.midX, baseline: baseline,
+                                     spacing: pointsPerLevel * 5, reversed: reversed, traits: traitCollection)
+            }
             marks.frame = CGRect(x: bounds.midX - 1, y: baseline - 14, width: length + 2, height: 14)
             ticks.frame = marks.bounds
             let path = CGMutablePath()
@@ -282,11 +304,105 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             let palette = reversed ? Array(kind.colors.reversed()) : kind.colors
             marks.colors = palette.map { $0.resolvedColor(with: traitCollection).cgColor }
             zero.backgroundColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
-            zero.cornerRadius = 2
-            zero.frame = CGRect(x: bounds.midX + length / 2 - 2, y: baseline - 20, width: 4, height: 4)
+            let dot: CGFloat = exposure ? 6 : 4
+            zero.cornerRadius = dot / 2
+            zero.frame = CGRect(x: bounds.midX + length / 2 - dot / 2, y: baseline - (exposure ? 25 : 20), width: dot, height: dot)
             index.frame = CGRect(x: bounds.midX - 1, y: baseline - 24, width: 2, height: 24)
             CATransaction.commit()
-            if !moving { alignIndex() }
+            if moving { updateIndex(at: level(at: scroll.contentOffset.x)) }
+            else { alignIndex() }
+        }
+    }
+}
+
+extension PhotoAdjustmentSlider {
+    /// The active stroke belongs to the scrolling scale. As each stroke passes the
+    /// reading point, Core Animation returns it to its resting height and contrast.
+    @MainActor final class ExposureRuler {
+        let layer = CALayer()
+        private let strokes = (0...40).map { _ in CALayer() }
+        private var selected: Int?
+        private var engaged = false
+        private var label = UIColor.label.cgColor
+        private var accent = UIColor.systemYellow.cgColor
+        private var lastCrossing: CFTimeInterval = 0
+
+        var isAtZeroMark: Bool { selected == strokes.count / 2 }
+
+        init() {
+            for stroke in strokes {
+                stroke.anchorPoint = CGPoint(x: 0.5, y: 1)
+                stroke.bounds.size = CGSize(width: 2, height: 14)
+                stroke.cornerRadius = 0.65
+                layer.addSublayer(stroke)
+            }
+        }
+
+        func layout(in bounds: CGRect, startX: CGFloat, baseline: CGFloat, spacing: CGFloat,
+                    reversed: Bool, traits: UITraitCollection) {
+            layer.frame = bounds
+            label = UIColor.label.resolvedColor(with: traits).cgColor
+            accent = UIColor.systemYellow.resolvedColor(with: traits).cgColor
+            selected = nil
+            for (i, stroke) in strokes.enumerated() {
+                let slot = reversed ? strokes.count - 1 - i : i
+                stroke.position = CGPoint(x: startX + CGFloat(slot) * spacing, y: baseline)
+                rest(i)
+            }
+        }
+
+        func select(at level: Double, engaged: Bool, animatePassage: Bool) {
+            let next = min(strokes.count - 1, max(0, Int(floor((level + 100) / 5))))
+            guard next != selected || self.engaged != engaged else { return }
+            let now = CACurrentMediaTime()
+            if let previous = selected, previous != next {
+                let step = next > previous ? 1 : -1
+                let distance = Double(abs(next - previous))
+                let interval = min(now - lastCrossing, 1.0 / 15)
+                for i in stride(from: previous, to: next, by: step) {
+                    rest(i)
+                    if animatePassage {
+                        // A fast frame can cross several strokes. The first one passed first.
+                        let age = interval * Double(abs(next - i) - 1) / distance
+                        release(i, at: now - age)
+                    }
+                }
+            }
+            let stroke = strokes[next]
+            stroke.removeAnimation(forKey: "passage")
+            stroke.transform = CATransform3DMakeScale(1, 2, 1)
+            stroke.backgroundColor = engaged ? accent : label
+            stroke.opacity = 1
+            layer.opacity = engaged ? 1 : 0.35
+            selected = next
+            self.engaged = engaged
+            lastCrossing = now
+        }
+
+        private func rest(_ i: Int) {
+            let stroke = strokes[i]
+            stroke.removeAnimation(forKey: "passage")
+            stroke.transform = CATransform3DIdentity
+            stroke.backgroundColor = label
+            stroke.opacity = i.isMultiple(of: 10) ? 0.7 : 0.4
+        }
+
+        private func release(_ i: Int, at time: CFTimeInterval) {
+            let stroke = strokes[i]
+            let height = CABasicAnimation(keyPath: "transform.scale.y")
+            height.fromValue = 2
+            height.toValue = 1
+            let contrast = CABasicAnimation(keyPath: "opacity")
+            contrast.fromValue = 1
+            contrast.toValue = stroke.opacity
+            let passage = CAAnimationGroup()
+            passage.beginTime = stroke.convertTime(time, from: nil)
+            passage.duration = 0.23
+            height.duration = passage.duration
+            contrast.duration = passage.duration
+            passage.animations = [height, contrast]
+            passage.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.04, 0.40, 1)
+            stroke.add(passage, forKey: "passage")
         }
     }
 }
