@@ -4,6 +4,19 @@ import XCTest
 @testable import JustShoot
 
 final class PhotoEditTests: XCTestCase {
+    @MainActor func testFineRulerKeepsVoiceOverOnTheSameDetentsAsDragging() {
+        let kind = PhotoAdjustmentSlider.Kind.temperature
+        let slider = PhotoAdjustmentSlider.Track(kind: kind)
+        slider.configure(range: kind.range(initial: 0), value: 475)
+        XCTAssertTrue(slider.accessibilityTraits.contains(.adjustable))
+        slider.accessibilityIncrement()
+        XCTAssertEqual(slider.value, 500)
+        slider.accessibilityIncrement()
+        XCTAssertEqual(slider.value, 500)
+        slider.accessibilityDecrement()
+        XCTAssertEqual(slider.value, 475)
+    }
+
     @MainActor func testAdjustmentTracksRoundToTheirDisplayedStepsAndStayInRange() {
         let exposure = PhotoAdjustmentSlider.Kind.exposure
         XCTAssertEqual(exposure.quantize(0.26, in: -0.5...0.5), 0.25)

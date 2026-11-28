@@ -175,7 +175,8 @@ struct PhotoEditorActions: View {
 
 /// Controls for the current gallery page. The page owns the image viewport for both modes.
 struct PhotoEditorView: View {
-    @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 40
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 50
+    @ScaledMetric(relativeTo: .subheadline) private var labelWidth: CGFloat = 92
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Query(sort: \CustomLUT.displayName) private var customLUTs: [CustomLUT]
@@ -193,7 +194,7 @@ struct PhotoEditorView: View {
                 else { controls }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: verticalSizeClass == .compact ? max(90, rowHeight * 2.4) : rowHeight * 3)
+            .frame(height: verticalSizeClass == .compact ? max(90, rowHeight * 1.8) : rowHeight * 3 + 8)
             HStack(spacing: 0) {
                 ForEach(PhotoEditTool.allCases, id: \.self) { tool in
                     Button {
@@ -248,12 +249,17 @@ struct PhotoEditorView: View {
         case .curve:
             curveChoices
         case .adjustments:
-            VStack(spacing: 0) {
+            let compact = verticalSizeClass == .compact
+            let layout = compact ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
                 adjustment(.exposure, key: \.exposure)
                 adjustment(.temperature, key: \.temperatureOffset)
                 adjustment(.tint, key: \.tint)
             }
             .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 18))
+            .padding(.horizontal, 12)
         case .crop:
             VStack(spacing: 2) {
                 HStack {
@@ -328,14 +334,27 @@ struct PhotoEditorView: View {
     private func adjustment(_ kind: PhotoAdjustmentSlider.Kind, key: WritableKeyPath<PhotoEditRecipe, Double>) -> some View {
         let value = $editor.recipe[dynamicMember: key]
         let initial = editor.usesSavedAdjustmentRange ? editor.session?.initialRecipe[keyPath: key] ?? 0 : 0
-        return HStack(spacing: 10) {
-            Text(kind == .exposure ? LocalizedStringResource("Exposure") : kind.label).font(.caption).lineLimit(2)
-                .frame(width: 72, alignment: .leading).accessibilityHidden(true)
+        let compact = verticalSizeClass == .compact
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
+        let reading = value.wrappedValue
+        return layout {
+            let textLayout = compact ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+            textLayout {
+                Text(kind == .exposure ? LocalizedStringResource("Exposure") : kind.label)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                if compact { Spacer(minLength: 0) }
+                Text(verbatim: kind.reading(reading))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(width: compact ? nil : labelWidth, alignment: .leading)
+            .accessibilityHidden(true)
             PhotoAdjustmentSlider(kind: kind, initial: initial, value: value)
-            Text(verbatim: kind.reading(value.wrappedValue)).font(.caption.monospacedDigit())
-                .frame(minWidth: 50, alignment: .trailing).accessibilityHidden(true)
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func load() async {

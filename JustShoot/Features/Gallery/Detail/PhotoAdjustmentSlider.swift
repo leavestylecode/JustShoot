@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Keep the system thumb, touch tracking and VoiceOver adjustments over a fine adjustment scale.
+/// A native adjustable control with one engraved tick per editable step.
 struct PhotoAdjustmentSlider: UIViewRepresentable {
     enum Kind {
         case exposure, temperature, tint
@@ -39,9 +39,9 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
 
         var colors: [UIColor] {
             switch self {
-            case .temperature: [.systemBlue, .systemGray3, .systemOrange]
-            case .tint: [.magenta, .systemGray3, .systemGreen]
-            case .exposure: [.darkGray, .systemGray3, .lightGray]
+            case .temperature: [.systemBlue, .tertiaryLabel, .systemOrange]
+            case .tint: [.systemPurple, .tertiaryLabel, .systemGreen]
+            case .exposure: [.secondaryLabel, .secondaryLabel]
             }
         }
 
@@ -77,6 +77,11 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         slider.isEnabled = isEnabled
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Track, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: 44)
+    }
+
     final class Track: UISlider {
         private let kind: Kind
         private var range: ClosedRange<Double>
@@ -86,7 +91,9 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         private let feedback = UISelectionFeedbackGenerator()
         private var lastFeedback = -Double.infinity
         private let gradient = CAGradientLayer()
+        private let ticks = CAShapeLayer()
         private let zero = CALayer()
+        private var cachedScale = CGRect.null
 
         init(kind: Kind) {
             self.kind = kind
@@ -96,19 +103,28 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             maximumTrackTintColor = .clear
             gradient.startPoint = CGPoint(x: 0, y: 0.5)
             gradient.endPoint = CGPoint(x: 1, y: 0.5)
-            gradient.cornerRadius = 2.5
+            gradient.mask = ticks
             layer.insertSublayer(gradient, at: 0)
-            gradient.addSublayer(zero)
+            layer.insertSublayer(zero, above: gradient)
+            updateAppearance()
+            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
+                                     UITraitLayoutDirection.self, UITraitDisplayScale.self]) { (slider: Track, _) in
+                slider.updateAppearance()
+            }
         }
 
         required init?(coder: NSCoder) { fatalError() }
 
         func configure(range: ClosedRange<Double>, value: Double) {
-            self.range = range
-            minimumValue = Float(range.lowerBound)
-            maximumValue = Float(range.upperBound)
+            if self.range != range || minimumValue != Float(range.lowerBound) || maximumValue != Float(range.upperBound) {
+                self.range = range
+                minimumValue = Float(range.lowerBound)
+                maximumValue = Float(range.upperBound)
+                cachedScale = .null
+                setNeedsLayout()
+            }
             detentValue = value
-            self.value = Float(value)
+            if self.value != Float(value) { self.value = Float(value) }
         }
 
         override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -145,20 +161,57 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             }
         }
 
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            let track = trackRect(forBounds: bounds)
+        private func updateAppearance() {
+            // Supply the same pointer while tracking to avoid the system thumb's change of shape.
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = max(1, traitCollection.displayScale)
+            let pointer = UIGraphicsImageRenderer(size: CGSize(width: 11, height: 24), format: format).image { _ in
+                let stem = UIBezierPath(roundedRect: CGRect(x: 4, y: 2, width: 3, height: 20), cornerRadius: 1.5)
+                UIColor.secondarySystemBackground.resolvedColor(with: traitCollection).setStroke()
+                stem.lineWidth = 3
+                stem.stroke()
+                UIColor.label.resolvedColor(with: traitCollection).setFill()
+                stem.fill()
+            }.withRenderingMode(.alwaysOriginal)
+            setThumbImage(pointer, for: .normal)
+            setThumbImage(pointer, for: .highlighted)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            gradient.frame = CGRect(x: track.minX, y: track.midY - 2.5, width: track.width, height: 5)
             let colors = kind.colors
             let ordered = effectiveUserInterfaceLayoutDirection == .rightToLeft ? Array(colors.reversed()) : colors
             gradient.colors = ordered.map { $0.resolvedColor(with: traitCollection).cgColor }
+            zero.backgroundColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
+            CATransaction.commit()
+            cachedScale = .null
+            setNeedsLayout()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let track = trackRect(forBounds: bounds)
+            let first = thumbRect(forBounds: bounds, trackRect: track, value: minimumValue).midX
+            let last = thumbRect(forBounds: bounds, trackRect: track, value: maximumValue).midX
+            let scale = CGRect(x: min(first, last), y: track.midY - 8, width: abs(last - first), height: 16)
+            guard scale.width > 0, scale != cachedScale else { return }
+            cachedScale = scale
+            let count = max(1, Int(((range.upperBound - range.lowerBound) / kind.step).rounded()))
+            let path = CGMutablePath()
+            for index in 0...count {
+                let height: CGFloat = index.isMultiple(of: 5) ? 14 : 7
+                let x = scale.width * CGFloat(index) / CGFloat(count)
+                path.addRoundedRect(in: CGRect(x: x - 0.75, y: (scale.height - height) / 2, width: 1.5, height: height),
+                                    cornerWidth: 0.75, cornerHeight: 0.75)
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            // Leave both end ticks fully inside the mask.
+            gradient.frame = scale.insetBy(dx: -1, dy: 0)
+            ticks.frame = CGRect(origin: CGPoint(x: 1, y: 0), size: scale.size)
+            ticks.path = path
             zero.isHidden = !range.contains(0)
             let fraction = -range.lowerBound / (range.upperBound - range.lowerBound)
-            let center = effectiveUserInterfaceLayoutDirection == .rightToLeft ? 1 - fraction : fraction
-            zero.frame = CGRect(x: gradient.bounds.width * center - 0.5, y: 0, width: 1, height: 5)
-            zero.backgroundColor = UIColor.label.resolvedColor(with: traitCollection).cgColor
+            zero.frame = CGRect(x: first + (last - first) * fraction - 1.5, y: scale.maxY + 2, width: 3, height: 3)
+            zero.cornerRadius = 1.5
             CATransaction.commit()
         }
     }
