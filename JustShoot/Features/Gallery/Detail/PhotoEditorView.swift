@@ -47,7 +47,7 @@ final class PhotoEditorState {
     var saving = false
     var failure: String?
     var confirmingDiscard = false
-    var usesSavedAdjustmentRange = true
+    private(set) var adjusting = false
     var attempt = 0
 
     struct PreviewRequest: Equatable {
@@ -71,13 +71,15 @@ final class PhotoEditorState {
     func dragAdjustment(_ kind: PhotoEditAdjustment, to raw: Double?) {
         guard tool == .adjustments, kind == adjustment else { return }
         if raw != nil, recipe.disabledAdjustments.contains(kind) { recipe.disabledAdjustments.remove(kind) }
+        if adjusting != (raw != nil) { adjusting = raw != nil }
         dragValue = raw
         if let request { previews.continuation.yield(request) }
     }
 
-    private func finishAdjustmentDrag() {
+    func finishAdjustmentDrag() {
         guard dragValue != nil else { return }
         dragValue = nil
+        adjusting = false
         if let committedRequest { previews.continuation.yield(committedRequest) }
     }
 
@@ -94,6 +96,7 @@ final class PhotoEditorState {
 
     func toggleAdjustment(_ kind: PhotoEditAdjustment) {
         guard recipe[keyPath: kind.recipeKey] != 0 else { return }
+        finishAdjustmentDrag()
         recipe.disabledAdjustments.formSymmetricDifference([kind])
     }
 
@@ -159,8 +162,7 @@ struct PhotoEditorActions: View {
                 .accessibilityValue(editor.recipe.crop.aspect.label)
             } else if editor.recipe != PhotoEditRecipe() {
                 Button("Reset") {
-                    editor.usesSavedAdjustmentRange = false
-                    editor.dragAdjustment(editor.adjustment, to: nil)
+                    editor.finishAdjustmentDrag()
                     editor.recipe = .init()
                 }
             }
@@ -195,6 +197,7 @@ struct PhotoEditorActions: View {
 
     private func save() {
         guard let session = editor.session, !editor.saving else { return }
+        editor.finishAdjustmentDrag()
         let edit = editor.recipe
         guard edit != session.initialRecipe else { onCancel(); return }
         editor.saving = true
@@ -357,16 +360,15 @@ struct PhotoEditorView: View {
 
     private var adjustmentControls: some View {
         let adjustment = editor.adjustment
-        let position = Binding<PhotoAdjustmentSlider.Kind?>(get: { editor.adjustment }, set: {
+        let position = Binding<PhotoEditAdjustment?>(get: { editor.adjustment }, set: {
             if let kind = $0 { editor.adjustment = kind }
         })
-        let initial = editor.usesSavedAdjustmentRange ? editor.session?.initialRecipe[keyPath: adjustment.recipeKey] ?? 0 : 0
+        let scale = PhotoAdjustmentScale(adjustment, recipe: editor.recipe)
         let value = Binding<Double>(
-            get: { editor.recipe[keyPath: adjustment.recipeKey] },
+            get: { scale.position(for: editor.recipe[keyPath: adjustment.recipeKey]) },
             set: {
                 var edit = editor.recipe
-                edit.disabledAdjustments.remove(adjustment)
-                edit[keyPath: adjustment.recipeKey] = $0
+                scale.setLevel($0, in: &edit)
                 editor.recipe = edit
             })
         return VStack(spacing: 0) {
@@ -381,9 +383,12 @@ struct PhotoEditorView: View {
                 .padding(.bottom, verticalSizeClass == .compact ? 2 : 8)
             GeometryReader { geometry in
                 let slot = min(70, max(48, (geometry.size.width - 50) / 4))
+                let centerX = geometry.frame(in: .global).midX
+                let scalesWithScroll = !reduceMotion
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
-                        ForEach(PhotoAdjustmentSlider.Kind.allCases, id: \.self) { kind in
+                        ForEach(PhotoEditAdjustment.allCases, id: \.self) { kind in
+                            let level = PhotoAdjustmentScale(kind, recipe: editor.recipe).position(for: editor.recipe[keyPath: kind.recipeKey]).rounded()
                             Button {
                                 if editor.adjustment == kind {
                                     editor.toggleAdjustment(kind)
@@ -391,14 +396,18 @@ struct PhotoEditorView: View {
                                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.27)) { editor.adjustment = kind }
                                 }
                             } label: {
-                                adjustmentDial(kind)
+                                adjustmentDial(kind, reading: level)
+                                    .visualEffect { dial, geometry in
+                                        let distance = min(1, abs(geometry.frame(in: .global).midX - centerX) / slot)
+                                        return dial.scaleEffect(scalesWithScroll ? 1 - 0.08 * distance : 1)
+                                    }
                                     .frame(width: slot, height: geometry.size.height)
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("editor.adjustment.\(kind)")
                             .accessibilityLabel(Text(kind.label))
-                            .accessibilityValue(editor.recipe.disabledAdjustments.contains(kind) ? String(localized: "Off") : kind.reading(editor.recipe[keyPath: kind.recipeKey]))
+                            .accessibilityValue(editor.recipe.disabledAdjustments.contains(kind) ? String(localized: "Off") : Int(level).formatted())
                             .accessibilityAddTraits(kind == adjustment ? .isSelected : [])
                         }
                     }
@@ -406,13 +415,13 @@ struct PhotoEditorView: View {
                 }
                 .safeAreaPadding(.horizontal, max(0, (geometry.size.width - slot) / 2))
                 .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
                 .scrollPosition(id: position, anchor: .center)
             }
             .frame(height: verticalSizeClass == .compact ? 44 : 54)
-            PhotoAdjustmentSlider(kind: adjustment, initial: initial, value: value,
+            PhotoAdjustmentSlider(kind: adjustment, position: value,
                                   bypassed: editor.recipe.disabledAdjustments.contains(adjustment)) { raw in
-                editor.dragAdjustment(adjustment, to: raw)
+                editor.dragAdjustment(adjustment, to: raw.map(scale.physicalValue(at:)))
             }
             .frame(height: 44)
             .accessibilityIdentifier("editor.adjustment.ruler")
@@ -420,13 +429,12 @@ struct PhotoEditorView: View {
         .padding(.horizontal, 16)
     }
 
-    private func adjustmentDial(_ kind: PhotoAdjustmentSlider.Kind) -> some View {
-        let reading = editor.recipe[keyPath: kind.recipeKey]
+    private func adjustmentDial(_ kind: PhotoEditAdjustment, reading: Double) -> some View {
         let selected = kind == editor.adjustment
         let accent = kind.indicatorColor(for: reading)
         let bypassed = editor.recipe.disabledAdjustments.contains(kind)
-        let amount = bypassed ? 0 : min(1, abs(reading) / kind.limit)
-        let showsNumber = selected && reading != 0 && !bypassed
+        let amount = bypassed ? 0 : abs(reading) / 100
+        let showsNumber = selected && (reading != 0 || editor.adjusting) && !bypassed
         let diameter: CGFloat = verticalSizeClass == .compact ? 42 : 48
         let motion: Animation? = reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0)
         return ZStack {
@@ -446,19 +454,18 @@ struct PhotoEditorView: View {
                 .scaleEffect(showsNumber && !reduceMotion ? 0.82 : 1)
                 .opacity(showsNumber ? 0 : 1)
             if showsNumber {
-                Text(verbatim: kind.dialReading(reading))
+                Text(verbatim: Int(reading).formatted())
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(accent)
-                    .contentTransition(reduceMotion ? .identity : .numericText(value: reading))
+                    .contentTransition(.identity)
                     .lineLimit(1).minimumScaleFactor(0.75)
                     .padding(.horizontal, 3)
                     .transition(.opacity)
             }
         }
         .frame(width: diameter, height: diameter)
-        .scaleEffect(selected || reduceMotion ? 1 : 0.92)
         .opacity(bypassed ? 0.38 : 1)
-        .animation(motion, value: reading)
+        .animation(editor.adjusting ? nil : motion, value: reading)
         .animation(motion, value: selected)
         .animation(motion, value: bypassed)
     }

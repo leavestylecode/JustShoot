@@ -5,95 +5,104 @@ import XCTest
 
 final class PhotoEditTests: XCTestCase {
     @MainActor func testEveryAdjustmentHasAVisibleSystemSymbol() {
-        for kind in PhotoAdjustmentSlider.Kind.allCases {
+        for kind in PhotoEditAdjustment.allCases {
             XCTAssertNotNil(UIImage(systemName: kind.symbol), kind.symbol)
         }
     }
 
-    @MainActor func testExposureRulerFollowsTheFingerBetweenRecipeChanges() throws {
-        final class Contact: UITouch {
-            var x: CGFloat = 0
-            override func location(in view: UIView?) -> CGPoint { CGPoint(x: x, y: 22) }
-        }
-        let slider = PhotoAdjustmentSlider.Track(kind: .exposure)
-        slider.frame = CGRect(x: 0, y: 0, width: 212, height: 44)
-        slider.configure(kind: .exposure, range: -0.5...0.5, value: 0)
-        slider.layoutIfNeeded()
-        let scale = try XCTUnwrap(slider.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
-        var liveValues = [Double?]()
-        slider.onDrag = { liveValues.append($0) }
-        let center = scale.position.x
-        let touch = Contact()
-        touch.x = 106
-        XCTAssertTrue(slider.beginTracking(touch, with: nil))
+    @MainActor func testNativeRulerPreviewsBetweenLevelsAndCommitsDecelerationEndpoint() throws {
+        let track = PhotoAdjustmentSlider.Track(kind: .exposure)
+        track.frame = CGRect(x: 0, y: 0, width: 320, height: 44)
+        track.layoutIfNeeded()
+        let scroll = try XCTUnwrap(track.subviews.compactMap { $0 as? UIScrollView }.first)
+        let center = scroll.contentOffset.x
+        let unit = center / 100
+        let pixel = 1 / track.traitCollection.displayScale
+        var live: Double?
+        var detent: Double?
+        track.onDrag = { live = $0 }
+        track.onDetent = { detent = $0 }
+        track.scrollViewWillBeginDragging(scroll)
+        scroll.contentOffset.x = center + 12.4 * unit
+        XCTAssertEqual(try XCTUnwrap(live), 12.4, accuracy: pixel / unit)
+        XCTAssertEqual(detent, 12)
+        track.configure(kind: .exposure, position: 12)
+        XCTAssertEqual(scroll.contentOffset.x, center + 12.4 * unit, accuracy: pixel)
+        track.scrollViewDidEndDragging(scroll, willDecelerate: true)
+        scroll.contentOffset.x = center + 33.7 * unit
+        track.scrollViewDidEndDecelerating(scroll)
+        XCTAssertEqual(detent, 34)
+        XCTAssertNil(live)
+        XCTAssertEqual(scroll.contentOffset.x, center + 34 * unit, accuracy: pixel)
 
-        touch.x -= 6
-        XCTAssertTrue(slider.continueTracking(touch, with: nil))
-        slider.configure(kind: .exposure, range: -0.5...0.5, value: 0)
-        slider.layoutIfNeeded()
-        XCTAssertEqual(scale.position.x, center - 6, accuracy: 0.01)
-        XCTAssertEqual(slider.value, 0)
-        XCTAssertEqual(try XCTUnwrap(liveValues.last ?? nil), 0.03, accuracy: 0.000001)
-
-        touch.x -= 8
-        XCTAssertTrue(slider.continueTracking(touch, with: nil))
-        slider.configure(kind: .exposure, range: -0.5...0.5, value: 0.1)
-        slider.layoutIfNeeded()
-        XCTAssertEqual(scale.position.x, center - 14, accuracy: 0.01)
-        XCTAssertEqual(slider.value, 0.1, accuracy: 0.000001)
-        slider.endTracking(touch, with: nil)
-        slider.layoutIfNeeded()
-        XCTAssertEqual(scale.position.x, center - 20, accuracy: 0.01)
-        XCTAssertNil(liveValues.last ?? nil)
-
-        slider.configure(kind: .temperature, range: -500...500, value: 50)
-        slider.accessibilityIncrement()
-        XCTAssertEqual(slider.value, 75)
-        slider.configure(kind: .tint, range: -10...10, value: -2)
-        slider.accessibilityDecrement()
-        XCTAssertEqual(slider.value, -2.5)
+        track.scrollViewWillBeginDragging(scroll)
+        track.configure(kind: .tint, position: -25)
+        track.scrollViewDidEndDecelerating(scroll)
+        XCTAssertEqual(track.value, -25)
+        XCTAssertEqual(detent, 34, "An interrupted exposure scroll cannot edit the new dial")
     }
 
-    @MainActor func testFineAdjustmentsKeepVoiceOverOnTheSameDetentsAsDragging() {
-        let kind = PhotoAdjustmentSlider.Kind.temperature
-        let slider = PhotoAdjustmentSlider.Track(kind: kind)
-        slider.configure(kind: kind, range: kind.range(initial: 0), value: 475)
+    @MainActor func testVoiceOverMovesOneDisplayedIntegerAndClampsAtBothEnds() {
+        let slider = PhotoAdjustmentSlider.Track(kind: .temperature)
         XCTAssertTrue(slider.accessibilityTraits.contains(.adjustable))
+        slider.configure(kind: .temperature, position: -99.4)
         slider.accessibilityIncrement()
-        XCTAssertEqual(slider.value, 500)
-        slider.accessibilityIncrement()
-        XCTAssertEqual(slider.value, 500)
+        XCTAssertEqual(slider.value, -99)
         slider.accessibilityDecrement()
-        XCTAssertEqual(slider.value, 475)
+        slider.accessibilityDecrement()
+        XCTAssertEqual(slider.value, -100)
+        slider.configure(kind: .exposure, position: 99.4)
+        slider.accessibilityIncrement()
+        slider.accessibilityIncrement()
+        XCTAssertEqual(slider.value, 100)
     }
 
-    @MainActor func testSavedHalfTenthExposureIsKeptUntilAdjustedInEitherDirection() {
-        let kind = PhotoAdjustmentSlider.Kind.exposure
-        let slider = PhotoAdjustmentSlider.Track(kind: kind)
-        for saved in [0.15, -0.15] {
-            let range = kind.range(initial: saved)
-            slider.configure(kind: kind, range: range, value: saved)
-            XCTAssertEqual(slider.value, Float(saved), accuracy: 0.000001)
-            slider.accessibilityIncrement()
-            XCTAssertEqual(slider.value, Float(saved + 0.05), accuracy: 0.00001)
-            slider.configure(kind: kind, range: range, value: saved)
-            slider.accessibilityDecrement()
-            XCTAssertEqual(slider.value, Float(saved - 0.05), accuracy: 0.00001)
+    func testEveryDisplayedLevelRoundTripsThroughPhysicalUnitsAndKeepsNeutralExact() {
+        for kind in PhotoEditAdjustment.allCases {
+            let scale = PhotoAdjustmentScale(kind, recipe: .init())
+            for level in -100...100 {
+                let physical = scale.physicalValue(at: Double(level))
+                XCTAssertEqual(scale.position(for: physical), Double(level), accuracy: 0.000001)
+                var recipe = PhotoEditRecipe()
+                scale.setLevel(Double(level), in: &recipe)
+                XCTAssertTrue(recipe.isValid)
+            }
+            XCTAssertEqual(scale.physicalValue(at: 0), 0)
+        }
+        let exposure = PhotoAdjustmentScale(.exposure, recipe: .init())
+        XCTAssertEqual(exposure.physicalValue(at: 10), 0.1, accuracy: 0.000001)
+        XCTAssertEqual(exposure.physicalValue(at: -100), -1)
+        XCTAssertEqual(exposure.physicalValue(at: 100), 1)
+    }
+
+    func testOldWideGradesKeepTheirLookAndDialCalibrationAfterSaving() throws {
+        for (kind, startingValue) in [(PhotoEditAdjustment.exposure, 2.1), (.tint, -73)] {
+            var edit = PhotoEditRecipe()
+            edit[keyPath: kind.recipeKey] = startingValue
+            let scale = PhotoAdjustmentScale(kind, recipe: edit)
+            XCTAssertTrue(scale.extended)
+            XCTAssertEqual(scale.physicalValue(at: scale.position(for: startingValue)), startingValue, accuracy: 0.000001)
+            // Move back into the ordinary range and reopen, keeping the same dial position.
+            scale.setLevel(12, in: &edit)
+            let data = try PhotoEditSession.Adjustment(recipe: edit, hasCameraOriginal: false).encoded()
+            XCTAssertEqual(data.formatVersion, "6")
+            let reopened = try XCTUnwrap(PhotoEditSession.Adjustment.decode(data))
+            let restored = PhotoAdjustmentScale(kind, recipe: reopened.recipe)
+            XCTAssertEqual(restored.position(for: reopened.recipe[keyPath: kind.recipeKey]), 12, accuracy: 0.000001)
         }
     }
 
-    @MainActor func testAdjustmentTracksRoundToTheirDisplayedStepsAndStayInRange() {
-        let exposure = PhotoAdjustmentSlider.Kind.exposure
-        XCTAssertEqual(exposure.quantize(0.26, in: -0.5...0.5), 0.3)
-        XCTAssertEqual(exposure.quantize(-0.07, in: -0.5...0.5), -0.1)
-        XCTAssertEqual(exposure.quantize(-4, in: -0.5...0.5), -0.5)
-        let temperature = PhotoAdjustmentSlider.Kind.temperature
-        XCTAssertEqual(temperature.quantize(-41, in: -500...500), -50)
-        XCTAssertEqual(temperature.quantize(800, in: -500...500), 500)
-        let tint = PhotoAdjustmentSlider.Kind.tint
-        XCTAssertEqual(tint.quantize(2.8, in: -10...10), 3)
-        XCTAssertEqual(tint.range(initial: -80), -80 ... -60)
-        XCTAssertEqual(tint.range(initial: 0), -10...10)
+    func testWarmthEndpointsCanReopenFromPhotoKitAdjustmentData() throws {
+        let scale = PhotoAdjustmentScale(.temperature, recipe: .init())
+        for level in [-100.0, 100.0] {
+            var recipe = PhotoEditRecipe()
+            scale.setLevel(level, in: &recipe)
+            let data = try PhotoEditSession.Adjustment(recipe: recipe, hasCameraOriginal: false).encoded()
+            XCTAssertEqual(data.formatVersion, "6")
+            let restored = try XCTUnwrap(PhotoEditSession.Adjustment.decode(data))
+            XCTAssertEqual(restored.recipe, recipe)
+            XCTAssertEqual(scale.position(for: restored.recipe.temperatureOffset), level, accuracy: 0.000001)
+        }
     }
 
     func testCropUsesTopLeftAnchorsAndIntegerPixelsAtEveryRotation() throws {
@@ -317,7 +326,13 @@ final class PhotoEditTests: XCTestCase {
         let cool = try pixel(.init(temperatureOffset: -500))
         XCTAssertGreaterThan(warm[0], cool[0])
         XCTAssertLessThan(warm[2], cool[2])
-        XCTAssertThrowsError(try PhotoEditRender(.init(temperatureOffset: 501), films: []))
+        let tintScale = PhotoAdjustmentScale(.tint, recipe: .init())
+        let magenta = try pixel(.init(tint: tintScale.physicalValue(at: 100)))
+        let green = try pixel(.init(tint: tintScale.physicalValue(at: -100)))
+        XCTAssertGreaterThan(magenta[0], green[0])
+        XCTAssertLessThan(magenta[1], green[1])
+        XCTAssertGreaterThan(magenta[2], green[2])
+        XCTAssertThrowsError(try PhotoEditRender(.init(temperatureOffset: 1001), films: []))
         XCTAssertThrowsError(try PhotoEditRender(.init(exposure: 3.1), films: []))
         var edit = PhotoEditRecipe()
         edit.crop.straighten = 30

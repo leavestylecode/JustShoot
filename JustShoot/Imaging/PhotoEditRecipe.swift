@@ -32,6 +32,55 @@ enum PhotoEditAdjustment: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// The editor uses integer positions; PhotoKit recipes retain the actual rendering parameters.
+struct PhotoAdjustmentScale: Equatable {
+    let kind: PhotoEditAdjustment
+    let extended: Bool
+
+    init(_ kind: PhotoEditAdjustment, recipe: PhotoEditRecipe) {
+        self.kind = kind
+        let stored = abs(recipe[keyPath: kind.recipeKey])
+        switch kind {
+        case .exposure: extended = stored > 1 || recipe.extendedScales.contains(kind)
+        case .tint: extended = stored > 30 || recipe.extendedScales.contains(kind)
+        case .temperature: extended = false
+        }
+    }
+
+    // Equal shifts in reciprocal megakelvin give comparable warm and cool changes.
+    private static let neutralKelvin = 6500.0
+    private static let neutralMired = 1_000_000 / neutralKelvin
+    static func temperatureOffset(at level: Double) -> Double {
+        1_000_000 / (neutralMired - level * 0.2) - neutralKelvin
+    }
+
+    func physicalValue(at level: Double) -> Double {
+        let level = min(100, max(-100, level))
+        switch kind {
+        case .exposure: return level / 100 * (extended ? 3 : 1)
+        case .temperature: return Self.temperatureOffset(at: level)
+        // Core Image's target-neutral tint is green-positive. The dial is magenta-positive.
+        case .tint: return -level / 100 * (extended ? 100 : 30)
+        }
+    }
+
+    func position(for physical: Double) -> Double {
+        let level: Double
+        switch kind {
+        case .exposure: level = physical / (extended ? 3 : 1) * 100
+        case .temperature: level = (Self.neutralMired - 1_000_000 / (Self.neutralKelvin + physical)) / 0.2
+        case .tint: level = -physical / (extended ? 100 : 30) * 100
+        }
+        return min(100, max(-100, level))
+    }
+
+    func setLevel(_ level: Double, in recipe: inout PhotoEditRecipe) {
+        if extended { recipe.extendedScales.insert(kind) }
+        recipe[keyPath: kind.recipeKey] = physicalValue(at: level)
+        recipe.disabledAdjustments.remove(kind)
+    }
+}
+
 struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var useCameraOriginal = false
     var filmID: String?
@@ -45,14 +94,17 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var exposure = 0.0
     // Reproduce the saved pre-v4 grade before applying any new EV adjustment.
     var legacyExposure = 0.0
+    // Preserve the dial calibration when a historical grade exceeds the ordinary editing range.
+    var extendedScales: Set<PhotoEditAdjustment> = []
     var disabledAdjustments: Set<PhotoEditAdjustment> = []
 
     /// The switches retain their dial values in Photos, while the renderer sees only active edits.
     var appliedRecipe: Self {
-        guard !disabledAdjustments.isEmpty else { return self }
+        guard !disabledAdjustments.isEmpty || !extendedScales.isEmpty else { return self }
         var applied = self
         for kind in disabledAdjustments { applied[keyPath: kind.recipeKey] = 0 }
         applied.disabledAdjustments.removeAll()
+        applied.extendedScales.removeAll()
         return applied
     }
 }
@@ -69,6 +121,7 @@ extension PhotoEditRecipe {
         temperatureOffset = try values.decodeIfPresent(Double.self, forKey: .temperatureOffset) ?? 0
         tint = try values.decodeIfPresent(Double.self, forKey: .tint) ?? 0
         exposure = try values.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        extendedScales = try values.decodeIfPresent(Set<PhotoEditAdjustment>.self, forKey: .extendedScales) ?? []
         disabledAdjustments = try values.decodeIfPresent(Set<PhotoEditAdjustment>.self, forKey: .disabledAdjustments) ?? []
         legacyExposure = try values.decodeIfPresent(Double.self, forKey: .legacyExposure) ?? 0
     }
@@ -176,7 +229,7 @@ extension PhotoEditRecipe {
             && (0...1).contains(crop.y) && (0...1).contains(intensity)
             && (-180...180).contains(hue) && (-100...100).contains(tint)
             && (-3...3).contains(exposure) && (-3...3).contains(legacyExposure)
-            && (-500...500).contains(temperatureOffset) && (-45...45).contains(crop.straighten)
+            && (PhotoAdjustmentScale.temperatureOffset(at: -100)...PhotoAdjustmentScale.temperatureOffset(at: 100)).contains(temperatureOffset) && (-45...45).contains(crop.straighten)
             && (crop.freeRatio.map { $0.isFinite && $0 > 0 } ?? true)
     }
 }

@@ -10,34 +10,11 @@ extension PhotoEditAdjustment {
         }
     }
 
-    var limit: Double {
-        switch self {
-        case .exposure: 0.5
-        case .temperature: 500
-        case .tint: 10
-        }
-    }
-
-    var step: Double {
-        switch self {
-        case .exposure: 0.1
-        case .temperature: 25
-        case .tint: 0.5
-        }
-    }
-
-    func range(initial: Double) -> ClosedRange<Double> {
-        // A legacy grade can sit outside the fine range. Keep its value and allow small moves toward neutral.
-        if initial > limit { return max(0, initial - 2 * limit)...initial }
-        if initial < -limit { return initial...min(0, initial + 2 * limit) }
-        return -limit...limit
-    }
-
     var colors: [UIColor] {
         switch self {
         case .temperature: [.systemBlue, .systemGray4, .systemOrange]
-        case .tint: [.systemPurple, .systemGray4, .systemGreen]
-        case .exposure: [.tertiaryLabel, .secondaryLabel]
+        case .tint: [.systemGreen, .systemGray4, .systemPurple]
+        case .exposure: [.label, .label]
         }
     }
 
@@ -53,46 +30,29 @@ extension PhotoEditAdjustment {
         switch self {
         case .exposure: Color(uiColor: PhotoAdjustmentSlider.Track.accent)
         case .temperature: value < 0 ? .blue : .orange
-        case .tint: value < 0 ? .purple : .green
+        case .tint: value < 0 ? .green : .purple
         }
     }
 
-    func quantize(_ number: Double, in range: ClosedRange<Double>) -> Double {
-        let ticksPerUnit = 1 / step
-        let snapped = (number * ticksPerUnit).rounded() / ticksPerUnit
-        return min(range.upperBound, max(range.lowerBound, snapped))
-    }
-
-    func reading(_ number: Double) -> String {
-        let unit = self == .exposure ? " EV" : self == .temperature ? " K" : ""
-        return dialReading(number) + unit
-    }
-
-    func dialReading(_ number: Double) -> String {
-        number.formatted(.number.precision(.fractionLength(0...2)).sign(strategy: .always(includingZero: false)))
-    }
 }
 
-/// Drag the scale under a fixed index. A single native accessibility slider owns the focused adjustment.
+/// UIKit owns the drag, deceleration, edge bounce, and interruption. The index stays fixed
+/// while the tick marks travel with the scroll view's content.
 struct PhotoAdjustmentSlider: UIViewRepresentable {
-    typealias Kind = PhotoEditAdjustment
-    let kind: Kind
-    let initial: Double
-    @Binding var value: Double
+    let kind: PhotoEditAdjustment
+    @Binding var position: Double
     let bypassed: Bool
     let onDrag: (Double?) -> Void
     @Environment(\.isEnabled) private var isEnabled
 
-    func makeUIView(context: Context) -> Track {
-        Track(kind: kind)
-    }
+    func makeUIView(context: Context) -> Track { Track(kind: kind) }
 
     func updateUIView(_ slider: Track, context: Context) {
-        slider.onDetent = { value = $0 }
+        slider.onDetent = { position = $0 }
         slider.onDrag = onDrag
-        slider.configure(kind: kind, range: kind.range(initial: initial), value: value)
+        slider.configure(kind: kind, position: position, bypassed: bypassed)
         slider.accessibilityLabel = String(localized: kind.label)
-        slider.accessibilityValue = bypassed ? String(localized: "Off") : kind.reading(value)
+        slider.accessibilityValue = bypassed ? String(localized: "Off") : Int(position.rounded()).formatted()
         let opacity: CGFloat = bypassed ? 0.4 : 1
         if slider.alpha != opacity {
             UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.18, delay: 0,
@@ -103,204 +63,230 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Track, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
-        let height = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 44
-        return CGSize(width: width, height: max(44, height))
+        return CGSize(width: width, height: 44)
     }
 
-    final class Track: UISlider {
-        private var kind: Kind
+    final class Track: UISlider, UIScrollViewDelegate {
+        private var kind: PhotoEditAdjustment
         var onDetent: ((Double) -> Void)?
         var onDrag: ((Double?) -> Void)?
-        private var range: ClosedRange<Double>
-        private var startX: CGFloat = 0
-        private var startValue = 0.0
-        private var dragValue: Double?
-        private var settling = false
-        private var detentValue = 0.0
-        private let feedback = UISelectionFeedbackGenerator()
-        private var lastFeedback = -Double.infinity
-        static let accent = UIColor { $0.userInterfaceStyle == .dark ? .systemYellow : UIColor(red: 0.66, green: 0.45, blue: 0.02, alpha: 1) }
+        private let scroll = UIScrollView()
+        private let scale = UIView()
+        private let edges = CAGradientLayer()
         private let marks = CAGradientLayer()
         private let ticks = CAShapeLayer()
         private let index = CALayer()
         private let zero = CALayer()
-        private var scaleSize = CGSize.zero
-        private var travel: CGFloat { max(1, bounds.width - 12) }
+        private let feedback = UISelectionFeedbackGenerator()
+        private var moving = false
+        private var bypassed = false
+        private var lastRaw: Double?
+        private var position = 0.0
+        private var layoutSize = CGSize.zero
+        private var lastFeedback = -Double.infinity
+        // Match Photos' held drag after the pan recognizer consumes its initial touch slop.
+        private let pointsPerLevel: CGFloat = 1.85
         private var reversed: Bool { effectiveUserInterfaceLayoutDirection == .rightToLeft }
+        static let accent = UIColor { $0.userInterfaceStyle == .dark ? .systemYellow : UIColor(red: 0.66, green: 0.45, blue: 0.02, alpha: 1) }
 
-        init(kind: Kind) {
+        init(kind: PhotoEditAdjustment) {
             self.kind = kind
-            range = -kind.limit...kind.limit
             super.init(frame: .zero)
-            minimumValue = Float(range.lowerBound)
-            maximumValue = Float(range.upperBound)
-            value = 0
+            minimumValue = -100
+            maximumValue = 100
             minimumTrackTintColor = .clear
             maximumTrackTintColor = .clear
             let clear = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
             setThumbImage(clear, for: .normal)
             setThumbImage(clear, for: .highlighted)
-            clipsToBounds = true
+            isAccessibilityElement = true
+            scroll.accessibilityElementsHidden = true
+            scroll.contentInsetAdjustmentBehavior = .never
+            scroll.semanticContentAttribute = .forceLeftToRight
+            scroll.decelerationRate = UIScrollView.DecelerationRate(rawValue: 0.991)
+            scroll.showsHorizontalScrollIndicator = false
+            scroll.showsVerticalScrollIndicator = false
+            scroll.scrollsToTop = false
+            scroll.delegate = self
+            addSubview(scroll)
+            scroll.addSubview(scale)
+            scale.isUserInteractionEnabled = false
             marks.startPoint = CGPoint(x: 0, y: 0.5)
             marks.endPoint = CGPoint(x: 1, y: 0.5)
             marks.mask = ticks
-            layer.addSublayer(marks)
-            layer.addSublayer(zero)
+            scale.layer.addSublayer(marks)
+            scale.layer.addSublayer(zero)
             layer.addSublayer(index)
-            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
-                                     UITraitLayoutDirection.self]) { (slider: Track, _) in
-                slider.scaleSize = .zero
+            edges.startPoint = CGPoint(x: 0, y: 0.5)
+            edges.endPoint = CGPoint(x: 1, y: 0.5)
+            edges.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+            edges.locations = [0, 0.08, 0.92, 1]
+            layer.mask = edges
+            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitLayoutDirection.self]) { (slider: Track, _) in
+                slider.layoutSize = .zero
                 slider.setNeedsLayout()
             }
         }
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func configure(kind: Kind, range: ClosedRange<Double>, value: Double) {
-            let switched = self.kind != kind
-            if switched {
+        override var isEnabled: Bool {
+            didSet {
+                guard oldValue != isEnabled else { return }
+                if !isEnabled { moving = false }
+                scroll.isScrollEnabled = isEnabled
+            }
+        }
+
+        func configure(kind: PhotoEditAdjustment, position newPosition: Double, bypassed: Bool = false) {
+            let switchedOff = bypassed && !self.bypassed
+            self.bypassed = bypassed
+            let changed = self.kind != kind
+            if changed {
                 self.kind = kind
-                startValue = value
-                dragValue = nil
-                settling = false
-                marks.removeAllAnimations()
-                zero.removeAllAnimations()
-                if window != nil, !UIAccessibility.isReduceMotionEnabled {
+                layoutSize = .zero
+                setNeedsLayout()
+                if window != nil && !UIAccessibility.isReduceMotionEnabled {
                     let fade = CATransition()
                     fade.type = .fade
                     fade.duration = 0.16
                     marks.add(fade, forKey: "changeScale")
                 }
             }
-            let rangeChanged = switched || self.range != range
-            if rangeChanged {
-                self.range = range
-                minimumValue = Float(range.lowerBound)
-                maximumValue = Float(range.upperBound)
-                scaleSize = .zero
-                setNeedsLayout()
+            guard changed || switchedOff || abs(position - newPosition) > 0.000001 else { return }
+            moving = false
+            lastRaw = nil
+            if scroll.isDragging || scroll.isDecelerating {
+                scroll.isScrollEnabled = false
+                scroll.isScrollEnabled = isEnabled
             }
-            // UISlider's normalized Float can differ from the exact recipe detent.
-            if rangeChanged || detentValue != value {
-                dragValue = nil
-                detentValue = value
-                self.value = Float(value)
-                setNeedsLayout()
-            }
+            position = newPosition
+            value = Float(newPosition)
+            alignIndex()
         }
 
-        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-            startValue = detentValue
-            if marks.animation(forKey: "position") != nil, let visible = marks.presentation() {
-                let distance = (marks.position.x - visible.position.x) / travel
-                startValue += distance * (reversed ? -1 : 1) * (range.upperBound - range.lowerBound)
-            }
-            marks.removeAnimation(forKey: "position")
-            zero.removeAnimation(forKey: "position")
-            startX = touch.location(in: window).x
-            settling = false
-            dragValue = startValue
-            setNeedsLayout()
+        private func offset(for level: Double) -> CGFloat {
+            (100 + (reversed ? -level : level)) * pointsPerLevel
+        }
+
+        private func level(at offset: CGFloat) -> Double {
+            let level = min(100, max(-100, offset / pointsPerLevel - 100))
+            return reversed ? -level : level
+        }
+
+        private func alignIndex() {
+            scroll.setContentOffset(CGPoint(x: offset(for: position), y: 0), animated: false)
+            updateIndex()
+        }
+
+        private func updateIndex() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let neutral = position.rounded() == 0
+            zero.isHidden = neutral
+            marks.opacity = kind == .exposure ? (neutral ? 0.22 : 0.62) : 1
+            index.backgroundColor = (neutral ? UIColor.secondaryLabel : Self.accent).resolvedColor(with: traitCollection).cgColor
+            CATransaction.commit()
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            moving = true
+            lastRaw = nil
             lastFeedback = -.infinity
             feedback.prepare()
-            return true
         }
 
-        override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-            guard dragValue != nil else { return false }
-            let distance = (touch.location(in: window).x - startX) / travel
-            // The scale follows the finger under a stationary index, just like a physical ruler.
-            let delta = distance * (reversed ? 1 : -1) * (range.upperBound - range.lowerBound)
-            let raw = min(range.upperBound, max(range.lowerBound, startValue + delta))
-            guard raw != dragValue else { return true }
-            dragValue = raw
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard moving else { return }
+            let raw = level(at: scrollView.contentOffset.x)
+            guard raw != lastRaw else { return }
+            lastRaw = raw
             onDrag?(raw)
-            setNeedsLayout()
-            if detentValue != startValue || abs(delta) >= kind.step / 2 {
-                select(startValue + delta, haptic: true)
-            }
-            return true
-        }
-
-        override func endTracking(_ touch: UITouch?, with event: UIEvent?) { settleOnDetent() }
-        override func cancelTracking(with event: UIEvent?) { settleOnDetent() }
-
-        private func settleOnDetent() {
-            guard let dragValue else { return }
-            settling = dragValue != detentValue && !UIAccessibility.isReduceMotionEnabled
-            self.dragValue = nil
-            onDrag?(nil)
-            setNeedsLayout()
-        }
-
-        override func accessibilityIncrement() { advance(by: kind.step) }
-        override func accessibilityDecrement() { advance(by: -kind.step) }
-
-        private func advance(by step: Double) {
-            // Older exposure edits can sit halfway between two current detents.
-            let nearest = kind.quantize(detentValue, in: range)
-            let alreadyAhead = step > 0 ? nearest > detentValue : nearest < detentValue
-            select(alreadyAhead ? nearest : nearest + step, haptic: false)
-        }
-
-        private func select(_ raw: Double, haptic: Bool) {
-            let next = kind.quantize(raw, in: range)
-            guard next != detentValue else { return }
-            detentValue = next
-            value = Float(next)
-            setNeedsLayout()
-            onDetent?(next)
-            sendActions(for: .valueChanged)
+            let next = raw.rounded()
+            guard next != position.rounded() else { return }
+            let crossedMark = Int(next / 5) != Int(position / 5) || next == 0
+            select(next)
             let now = CACurrentMediaTime()
-            if haptic, now - lastFeedback >= 0.035 {
+            if crossedMark && scrollView.isDragging && now - lastFeedback >= 0.035 {
                 feedback.selectionChanged()
                 feedback.prepare()
                 lastFeedback = now
             }
         }
 
+        func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                       targetContentOffset target: UnsafeMutablePointer<CGPoint>) {
+            let projected = UIAccessibility.isReduceMotionEnabled ? scrollView.contentOffset.x : target.pointee.x
+            target.pointee.x = offset(for: level(at: projected).rounded())
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { finishScrolling() }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishScrolling() }
+
+        private func finishScrolling() {
+            guard moving else { return }
+            moving = false
+            if lastRaw != nil {
+                let next = level(at: scroll.contentOffset.x).rounded()
+                if next != position { select(next) }
+            }
+            alignIndex()
+            lastRaw = nil
+            onDrag?(nil)
+        }
+
+        override func accessibilityIncrement() { advance(by: 1) }
+        override func accessibilityDecrement() { advance(by: -1) }
+
+        private func advance(by direction: Double) {
+            let next = direction > 0 ? floor(position + 0.000001) + 1 : ceil(position - 0.000001) - 1
+            let bounded = min(100, max(-100, next))
+            guard bounded != position else { return }
+            moving = false
+            select(bounded)
+            alignIndex()
+            onDrag?(nil)
+        }
+
+        private func select(_ level: Double) {
+            position = level
+            value = Float(level)
+            updateIndex()
+            onDetent?(level)
+            sendActions(for: .valueChanged)
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
-            guard bounds.width > 12 else { return }
+            guard bounds.width > 0, layoutSize != bounds.size else { return }
+            layoutSize = bounds.size
+            let length = 200 * pointsPerLevel
+            scroll.frame = bounds
+            scale.frame = CGRect(x: 0, y: 0, width: bounds.width + length, height: bounds.height)
+            scroll.contentSize = scale.bounds.size
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            if scaleSize != bounds.size {
-                scaleSize = bounds.size
-                let stops = max(1, Int(((range.upperBound - range.lowerBound) / kind.step).rounded()))
-                let subdivisions = max(1, Int((travel / CGFloat(stops) / 9).rounded()))
-                let count = stops * subdivisions
-                let path = CGMutablePath()
-                for tick in 0...count {
-                    let x = 1 + travel * CGFloat(tick) / CGFloat(count)
-                    let height: CGFloat = tick.isMultiple(of: subdivisions) ? 12 : 8
-                    path.addRect(CGRect(x: x - 0.75, y: 14 - height, width: 1.5, height: height))
-                }
-                marks.bounds = CGRect(x: 0, y: 0, width: travel + 2, height: 14)
-                ticks.frame = marks.bounds
-                ticks.path = path
-                let palette = reversed ? Array(kind.colors.reversed()) : kind.colors
-                marks.colors = palette.map { $0.resolvedColor(with: traitCollection).cgColor }
-                zero.backgroundColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
-                zero.cornerRadius = 2
+            edges.frame = bounds
+            let baseline = bounds.midY + 9
+            marks.frame = CGRect(x: bounds.midX - 1, y: baseline - 14, width: length + 2, height: 14)
+            ticks.frame = marks.bounds
+            let path = CGMutablePath()
+            for level in stride(from: -100, through: 100, by: 5) {
+                let height: CGFloat = level.isMultiple(of: 25) ? 14 : 10
+                path.addRect(CGRect(x: 0.25 + CGFloat(level + 100) * pointsPerLevel, y: 14 - height, width: 1.5, height: height))
             }
-            let span = range.upperBound - range.lowerBound
-            let visibleValue = dragValue ?? detentValue
-            let position = (visibleValue - range.lowerBound) / span
-            let direction: CGFloat = reversed ? -1 : 1
-            if settling {
-                CATransaction.setDisableActions(false)
-                CATransaction.setAnimationDuration(0.12)
-                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-                settling = false
-            }
-            marks.position = CGPoint(x: bounds.midX + (0.5 - position) * travel * direction, y: bounds.midY + 3)
-            let neutralX = bounds.midX - visibleValue / span * travel * direction
-            zero.isHidden = !range.contains(0) || abs(neutralX - bounds.midX) < 2
-            zero.frame = CGRect(x: neutralX - 2, y: bounds.midY - 12, width: 4, height: 4)
-            CATransaction.setDisableActions(true)
-            index.frame = CGRect(x: bounds.midX - 1, y: bounds.midY - 13, width: 2, height: 24)
-            index.backgroundColor = (detentValue == 0 ? UIColor.label : Self.accent).resolvedColor(with: traitCollection).cgColor
+            ticks.path = path
+            let palette = reversed ? Array(kind.colors.reversed()) : kind.colors
+            marks.colors = palette.map { $0.resolvedColor(with: traitCollection).cgColor }
+            zero.backgroundColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
+            zero.cornerRadius = 2
+            zero.frame = CGRect(x: bounds.midX + length / 2 - 2, y: baseline - 20, width: 4, height: 4)
+            index.frame = CGRect(x: bounds.midX - 1, y: baseline - 24, width: 2, height: 24)
             CATransaction.commit()
+            if !moving { alignIndex() }
         }
     }
 }

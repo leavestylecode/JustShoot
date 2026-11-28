@@ -34,7 +34,8 @@ actor PhotoEditSession {
 
         func encoded() throws -> PHAdjustmentData {
             let version: String
-            if !recipe.disabledAdjustments.isEmpty { version = "5" }
+            if !recipe.extendedScales.isEmpty || abs(recipe.temperatureOffset) > 500 { version = "6" }
+            else if !recipe.disabledAdjustments.isEmpty { version = "5" }
             else if recipe.exposure != 0 || recipe.legacyExposure != 0 { version = "4" }
             else { version = recipe.temperatureOffset == 0 ? "2" : "3" }
             return PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: version,
@@ -42,7 +43,7 @@ actor PhotoEditSession {
         }
 
         static func decode(_ data: PHAdjustmentData?) -> Self? {
-            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2", "3", "4", "5"].contains(data.formatVersion),
+            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2", "3", "4", "5", "6"].contains(data.formatVersion),
                   var edit = try? JSONDecoder().decode(Self.self, from: data.data), edit.recipe.isValid,
                   !edit.recipe.useCameraOriginal || edit.hasCameraOriginal else { return nil }
             if ["1", "2", "3"].contains(data.formatVersion) {
