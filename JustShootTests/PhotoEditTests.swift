@@ -143,7 +143,7 @@ final class PhotoEditTests: XCTestCase {
         let encoded = try PhotoEditSession.Adjustment(recipe: recipe, hasCameraOriginal: false).encoded()
         var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded.data) as? [String: Any])
         var old = try XCTUnwrap(payload["recipe"] as? [String: Any])
-        for key in ["exposure", "hue", "tint", "temperatureOffset"] { old.removeValue(forKey: key) }
+        for key in ["exposure", "legacyExposure", "hue", "tint", "temperatureOffset"] { old.removeValue(forKey: key) }
         var crop = try XCTUnwrap(old["crop"] as? [String: Any])
         for key in ["flipped", "straighten", "freeRatio"] { crop.removeValue(forKey: key) }
         old["crop"] = crop
@@ -157,13 +157,61 @@ final class PhotoEditTests: XCTestCase {
         let savedData = try JSONEncoder().encode(savedColor)
         var previous = try XCTUnwrap(JSONSerialization.jsonObject(with: savedData) as? [String: Any])
         previous.removeValue(forKey: "temperatureOffset")
+        previous.removeValue(forKey: "legacyExposure")
         let reopened = try JSONDecoder().decode(PhotoEditRecipe.self, from: JSONSerialization.data(withJSONObject: previous))
         XCTAssertEqual(reopened, savedColor)
 
         let grade = PhotoEditRecipe(hue: -93, temperatureOffset: 350, tint: 47, exposure: 1.6)
         let newEdit = try PhotoEditSession.Adjustment(recipe: grade, hasCameraOriginal: false).encoded()
-        XCTAssertEqual(newEdit.formatVersion, "3")
+        XCTAssertEqual(newEdit.formatVersion, "4")
         XCTAssertEqual(PhotoEditSession.Adjustment.decode(newEdit, films: [])?.recipe, grade)
+        let temperatureOnly = PhotoEditSession.Adjustment(recipe: .init(temperatureOffset: 350), hasCameraOriginal: false)
+        XCTAssertEqual(try temperatureOnly.encoded().formatVersion, "3")
+    }
+
+    func testExposureScalesLinearLightAcrossShadowsMidtonesAndHighlights() throws {
+        let linear = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let color = try XCTUnwrap(CIColor(red: 0.018, green: 0.18, blue: 0.70, alpha: 1, colorSpace: linear))
+        let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let input = CIImage(color: color).cropped(to: bounds)
+        let contexts = [FilmProcessor.shared.renderingContext(), CIContext(options: [.workingColorSpace: linear])]
+        for context in contexts {
+            for ev in [-0.5, -0.1, 0, 0.1, 0.5] {
+                let image = try PhotoEditRender(.init(exposure: ev), films: []).apply(to: input)
+                var pixel = [Float](repeating: 0, count: 4)
+                context.render(image, toBitmap: &pixel, rowBytes: 16, bounds: bounds, format: .RGBAf, colorSpace: linear)
+                for (channel, original) in zip(pixel, [0.018, 0.18, 0.70]) {
+                    XCTAssertEqual(log2(Double(channel) / original), ev, accuracy: 0.008)
+                }
+            }
+        }
+    }
+
+    func testOldExposureKeepsItsRenderedLookAndNewDetentsAreRelativeToIt() throws {
+        let saved = PhotoEditRecipe(tint: 0, exposure: 0.3)
+        let old = PhotoEditSession.Adjustment(recipe: saved, hasCameraOriginal: false)
+        let context = FilmProcessor.shared.renderingContext()
+        let linear = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let input = CIImage(color: .gray).cropped(to: bounds)
+        func red(_ image: CIImage) -> Double {
+            var pixel = [Float](repeating: 0, count: 4)
+            context.render(image, toBitmap: &pixel, rowBytes: 16, bounds: bounds, format: .RGBAf, colorSpace: linear)
+            return Double(pixel[0])
+        }
+        let historical = red(input.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: saved.exposure]))
+        for version in ["2", "3"] {
+            let data = PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: version,
+                                        data: try JSONEncoder().encode(old))
+            var edit = try XCTUnwrap(PhotoEditSession.Adjustment.decode(data, films: []))
+            XCTAssertEqual(edit.recipe.exposure, 0)
+            XCTAssertEqual(try red(PhotoEditRender(edit.recipe, films: []).apply(to: input)), historical, accuracy: 0.001)
+            edit.recipe.exposure = 0.1
+            let reopened = try XCTUnwrap(PhotoEditSession.Adjustment.decode(edit.encoded(), films: []))
+            XCTAssertEqual(reopened.recipe, edit.recipe)
+            let adjusted = try red(PhotoEditRender(reopened.recipe, films: []).apply(to: input))
+            XCTAssertEqual(log2(adjusted / historical), 0.1, accuracy: 0.008)
+        }
     }
 
     func testLockedAndFreeCornerDragsPreserveTheOppositeCorner() {

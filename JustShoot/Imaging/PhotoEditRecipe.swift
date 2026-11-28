@@ -31,6 +31,8 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var temperatureOffset = 0.0
     var tint = 0.0
     var exposure = 0.0
+    // Reproduce the saved pre-v4 grade before applying any new EV adjustment.
+    var legacyExposure = 0.0
 }
 
 extension PhotoEditRecipe {
@@ -45,11 +47,13 @@ extension PhotoEditRecipe {
         temperatureOffset = try values.decodeIfPresent(Double.self, forKey: .temperatureOffset) ?? 0
         tint = try values.decodeIfPresent(Double.self, forKey: .tint) ?? 0
         exposure = try values.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        legacyExposure = try values.decodeIfPresent(Double.self, forKey: .legacyExposure) ?? 0
     }
 }
 
 /// Both the working preview and PhotoKit output apply the same graph at their own resolution.
 struct PhotoEditRender: Sendable {
+    private static let linearSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
     let recipe: PhotoEditRecipe
     private let lut: CubeLUT?
     private let curveData: Data?
@@ -73,8 +77,16 @@ struct PhotoEditRender: Sendable {
 
     func graded(_ input: CIImage) throws -> CIImage {
         var image = input
+        if recipe.legacyExposure != 0 {
+            image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: recipe.legacyExposure])
+        }
         if recipe.exposure != 0 {
-            image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: recipe.exposure])
+            // EV scales linear light by 2^EV. Still images and Live Photo frames can
+            // evaluate this graph in different working color spaces.
+            guard let linear = image.matchedFromWorkingSpace(to: Self.linearSpace),
+                  let adjusted = linear.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: recipe.exposure])
+                    .matchedToWorkingSpace(from: Self.linearSpace) else { throw PhotoEditError.render }
+            image = adjusted
         }
         if recipe.temperatureOffset != 0 || recipe.tint != 0 {
             image = image.applyingFilter("CITemperatureAndTint", parameters: [
@@ -132,7 +144,8 @@ extension PhotoEditRecipe {
     var isValid: Bool {
         (0..<4).contains(crop.turns) && (1...4).contains(crop.zoom) && (0...1).contains(crop.x)
             && (0...1).contains(crop.y) && (0...1).contains(intensity)
-            && (-180...180).contains(hue) && (-100...100).contains(tint) && (-3...3).contains(exposure)
+            && (-180...180).contains(hue) && (-100...100).contains(tint)
+            && (-3...3).contains(exposure) && (-3...3).contains(legacyExposure)
             && (-500...500).contains(temperatureOffset) && (-45...45).contains(crop.straighten)
             && (crop.freeRatio.map { $0.isFinite && $0 > 0 } ?? true)
     }

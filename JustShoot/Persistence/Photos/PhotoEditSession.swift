@@ -24,20 +24,27 @@ actor PhotoEditSession {
     }
 
     struct Adjustment: Codable {
-        let recipe: PhotoEditRecipe
+        var recipe: PhotoEditRecipe
         let hasCameraOriginal: Bool
         var filmName: String? = nil
         var captureLook: PhotoFilmLook? = nil
 
         func encoded() throws -> PHAdjustmentData {
-            PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: recipe.temperatureOffset == 0 ? "2" : "3",
-                             data: try JSONEncoder().encode(self))
+            let version: String
+            if recipe.exposure != 0 || recipe.legacyExposure != 0 { version = "4" }
+            else { version = recipe.temperatureOffset == 0 ? "2" : "3" }
+            return PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: version,
+                                    data: try JSONEncoder().encode(self))
         }
 
         static func decode(_ data: PHAdjustmentData?) -> Self? {
-            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2", "3"].contains(data.formatVersion),
-                  let edit = try? JSONDecoder().decode(Self.self, from: data.data), edit.recipe.isValid,
+            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2", "3", "4"].contains(data.formatVersion),
+                  var edit = try? JSONDecoder().decode(Self.self, from: data.data), edit.recipe.isValid,
                   !edit.recipe.useCameraOriginal || edit.hasCameraOriginal else { return nil }
+            if data.formatVersion != "4" {
+                edit.recipe.legacyExposure = edit.recipe.exposure
+                edit.recipe.exposure = 0
+            }
             return edit
         }
 

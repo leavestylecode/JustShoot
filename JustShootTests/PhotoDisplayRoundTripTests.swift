@@ -153,6 +153,38 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         XCTAssertNotNil(decodable, "渲染输出的 HEIC 无法解码")
     }
 
+    func testExposureDetentSurvivesPhotoLibraryEncodingAndReopening() async throws {
+        try ensurePhotoLibraryAuthorized()
+        let source = try Self.syntheticCapture(width: 768, height: 576)
+        let id = try await PhotoLibrary.save(imageData: source, creationDate: Date().addingTimeInterval(-120),
+            latitude: nil, longitude: nil, altitude: nil, locationTimestamp: nil, captureID: UUID())
+        deletePhotoFixtureAfterTest(id)
+
+        let linear = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let context = CIContext(options: [.workingColorSpace: linear])
+        // Sample an unclipped strip of the gradient, averaging out codec quantization.
+        func luminance(_ image: CIImage) -> Double {
+            let strip = CGRect(x: 64, y: 240, width: 64, height: 96)
+            let average = image.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: strip)])
+            var pixel = [Float](repeating: 0, count: 4)
+            context.render(average, toBitmap: &pixel, rowBytes: 16, bounds: average.extent, format: .RGBAf, colorSpace: linear)
+            return Double(0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2])
+        }
+        let session = try await PhotoEditSession.open(id: id, films: [])
+        let base = try await session.preview(.init())
+        let baseline = luminance(CIImage(cgImage: base.image))
+        let recipe = PhotoEditRecipe(exposure: 0.1)
+        try await session.save(recipe)
+        let currentData = await AssetImageLoader.shared.imageData(id: id)
+        let current = try XCTUnwrap(CIImage(data: XCTUnwrap(currentData)))
+        XCTAssertEqual(log2(luminance(current) / baseline), 0.1, accuracy: 0.03)
+
+        let reopened = try await PhotoEditSession.open(id: id, films: [])
+        XCTAssertEqual(reopened.initialRecipe, recipe)
+        let preview = try await reopened.preview(reopened.initialRecipe)
+        XCTAssertEqual(log2(luminance(CIImage(cgImage: preview.image)) / baseline), 0.1, accuracy: 0.02)
+    }
+
     func testGalleryEditReopensFromTheSameBaseAndRestoresTheOriginalFraming() async throws {
         try ensurePhotoLibraryAuthorized()
         let metadata: [CFString: Any] = [
