@@ -10,55 +10,34 @@ struct PhotoEditFilmStrip: View {
     }
 
     var body: some View {
-        ScrollViewReader { reader in
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 8) {
-                    base("as-shot", title: String(localized: "As Shot"), symbol: "photo")
-                    if hasCameraOriginal {
-                        base("camera-original", title: String(localized: "Camera original"), symbol: "camera")
-                    }
-                    ForEach(films) { film in
-                        let title = if case .preset(let preset) = film { preset.tileTitle } else { film.displayName }
-                        choice(film.id, title: title, label: film.displayName) {
-                            FilmSourceCoverThumbnail(source: film)
-                        } action: {
-                            if recipe.filmID != film.id { recipe.intensity = 1 }
-                            recipe.filmID = film.id
-                            recipe.useCameraOriginal = hasCameraOriginal
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
+        PhotoEditPresetStrip(selectedID: selected) { width in
+            base("as-shot", title: String(localized: "As Shot"), symbol: "photo", width: width)
+            if hasCameraOriginal {
+                base("camera-original", title: String(localized: "Camera original"), symbol: "camera", width: width)
             }
-            .scrollIndicators(.hidden)
-            .task { reader.scrollTo(selected, anchor: .center) }
+            ForEach(films) { film in
+                let title = if case .preset(let preset) = film { preset.tileTitle } else { film.displayName }
+                PhotoEditPresetButton(title: title, width: width, selected: selected == film.id) {
+                    if recipe.filmID != film.id { recipe.intensity = 1 }
+                    recipe.filmID = film.id
+                    recipe.useCameraOriginal = hasCameraOriginal
+                } preview: {
+                    FilmSourceCoverThumbnail(source: film)
+                }
+                .id(film.id)
+                .accessibilityLabel(film.displayName)
+            }
         }
-        .frame(height: 76)
     }
 
-    private func base(_ id: String, title: String, symbol: String) -> some View {
-        choice(id, title: title, label: title) {
-            RoundedRectangle(cornerRadius: 8).fill(.quaternary)
-                .overlay { Image(systemName: symbol).font(.title3) }
-        } action: {
+    private func base(_ id: String, title: String, symbol: String, width: CGFloat) -> some View {
+        PhotoEditPresetButton(title: title, width: width, selected: selected == id) {
             recipe.filmID = nil
             recipe.useCameraOriginal = id == "camera-original"
+        } preview: {
+            RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+                .overlay { Image(systemName: symbol).font(.title3) }
         }
-    }
-
-    private func choice(_ id: String, title: String, label: String, @ViewBuilder cover: () -> some View,
-                        action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                cover().frame(width: 51, height: 51)
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(selected == id ? Color.primary : Color.clear, lineWidth: 2) }
-                Text(verbatim: title).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
-            }
-            .frame(width: 74)
-        }
-        .buttonStyle(.plain)
         .id(id)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(selected == id ? .isSelected : [])
     }
 }

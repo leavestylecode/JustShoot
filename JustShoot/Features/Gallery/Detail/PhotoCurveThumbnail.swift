@@ -4,7 +4,6 @@ import SwiftUI
 struct PhotoCurveThumbnail: View {
     let data: CurvePreviewData
     let preset: CurvePreset?
-    var selected = false
 
     var body: some View {
         let accent = preset?.graphAccent ?? Color.mint
@@ -16,8 +15,7 @@ struct PhotoCurveThumbnail: View {
         .aspectRatio(1, contentMode: .fit)
         .background(Color(white: 0.10), in: .rect(cornerRadius: 8))
         .overlay {
-            RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Color.accentColor : .white.opacity(0.15),
-                lineWidth: selected ? 2 : 0.5)
+            RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.15), lineWidth: 0.5)
         }
         .environment(\.layoutDirection, .leftToRight)
         .accessibilityHidden(true)

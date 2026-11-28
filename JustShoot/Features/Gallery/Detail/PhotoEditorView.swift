@@ -6,8 +6,8 @@ enum PhotoEditTool: CaseIterable {
 
     var label: LocalizedStringKey {
         switch self {
-        case .film: "Film LUT"
-        case .curve: "Tone Curve"
+        case .film: "Films"
+        case .curve: "Curves"
         case .adjustments: "Adjust"
         case .crop: "Crop"
         }
@@ -176,7 +176,9 @@ struct PhotoEditorActions: View {
 
 /// Controls for the current gallery page. The page owns the image viewport for both modes.
 struct PhotoEditorView: View {
-    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 50
+    @ScaledMetric(relativeTo: .subheadline) private var titleHeight: CGFloat = 20
+    @ScaledMetric(relativeTo: .caption) private var toolWidth: CGFloat = 54
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -189,40 +191,15 @@ struct PhotoEditorView: View {
     @State private var showsCurveManager = false
 
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: verticalSizeClass == .compact ? 4 : 8) {
             Group {
                 if editor.session == nil { ProgressView().accessibilityLabel("Loading photo…") }
                 else { controls }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: verticalSizeClass == .compact ? max(108, rowHeight * 2.2) : rowHeight * 2.65)
-            HStack(spacing: 0) {
-                ForEach(PhotoEditTool.allCases, id: \.self) { tool in
-                    Button {
-                        editor.tool = tool
-                    } label: {
-                        VStack(spacing: 2) {
-                            Circle().fill(Color(uiColor: .systemYellow))
-                                .frame(width: 4, height: 4)
-                                .opacity(editor.tool == tool ? 1 : 0)
-                            Image(systemName: tool.icon).font(.system(size: 18, weight: .medium))
-                            Text(tool.label).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
-                        }
-                        .foregroundStyle(editor.tool == tool ? Color.primary : .secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(.rect)
-                    }
-                    .accessibilityLabel(tool.label)
-                    .accessibilityIdentifier("editor.tool.\(tool)")
-                    .accessibilityAddTraits(editor.tool == tool ? .isSelected : [])
-                }
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .frame(maxWidth: 270)
-            .cameraControlSurface()
-            .disabled(editor.session == nil)
+            // All tools reserve the same space so switching preserves the photo's framing.
+            .frame(height: titleHeight * (typeSize.isAccessibilitySize ? 2 : 1) + (verticalSizeClass == .compact ? 92 : 108))
+            toolBar
         }
         .pageContentWidth(PageLayout.cameraControlsWidth)
         .disabled(editor.saving)
@@ -247,6 +224,40 @@ struct PhotoEditorView: View {
                 Button("Cancel", role: .cancel, action: onCancel)
             } else { Button("OK", role: .cancel) {} }
         } message: { Text(editor.failure ?? "") }
+    }
+
+    private var toolBar: some View {
+        HStack(spacing: 0) {
+            ForEach(PhotoEditTool.allCases, id: \.self) { tool in
+                let selected = tool == editor.tool
+                Button { editor.tool = tool } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tool.icon)
+                            .font(.system(size: 19, weight: selected ? .semibold : .regular))
+                            .frame(height: 22)
+                        Text(tool.label)
+                            .font(.caption.weight(selected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(selected ? Color.primary : .secondary)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background {
+                        if selected { Capsule().fill(.primary.opacity(0.08)) }
+                    }
+                    .contentShape(.rect)
+                }
+                .accessibilityLabel(tool.label)
+                .accessibilityIdentifier("editor.tool.\(tool)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(4)
+        .frame(maxWidth: toolWidth * CGFloat(PhotoEditTool.allCases.count) + 8)
+        .cameraControlSurface()
+        .disabled(editor.session == nil)
     }
 
     @ViewBuilder private var controls: some View {
@@ -277,56 +288,28 @@ struct PhotoEditorView: View {
     }
 
     private var curveChoices: some View {
-        GeometryReader { geometry in
-            let columns = max(1, Int(geometry.size.width / 66))
-            let width = geometry.size.width / CGFloat(columns)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 0) {
-                        ForEach(curveLibrary.visibleEntries) { entry in
-                            let selected = entry.editCurve == editor.recipe.curve
-                            Button { editor.recipe.curve = entry.editCurve } label: {
-                                VStack(spacing: 4) {
-                                    if let data = curveLibrary.previewData(for: entry) {
-                                        PhotoCurveThumbnail(data: data, preset: CurvePreset(rawValue: entry.id), selected: selected)
-                                            .frame(width: 54, height: 54)
-                                    }
-                                    Text(verbatim: entry.displayName).font(.caption2)
-                                        .lineLimit(1).minimumScaleFactor(0.75)
-                                }
-                                .frame(width: width)
-                            }
-                            .buttonStyle(.plain)
-                            .id(entry.id)
-                            .accessibilityLabel(entry.displayName)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                        Button { showsCurveManager = true } label: {
-                            VStack(spacing: 4) {
-                                Image(systemName: "slider.horizontal.3")
-                                    .frame(width: 54, height: 54)
-                                    .background(.quaternary, in: .rect(cornerRadius: 8))
-                                Text("Manage").font(.caption2)
-                            }
-                            .frame(width: width)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Manage Curves")
-                        .accessibilityIdentifier("editor.manageCurves")
-                    }
-                    .scrollTargetLayout()
-                }
-                .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.viewAligned)
-                .onAppear {
-                    if let selected = curveLibrary.visibleEntries.first(where: { $0.editCurve == editor.recipe.curve }) {
-                        proxy.scrollTo(selected.id, anchor: .leading)
+        let entries = curveLibrary.visibleEntries
+        let selectedID = entries.first { $0.editCurve == editor.recipe.curve }?.id
+        return PhotoEditPresetStrip(selectedID: selectedID) { width in
+            ForEach(entries) { entry in
+                PhotoEditPresetButton(title: entry.displayName, width: width, selected: entry.id == selectedID) {
+                    editor.recipe.curve = entry.editCurve
+                } preview: {
+                    if let data = curveLibrary.previewData(for: entry) {
+                        PhotoCurveThumbnail(data: data, preset: CurvePreset(rawValue: entry.id))
                     }
                 }
+                .id(entry.id)
             }
+            PhotoEditPresetButton(title: String(localized: "Manage"), width: width) {
+                showsCurveManager = true
+            } preview: {
+                RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+                    .overlay { Image(systemName: "slider.horizontal.3").font(.title3) }
+            }
+            .accessibilityLabel("Manage Curves")
+            .accessibilityIdentifier("editor.manageCurves")
         }
-        .frame(height: 78)
-        .padding(.leading, 8)
     }
 
     private var adjustmentControls: some View {
@@ -342,6 +325,7 @@ struct PhotoEditorView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .accessibilityHidden(true)
+                .padding(.bottom, verticalSizeClass == .compact ? 2 : 8)
             GeometryReader { geometry in
                 let slot = min(70, max(48, (geometry.size.width - 50) / 4))
                 ScrollView(.horizontal) {
@@ -368,7 +352,7 @@ struct PhotoEditorView: View {
                 .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollPosition(id: position, anchor: .center)
             }
-            .frame(height: verticalSizeClass == .compact ? 48 : 60)
+            .frame(height: verticalSizeClass == .compact ? 44 : 54)
             PhotoAdjustmentSlider(kind: adjustment, initial: initial, value: $editor.recipe[dynamicMember: adjustment.recipeKey])
                 .id(adjustment)
                 .frame(height: 44)

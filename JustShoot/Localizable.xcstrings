@@ -1876,6 +1876,16 @@
         }
       }
     },
+    "Curves" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "曲线"
+          }
+        }
+      }
+    },
     "Curves adjust the film's tones. Neutral keeps its original response." : {
       "extractionState" : "stale",
       "localizations" : {
