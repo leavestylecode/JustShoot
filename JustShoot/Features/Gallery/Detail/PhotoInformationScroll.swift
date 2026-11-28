@@ -63,6 +63,7 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
                 child.didMove(toParent: self)
             }
             page.safeAreaRegions = []
+            information.view.accessibilityElementsHidden = true
             information.safeAreaRegions = []
             information.sizingOptions = .intrinsicContentSize
             let content = scroll.contentLayoutGuide, frame = scroll.frameLayoutGuide
@@ -100,23 +101,29 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             positionPhoto()
             let visible = scroll.contentOffset.y > 1
-            if visible != dismisser.showingInfo { dismisser.informationDidScroll(visible: visible) }
-            if !scroll.isTracking && !scroll.isDecelerating && !scroll.animatingReveal { loadMapIfVisible() }
+            if visible != dismisser.showingInfo {
+                information.view.accessibilityElementsHidden = !visible
+                dismisser.informationDidScroll(visible: visible)
+            }
+            if !scroll.isTracking && !scroll.isDragging && !scroll.isDecelerating && !scroll.animatingReveal {
+                settle()
+            }
         }
 
-        private func loadMapIfVisible() {
-            if dismisser.showingInfo && !dismisser.loadsLocationMap { dismisser.loadsLocationMap = true }
+        private func settle() {
+            let phase: DragDismissController.InformationPhase = dismisser.showingInfo ? .information : .photo
+            if dismisser.informationPhase != phase { dismisser.informationPhase = phase }
         }
 
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { loadMapIfVisible() }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            if !decelerate { loadMapIfVisible() }
+            if !decelerate { settle() }
         }
 
         func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
             scroll.animatingReveal = false
-            loadMapIfVisible()
+            settle()
         }
 
         private func positionPhoto() {
@@ -137,6 +144,7 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             scroll.animatingReveal = false
+            dismisser.informationPhase = .moving
             startedAtPhoto = scrollView.contentOffset.y <= 1
         }
 
@@ -145,7 +153,8 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
             let anchor = scroll.revealOffset
             guard anchor > 0 else { return }
             let target = targetContentOffset.pointee.y
-            if startedAtPhoto && target >= anchor {
+            // A short swipe opens the header. A finger already past it keeps its native momentum.
+            if startedAtPhoto && scrollView.contentOffset.y < anchor && target >= anchor {
                 targetContentOffset.pointee.y = anchor
             } else if target < anchor {
                 let opens = velocity.y > 0.2 || (velocity.y >= -0.2 && target > anchor / 2)
@@ -164,6 +173,7 @@ final class PhotoInformationScrollView: UIScrollView {
         let target = CGPoint(x: 0, y: visible ? revealOffset : 0)
         guard contentOffset != target else { return }
         animatingReveal = !UIAccessibility.isReduceMotionEnabled
+        if animatingReveal { dismisser?.informationPhase = .moving }
         setContentOffset(target, animated: animatingReveal)
     }
 

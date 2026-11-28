@@ -92,10 +92,10 @@ enum PhotoLibrary {
 
     /// Read the actual current file. PHImageManager can supply a resized/re-encoded
     /// display derivative that has the right pixels but fewer EXIF fields after an edit.
-    static func currentFileInfo(id: String) async throws -> (exif: ParsedExifInfo, bytes: Int64?, adjustment: PhotoLookAdjustment?) {
+    static func currentFileInfo(id: String, networkAccessAllowed: Bool = true) async throws -> (exif: ParsedExifInfo, bytes: Int64?, adjustment: PhotoLookAdjustment?) {
         guard let asset = AssetImageLoader.shared.asset(id: id) else { throw PhotoEditError.unavailable }
         let adjustment = OSAllocatedUnfairLock(initialState: Optional<PhotoLookAdjustment>.none)
-        let input = try await DeferredPhotoEditingRequest.input(for: asset) { data in
+        let input = try await DeferredPhotoEditingRequest.input(for: asset, networkAccessAllowed: networkAccessAllowed) { data in
             let look = PhotoEditSession.lookAdjustment(data)
             adjustment.withLock { $0 = look }
             return false // Ask for current rendered EXIF even when we recognize the recipe.

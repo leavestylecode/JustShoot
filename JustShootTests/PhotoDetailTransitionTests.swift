@@ -33,6 +33,31 @@ final class PhotoDetailTransitionTests: XCTestCase {
         return (collection, coordinator)
     }
 
+    func testInformationSwipePreservesMomentumBeyondTheHeader() {
+        let state = DragDismissController()
+        let controller = PhotoInformationScroll<Color, Color>.Controller(page: .black, information: .white, dismisser: state)
+        controller.loadViewIfNeeded()
+        let scroll = controller.scroll
+        scroll.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let anchor = scroll.revealOffset
+        func projectedTarget(release: CGFloat, projected: CGFloat) -> CGFloat {
+            scroll.contentOffset.y = 0
+            controller.scrollViewWillBeginDragging(scroll)
+            XCTAssertEqual(state.informationPhase, .moving)
+            scroll.contentOffset.y = release
+            var target = CGPoint(x: 0, y: projected)
+            controller.scrollViewWillEndDragging(scroll, withVelocity: CGPoint(x: 0, y: 1), targetContentOffset: &target)
+            return target.y
+        }
+        XCTAssertEqual(projectedTarget(release: anchor / 2, projected: anchor + 40), anchor)
+        XCTAssertEqual(projectedTarget(release: anchor + 64, projected: anchor + 110), anchor + 110)
+        controller.scrollViewDidEndDecelerating(scroll)
+        XCTAssertEqual(state.informationPhase, .information)
+        scroll.contentOffset.y = 0
+        XCTAssertEqual(state.informationPhase, .photo)
+        XCTAssertTrue(controller.information.view.accessibilityElementsHidden)
+    }
+
     func testEditingKeepsTheCurrentStillViewportAndRestoresItOnCancel() async throws {
         let photo = try await makePhoto()
         defer { ImageLoader.shared.removeDiskCache(for: photo.id) }

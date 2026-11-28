@@ -2,37 +2,60 @@ import SwiftUI
 
 struct PhotoInfoPanel: View {
     let photo: Photo
-    let loadsLocationMap: Bool
-    let poster: UIImage?
-    let onClose: () -> Void
-    @State private var location: PhotoLocation?
-    @State private var exif: ParsedExifInfo?
-    @State private var captureLook: PhotoFilmLook?
-    @State private var editedLook: PhotoFilmLook?
-    @State private var filename: String?
-    @State private var byteCount: Int64?
+    let dismisser: DragDismissController
+
+    private struct Version: Equatable {
+        let library: Int
+        let edit: Int
+    }
+
+    private struct Request: Equatable {
+        let version: Version
+        let phase: DragDismissController.InformationPhase
+    }
+
+    private struct Metadata {
+        let version: Version
+        var location: PhotoLocation?
+        var exif: ParsedExifInfo?
+        var captureLook: PhotoFilmLook?
+        var editedLook: PhotoFilmLook?
+        var filename: String?
+        var byteCount: Int64?
+        var hasCurrentFile = false
+    }
+
+    @State private var metadata: Metadata?
+    @State private var libraryVersion = 0
+    @State private var hasOpenedMap = false
+
+    private func close() { dismisser.setInformationVisible(false) }
 
     var body: some View {
+        let request = Request(version: Version(library: libraryVersion, edit: PhotoEditChanges.shared[photo]),
+                              phase: dismisser.informationPhase)
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top) {
                 fileHeader
                 Spacer()
-                Button(action: onClose) {
+                Button(action: close) {
                     Image(systemName: "chevron.down").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("gallery.info.close")
             }
 
-            if let exif {
+            if let exif = metadata?.exif {
                 cameraDetails(exif)
             } else {
-                ProgressView().frame(maxWidth: .infinity)
+                RoundedRectangle(cornerRadius: 16).fill(Color(uiColor: .secondarySystemBackground))
+                    .frame(height: 106).accessibilityHidden(true)
             }
 
-            if let location {
-                if loadsLocationMap {
-                    PhotoLocationMap(location: location, poster: poster)
+            if let location = metadata?.location {
+                if hasOpenedMap {
+                    let poster = dismisser.currentViewport.flatMap { $0.photoID == photo.id ? $0.transitionImage : nil }
+                    PhotoLocationMap(location: location, poster: poster, settled: request.phase == .information)
                 } else {
                     RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
                         .frame(height: PhotoLocationMap.height).accessibilityHidden(true)
@@ -42,7 +65,8 @@ struct PhotoInfoPanel: View {
                 }
             }
 
-            if let editedLook {
+            let captureLook = metadata?.captureLook
+            if let editedLook = metadata?.editedLook {
                 PhotoLookCard(look: editedLook.displayed(over: captureLook),
                               showsNoLUT: editedLook.filmID == nil && captureLook == nil)
                 if let captureLook, captureLook.hasRecord {
@@ -61,53 +85,67 @@ struct PhotoInfoPanel: View {
         .padding(.top, 12)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity)
-        .accessibilityAction(.escape, onClose)
-        .task(id: PhotoFileReference(photo)) {
-            let file = PhotoFileReference(photo)
-            let asShot = PhotoFilmLook(filmID: photo.filmPresetName, filmName: photo.filmDisplayLabel,
-                                       curve: photo.captureCurveData.flatMap { try? JSONDecoder().decode(PhotoEditCurve.self, from: $0) })
-            captureLook = nil
-            editedLook = nil
-            exif = nil
-            filename = nil
-            byteCount = nil
-            let assetID = file.assetID
-            if asShot.hasRecord || assetID == nil { captureLook = asShot }
-            location = assetID == nil ? PhotoLocation(latitude: photo.latitude, longitude: photo.longitude, altitude: photo.altitude) : nil
-            if let assetID {
-                let (name, place) = await Task.detached(priority: .userInitiated) { () -> (String?, PhotoLocation?) in
-                    guard let asset = AssetImageLoader.shared.asset(id: assetID) else { return (nil, nil) }
-                    let place = asset.location.flatMap { PhotoLocation(latitude: $0.coordinate.latitude,
-                        longitude: $0.coordinate.longitude, altitude: $0.verticalAccuracy >= 0 ? $0.altitude : nil) }
-                    return (PhotoLibrary.stillFilename(of: asset), place)
-                }.value
-                guard !Task.isCancelled else { return }
-                filename = name
-                location = place
+        .accessibilityAction(.escape, close)
+        .onChange(of: request.phase, initial: true) { _, phase in
+            if phase == .information { hasOpenedMap = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .photoLibraryDidReconcile)) { _ in libraryVersion += 1 }
+        .task(id: request) { await load(request) }
+    }
+
+    private func load(_ request: Request) async {
+        guard request.phase != .moving, !photo.isDeleted else { return }
+        let requested = request.phase == .information
+        if let metadata, metadata.version == request.version, metadata.hasCurrentFile || !requested { return }
+        if !requested {
+            // Prepare only the current photo after browsing pauses. Never download an iCloud original speculatively.
+            guard photo.assetLocalIdentifier != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+        }
+        guard !Task.isCancelled, !photo.isDeleted else { return }
+        let file = PhotoFileReference(photo)
+        let asShot = PhotoFilmLook(filmID: photo.filmPresetName, filmName: photo.filmDisplayLabel,
+                                   curve: photo.captureCurveData.flatMap { try? JSONDecoder().decode(PhotoEditCurve.self, from: $0) })
+        var result = Metadata(version: request.version, captureLook: asShot)
+        if let assetID = file.assetID {
+            (result.filename, result.location) = await Task.detached(priority: .utility) { () -> (String?, PhotoLocation?) in
+                guard let asset = AssetImageLoader.shared.asset(id: assetID) else { return (nil, nil) }
+                let place = asset.location.flatMap { PhotoLocation(latitude: $0.coordinate.latitude,
+                    longitude: $0.coordinate.longitude, altitude: $0.verticalAccuracy >= 0 ? $0.altitude : nil) }
+                return (PhotoLibrary.stillFilename(of: asset), place)
+            }.value
+            guard !Task.isCancelled else { return }
+            // A remote original can take time. Show the locally available filename and GPS once at rest.
+            if requested, metadata == nil, dismisser.informationPhase == .information {
+                metadata = result
             }
-            if let assetID, let info = try? await PhotoLibrary.currentFileInfo(id: assetID) {
-                guard !Task.isCancelled else { return }
-                byteCount = info.bytes
-                exif = info.exif
-                let looks = info.adjustment?.looks(asShot: asShot) ?? (asShot, nil)
-                captureLook = looks.0
-                editedLook = looks.1
-            } else {
-                guard !Task.isCancelled else { return }
-                captureLook = asShot
-                let data = await PhotoImage.exifData(for: photo)
-                let (info, localName) = await Task.detached(priority: .userInitiated) {
-                    let info = data.map(ParsedExifInfo.parse) ?? .empty
-                    let name = file.assetID == nil ? file.filename(localExtension: info.fileFormat) : nil
-                    return (info, name)
-                }.value
-                guard !Task.isCancelled else { return }
-                byteCount = data.map { Int64($0.count) }
-                exif = info
-                if assetID == nil, location == nil { location = info.location }
-                if let localName { filename = localName }
+            if let info = try? await PhotoLibrary.currentFileInfo(id: assetID, networkAccessAllowed: requested) {
+                result.byteCount = info.bytes
+                result.exif = info.exif
+                (result.captureLook, result.editedLook) = info.adjustment?.looks(asShot: asShot) ?? (asShot, nil)
+                result.hasCurrentFile = true
+            }
+        } else {
+            result.location = PhotoLocation(latitude: photo.latitude, longitude: photo.longitude, altitude: photo.altitude)
+        }
+        if !result.hasCurrentFile && requested {
+            guard !Task.isCancelled else { return }
+            let data = await PhotoImage.exifData(for: photo)
+            let (info, localName) = await Task.detached(priority: .utility) {
+                let info = data.map(ParsedExifInfo.parse) ?? .empty
+                return (info, file.assetID == nil ? file.filename(localExtension: info.fileFormat) : nil)
+            }.value
+            result.byteCount = data.map { Int64($0.count) }
+            result.exif = info
+            if file.assetID == nil {
+                result.location = result.location ?? info.location
+                result.filename = localName
+                result.hasCurrentFile = data != nil
             }
         }
+        guard !Task.isCancelled, dismisser.informationPhase == request.phase else { return }
+        // Keep the finished snapshot until the selection or its version changes.
+        metadata = result
     }
 
     private var fileHeader: some View {
@@ -115,7 +153,7 @@ struct PhotoInfoPanel: View {
             Text(photo.timestamp, format: .dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute().second())
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            if let filename {
+            if let filename = metadata?.filename {
                 Text(verbatim: filename)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -140,7 +178,7 @@ struct PhotoInfoPanel: View {
         } ?? ""
         let lens = info.lensModel ?? ""
         let dimensions = resolution(info)
-        let fileSize = byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        let fileSize = metadata?.byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
         let settings = [info.iso, info.focalLength, info.exposureBias, info.aperture, info.shutterSpeed]
             .compactMap { $0 }.filter { $0 != unknown }
         // With sparse EXIF, use the next available fact alongside the file format.

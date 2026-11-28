@@ -21,7 +21,8 @@ import os
     /// 是否正在下拉。驱动 chrome（导航栏/工具栏/scrubber/角标）的隐藏。
     var dragging = false
     private(set) var showingInfo = false
-    var loadsLocationMap = false
+    enum InformationPhase { case photo, moving, information }
+    var informationPhase = InformationPhase.photo
     @ObservationIgnored weak var informationScroll: PhotoInformationScrollView?
     var chromeHidden = false
     /// 触发实际关闭（PhotoDetailView 在 onAppear 注入 `dismiss()`）。
@@ -54,7 +55,7 @@ import os
 
     func informationDidScroll(visible: Bool) {
         showingInfo = visible
-        if visible { chromeHidden = false } else { loadsLocationMap = false }
+        if visible { chromeHidden = false }
     }
 
     func toggleChrome() {
@@ -262,9 +263,9 @@ struct PhotoDetailView: View {
     }
 
     @ViewBuilder private var informationContent: some View {
-        if dismisser.showingInfo, let photo = currentPhoto {
-            PhotoInfoPanel(photo: photo, loadsLocationMap: dismisser.loadsLocationMap,
-                poster: dismisser.currentViewport?.photoID == photo.id ? dismisser.currentViewport?.transitionImage : nil) { dismisser.setInformationVisible(false) }
+        if editor == nil, let photo = currentPhoto {
+            PhotoInfoPanel(photo: photo, dismisser: dismisser)
+                .id(photo.assetLocalIdentifier)
                 .id(photo.id)
                 .padding(.bottom, 36)
                 .environment(\.modelContext, modelContext)
@@ -323,7 +324,7 @@ struct PhotoDetailView: View {
         .padding(.vertical, 4)
         .background(alignment: .bottom) { controlGradient }
         .modifier(GalleryControlsVisibility(controller: dismisser,
-            viewing: (galleryExpansion?.phase ?? .viewing) == .viewing && !dismisser.showingInfo))
+            viewing: (galleryExpansion?.phase ?? .viewing) == .viewing))
     }
 
     private var photoSurface: some View {
@@ -639,10 +640,11 @@ private struct GalleryControlsVisibility: ViewModifier {
     let viewing: Bool
 
     func body(content: Content) -> some View {
-        let visible = viewing && !controller.chromeHidden
+        let browsing = viewing && !controller.showingInfo
+        let visible = browsing && !controller.chromeHidden
         content
             .opacity(visible ? 1 - min(1, controller.translation / 100) : 0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: viewing)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: browsing)
             .allowsHitTesting(visible && !controller.dragging)
             .accessibilityHidden(!visible || controller.dragging)
     }

@@ -6,6 +6,7 @@ struct PhotoLocationMap: View {
     static let height: CGFloat = 150
     let location: PhotoLocation
     let poster: UIImage?
+    let settled: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @State private var snapshot: MKMapSnapshotter.Snapshot?
@@ -40,6 +41,9 @@ struct PhotoLocationMap: View {
                     }
                 }
                 .onChange(of: request, initial: true) { _, next in load(next) }
+                .onChange(of: settled) { _, visible in
+                    if visible && failed { load(request) }
+                }
                 .onDisappear { renderer?.cancel(); renderer = nil }
             }
             .frame(height: Self.height)
