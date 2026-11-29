@@ -69,9 +69,10 @@ struct PagerImage: View {
                 // 外部/跨视图删除与 reconcile 剪枝之间的窗口：对已删除 @Model 读持久化属性会
                 // "object has been deleted" trap，渲染层先于数组剪枝兜底为空占位。
                 Color.clear
-            } else if let editor, editor.tool == .crop, let image = editor.cropImage {
+            } else if let editor, editor.tool == .crop, let image = editor.cropImage, let rendered = editor.cropImageRecipe {
                 @Bindable var editor = editor
-                PhotoCropCanvas(image: image, crop: $editor.recipe.crop)
+                PhotoCropCanvas(image: image, crop: $editor.recipe.crop, renderedCrop: rendered.crop, adjustingGeometry: editor.adjustingCrop)
+                    .onGeometryChange(for: CGSize.self) { PhotoCropCanvas.viewport(in: $0.size) } action: { editor.cropViewport = $0 }
                     .allowsHitTesting(!editor.saving && editor.cropImageRecipe == editor.previewRecipe)
             } else if photo.isLivePhoto && editor?.preview == nil {
                 // Live Photo：当前页用可缩放的 PHLivePhotoView（长按播放含音轨）；displayImage 作为

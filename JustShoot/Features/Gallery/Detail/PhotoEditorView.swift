@@ -26,10 +26,16 @@ enum PhotoEditTool: CaseIterable {
 enum PhotoEditorPrimaryAction {
     case inactive, save, reset
 
-    init(recipe: PhotoEditRecipe, saved: PhotoEditRecipe?) {
+    init(recipe: PhotoEditRecipe, saved: PhotoEditRecipe?, cropSize: CGSize? = nil) {
         guard let saved else { self = .inactive; return }
-        if recipe != saved { self = .save }
-        else { self = saved == PhotoEditRecipe() ? .inactive : .reset }
+        func matches(_ a: PhotoEditRecipe, _ b: PhotoEditRecipe) -> Bool {
+            guard a.crop.matchesFraming(of: b.crop, in: cropSize) else { return false }
+            var comparable = a
+            comparable.crop = b.crop
+            return comparable == b
+        }
+        if matches(recipe, saved) { self = matches(saved, .init()) ? .inactive : .reset }
+        else { self = .save }
     }
 
     var fill: Color? {
@@ -58,8 +64,12 @@ final class PhotoEditorState {
     var insets = Insets()
     let assetID: String
     var tool = PhotoEditTool.film {
-        didSet { if tool != oldValue { finishAdjustmentDrag() } }
+        didSet { if tool != oldValue { finishAdjustmentDrag(); adjustingCrop = false } }
     }
+    var cropViewport = CGSize.zero
+    var cropAxis = PhotoCropAxis.straighten
+    var showsCropRatios = false
+    var adjustingCrop = false
     var adjustment = PhotoEditAdjustment.exposure {
         didSet { if adjustment != oldValue { finishAdjustmentDrag() } }
     }
@@ -114,6 +124,11 @@ final class PhotoEditorState {
         // finger lifts, only the chosen detent may replace the displayed image.
         guard let current = request else { return false }
         if completed == current { return true }
+        if adjustingCrop, tool == .crop, completed.cropping {
+            var frame = completed.recipe
+            frame.crop[keyPath: cropAxis.key] = current.recipe.crop[keyPath: cropAxis.key]
+            return frame == current.recipe
+        }
         guard dragValue != nil, tool == .adjustments, !completed.cropping else { return false }
         var frame = completed.recipe
         frame[keyPath: adjustment.recipeKey] = current.recipe[keyPath: adjustment.recipeKey]
@@ -153,8 +168,10 @@ final class PhotoEditorState {
         return pixels.cropping(to: topLeft).map { UIImage(cgImage: $0) }
     }
 
+    var hasCropEdits: Bool { !recipe.crop.matchesFraming(of: .init(), in: cropImage?.size) }
+
     var primaryAction: PhotoEditorPrimaryAction {
-        PhotoEditorPrimaryAction(recipe: recipe, saved: session?.initialRecipe)
+        PhotoEditorPrimaryAction(recipe: recipe, saved: session?.initialRecipe, cropSize: cropImage?.size)
     }
 
     func cancel(or close: () -> Void) {
@@ -178,12 +195,31 @@ struct PhotoEditorActions: View {
             .accessibilityLabel("Cancel")
             .accessibilityIdentifier("editor.cancel")
 
-            if editor.tool != .crop && primary == .save && editor.recipe != PhotoEditRecipe() {
+            if editor.tool == .crop {
+                HStack(spacing: 0) {
+                    Button { editor.recipe.crop.flipHorizontally() } label: {
+                        cropIcon("arrow.left.and.right.righttriangle.left.righttriangle.right")
+                    }
+                    .accessibilityLabel("Flip horizontally")
+                    Button { editor.recipe.crop.rotateLeft() } label: { cropIcon("rotate.left") }
+                        .accessibilityLabel("Rotate left")
+                }
+                .cameraControlSurface()
+            } else if primary == .save && editor.recipe != PhotoEditRecipe() {
                 Button(action: reset) { actionIcon("arrow.counterclockwise") }
                     .accessibilityLabel("Reset")
                     .accessibilityIdentifier("editor.reset")
             }
             Spacer(minLength: 0)
+            if editor.tool == .crop {
+                Button { editor.showsCropRatios.toggle() } label: {
+                    actionIcon(editor.showsCropRatios ? "aspectratio.fill" : "aspectratio")
+                }
+                .accessibilityLabel("Aspect ratio")
+                .accessibilityValue(editor.recipe.crop.displayAspect)
+                .accessibilityAddTraits(editor.showsCropRatios ? .isSelected : [])
+                .accessibilityIdentifier("editor.crop.ratios")
+            }
             Button {
                 if primary == .reset { reset() } else { save() }
             } label: {
@@ -193,9 +229,6 @@ struct PhotoEditorActions: View {
             .accessibilityLabel(primary == .reset ? Text("Reset") : Text("Done"))
             .accessibilityIdentifier(primary == .reset ? "editor.reset" : "editor.done")
             .disabled(primary == .inactive)
-        }
-        .overlay {
-            if editor.tool == .crop { cropControls }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
@@ -224,35 +257,9 @@ struct PhotoEditorActions: View {
             .contentShape(.circle)
     }
 
-    private var cropControls: some View {
-        HStack(spacing: 0) {
-            Button { editor.recipe.crop.flipHorizontally() } label: {
-                cropIcon("arrow.left.and.right.righttriangle.left.righttriangle.right")
-            }
-            .accessibilityLabel("Flip horizontally")
-            Button { editor.recipe.crop.rotateLeft() } label: { cropIcon("rotate.left") }
-                .accessibilityLabel("Rotate left")
-            Menu {
-                Button(editor.recipe.crop.aspect == .freeform ? "Lock aspect ratio" : "Unlock aspect ratio") {
-                    changeAspect(editor.recipe.crop.aspect == .freeform ? .locked : .freeform)
-                }
-                Picker("Aspect ratio", selection: Binding(get: { editor.recipe.crop.aspect }, set: changeAspect)) {
-                    ForEach(PhotoCropAspect.allCases.filter { $0 != .locked || editor.recipe.crop.aspect == .locked }, id: \.self) { Text($0.label).tag($0) }
-                }
-            } label: { cropIcon("aspectratio") }
-            .accessibilityLabel("Aspect ratio")
-            .accessibilityValue(editor.recipe.crop.aspect.label)
-        }
-        .foregroundStyle(.primary)
-    }
-
     private func cropIcon(_ symbol: String) -> some View {
-        Image(systemName: symbol).frame(width: 44, height: 44).contentShape(.rect)
-    }
-
-    private func changeAspect(_ aspect: PhotoCropAspect) {
-        guard let size = editor.cropImage?.size else { return }
-        editor.recipe.crop.changeAspect(to: aspect, in: size)
+        Image(systemName: symbol).font(.system(size: 20, weight: .medium))
+            .frame(width: 44, height: 44).contentShape(.rect)
     }
 
     private func save() {
@@ -311,6 +318,7 @@ struct PhotoEditorView: View {
     @Query(sort: \CustomLUT.displayName) private var customLUTs: [CustomLUT]
     @Bindable var editor: PhotoEditorState
     let onCancel: () -> Void
+    let wallpaperRatio: CGFloat
     @State private var films: [FilmSource] = []
     @ObservedObject private var filmSettings = FilmPageSettings.shared
     @ObservedObject private var curveLibrary = FilmCurveLibrary.shared
@@ -323,8 +331,8 @@ struct PhotoEditorView: View {
                 else { controls }
             }
             .frame(maxWidth: .infinity)
-            // All tools reserve the same space so switching preserves the photo's framing.
-            .frame(height: titleHeight * (typeSize.isAccessibilitySize ? 2 : 1) + (verticalSizeClass == .compact ? 92 : 108))
+            // The crop workspace reserves extra room above its ruler for the frame to settle.
+            .frame(height: titleHeight * (typeSize.isAccessibilitySize ? 2 : 1) + (verticalSizeClass == .compact ? 92 : editor.tool == .crop ? 124 : 108))
             toolBar
         }
         .pageContentWidth(PageLayout.cameraControlsWidth)
@@ -396,20 +404,7 @@ struct PhotoEditorView: View {
         case .adjustments:
             adjustmentControls
         case .crop:
-            VStack(spacing: 2) {
-                HStack {
-                    Text("Straighten")
-                    Spacer()
-                    Button("Reset crop") { editor.recipe.crop = .init() }
-                        .disabled(editor.recipe.crop == .init())
-                }
-                HStack {
-                    Slider(value: $editor.recipe.crop.straighten, in: -45...45, step: 0.5)
-                        .accessibilityLabel("Straighten")
-                    Text(verbatim: editor.recipe.crop.straighten.formatted() + "°").monospacedDigit()
-                }
-            }
-            .font(.subheadline).padding(.horizontal, 24)
+            PhotoCropControls(editor: editor, wallpaperRatio: wallpaperRatio)
         }
     }
 
@@ -579,7 +574,7 @@ struct PhotoEditorView: View {
             return
         }
         do {
-            let result = try await session.preview(edit)
+            let result = try await session.preview(edit, cropping: cropping)
             try Task.checkCancellation()
             guard editor.acceptsCompletedPreview(request) else { return }
             let image = UIImage(cgImage: result.image)

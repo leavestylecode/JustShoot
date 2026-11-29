@@ -100,9 +100,11 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
 
     /// The switches retain their dial values in Photos, while the renderer sees only active edits.
     var appliedRecipe: Self {
-        guard !disabledAdjustments.isEmpty || !extendedScales.isEmpty else { return self }
+        guard !disabledAdjustments.isEmpty || !extendedScales.isEmpty || !crop.disabledAxes.isEmpty else { return self }
         var applied = self
         for kind in disabledAdjustments { applied[keyPath: kind.recipeKey] = 0 }
+        for axis in crop.disabledAxes { applied.crop[keyPath: axis.key] = 0 }
+        applied.crop.disabledAxes.removeAll()
         applied.disabledAdjustments.removeAll()
         applied.extendedScales.removeAll()
         return applied
@@ -205,6 +207,32 @@ struct PhotoEditRender: Sendable {
                 parameters: [kCIInputAngleKey: recipe.crop.straighten * .pi / 180])
                 .cropped(to: image.extent)
         }
+        if recipe.crop.horizontalPerspective != 0 || recipe.crop.verticalPerspective != 0 {
+            let extent = image.extent
+            let yaw = recipe.crop.horizontalPerspective * .pi / 180
+            let pitch = recipe.crop.verticalPerspective * .pi / 180
+            // Model camera tilt in image coordinates, using a constant diagonal field of view.
+            // Normalizing by the diagonal keeps the vanishing line outside even a panorama.
+            let focalLength = hypot(extent.width, extent.height) / 0.9
+            let horizontal = -sin(yaw) * extent.width / focalLength
+            let vertical = sin(pitch) * extent.height / focalLength
+            let cover = max(cos(yaw), cos(pitch)) + abs(horizontal) * cos(yaw) + abs(vertical) * cos(pitch)
+            // A small overscan at steeper angles keeps the resampling footprint inside the image.
+            let scale = cover + 0.03 * hypot(sin(yaw), sin(pitch))
+            func corner(_ x: Double, _ y: Double) -> CGPoint {
+                let depth = 1 + horizontal * x + vertical * y
+                return CGPoint(x: extent.midX + x * extent.width * scale / (2 * depth * cos(yaw)),
+                               y: extent.midY + y * extent.height * scale / (2 * depth * cos(pitch)))
+            }
+            let warp = CIFilter.perspectiveTransform()
+            warp.inputImage = image
+            warp.topLeft = corner(-1, 1)
+            warp.topRight = corner(1, 1)
+            warp.bottomLeft = corner(-1, -1)
+            warp.bottomRight = corner(1, -1)
+            guard let warped = warp.outputImage else { throw PhotoEditError.render }
+            image = warped.cropped(to: extent)
+        }
         let rect = recipe.crop.rect(in: image.extent)
         guard !rect.isEmpty else { throw PhotoEditError.render }
         return image.cropped(to: rect).transformed(by: .init(translationX: -rect.minX, y: -rect.minY))
@@ -230,6 +258,7 @@ extension PhotoEditRecipe {
             && (-180...180).contains(hue) && (-100...100).contains(tint)
             && (-3...3).contains(exposure) && (-3...3).contains(legacyExposure)
             && (PhotoAdjustmentScale.temperatureOffset(at: -100)...PhotoAdjustmentScale.temperatureOffset(at: 100)).contains(temperatureOffset) && (-45...45).contains(crop.straighten)
+            && (-30...30).contains(crop.verticalPerspective) && (-30...30).contains(crop.horizontalPerspective)
             && (crop.freeRatio.map { $0.isFinite && $0 > 0 } ?? true)
     }
 }

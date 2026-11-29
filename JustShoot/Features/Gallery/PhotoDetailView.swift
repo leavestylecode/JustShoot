@@ -246,8 +246,12 @@ struct PhotoDetailView: View {
 
     private var viewer: some View {
         ZStack(alignment: .bottom) {
-            AppPageBackground(showsGradient: false)
-                .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
+            if editor?.tool == .crop {
+                Color(uiColor: PhotoCropCanvas.backdrop).ignoresSafeArea()
+            } else {
+                AppPageBackground(showsGradient: false)
+                    .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
+            }
             PhotoInformationScroll(dismisser: dismisser, browsing: editor == nil, page: photoSurface,
                 information: informationContent)
                 .ignoresSafeArea()
@@ -259,6 +263,7 @@ struct PhotoDetailView: View {
                 detailControls.transition(.opacity)
             }
         }
+        .statusBarHidden(editor?.tool == .crop)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor != nil)
     }
 
@@ -287,13 +292,29 @@ struct PhotoDetailView: View {
                     if let currentPhotoID, let poster { savedPoster = (currentPhotoID, poster) }
                     self.editor = nil
                 }
+                if editor.tool == .crop {
+                    Button("Reset") {
+                        editor.recipe.crop = .init()
+                    }
+                    .textCase(.uppercase)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: PhotoAdjustmentSlider.Track.accent))
+                    .frame(height: geometry.size.height < 450 ? 24 : 44)
+                    .offset(y: geometry.size.height < 450 ? 0 : 7)
+                    .opacity(editor.hasCropEdits ? 1 : 0)
+                    .disabled(!editor.hasCropEdits)
+                    .accessibilityHidden(!editor.hasCropEdits)
+                    .accessibilityLabel("Reset crop")
+                    .accessibilityIdentifier("editor.crop.reset")
+                }
                 Color.clear
                     .allowsHitTesting(false)
                     .onGeometryChange(for: PhotoEditorState.Insets.self) { proxy in
                         let frame = proxy.frame(in: .named("photoEditorControls"))
                         return .init(top: top + frame.minY, bottom: bottom - frame.maxY)
                     } action: { editor.insets = $0 }
-                PhotoEditorView(editor: editor, onCancel: { self.editor = nil })
+                PhotoEditorView(editor: editor, onCancel: { self.editor = nil },
+                                wallpaperRatio: min(geometry.size.width, top + bottom) / max(1, geometry.size.width, top + bottom))
             }
             .coordinateSpace(name: "photoEditorControls")
         }

@@ -219,6 +219,8 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         edit.exposure = 0.7
         edit.crop.flipped = true
         edit.crop.straighten = -4.5
+        edit.crop.verticalPerspective = 8
+        edit.crop.horizontalPerspective = -12
         edit.curve = .preset(.matte)
         edit.crop.aspect = .square
         edit.crop.zoom = 2

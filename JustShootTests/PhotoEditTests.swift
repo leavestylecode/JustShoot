@@ -360,7 +360,7 @@ final class PhotoEditTests: XCTestCase {
 
     func testLockedAndFreeCornerDragsPreserveTheOppositeCorner() {
         let size = CGSize(width: 800, height: 600)
-        var initial = PhotoEditCrop()
+        var initial = PhotoEditCrop(aspect: .original)
         let delta = CGSize(width: 180, height: 40)
         let locked = initial.resizing(.topLeft, translation: delta, in: size)
         let frame = locked.selection(in: size)
@@ -378,6 +378,111 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertEqual(rotated.maxY, 620, accuracy: 0.001)
         free.flipHorizontally()
         XCTAssertEqual(free.selection(in: CGSize(width: 600, height: 800)).minX, 0, accuracy: 0.001)
+    }
+
+    func testFreeformAndLockedEdgesKeepTheOppositeSideInPlace() {
+        let size = CGSize(width: 800, height: 600)
+        let original = PhotoEditCrop(aspect: .freeform)
+        for (edge, delta, expected) in [
+            (PhotoCropEdge.top, 70.0, CGRect(x: 0, y: 70, width: 800, height: 530)),
+            (.bottom, -70, CGRect(x: 0, y: 0, width: 800, height: 530)),
+            (.left, 60, CGRect(x: 60, y: 0, width: 740, height: 600)),
+            (.right, -60, CGRect(x: 0, y: 0, width: 740, height: 600))
+        ] {
+            let rect = original.resizing(edge, by: delta, in: size).selection(in: size)
+            XCTAssertEqual(rect.minX, expected.minX, accuracy: 0.00001)
+            XCTAssertEqual(rect.minY, expected.minY, accuracy: 0.00001)
+            XCTAssertEqual(rect.width, expected.width, accuracy: 0.00001)
+            XCTAssertEqual(rect.height, expected.height, accuracy: 0.00001)
+        }
+        let square = PhotoEditCrop(aspect: .square)
+        let locked = square.resizing(.top, by: 60, in: size).selection(in: size)
+        XCTAssertEqual(locked, CGRect(x: 130, y: 60, width: 540, height: 540))
+    }
+
+    func testPerspectivePersistsAndChangesPixelsWithoutExposingTransparentCorners() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 96, height: 64)
+        let gradient = CIFilter(name: "CILinearGradient", parameters: [
+            "inputPoint0": CIVector(x: 0, y: 0), "inputPoint1": CIVector(x: 96, y: 64),
+            "inputColor0": CIColor.black, "inputColor1": CIColor.white
+        ])
+        let source = try XCTUnwrap(gradient?.outputImage).cropped(to: bounds)
+        let context = CIContext()
+        func bytes(_ recipe: PhotoEditRecipe) throws -> [UInt8] {
+            let output = try PhotoEditRender(recipe, films: []).apply(to: source)
+            XCTAssertEqual(output.extent, bounds)
+            var rgba = [UInt8](repeating: 0, count: 96 * 64 * 4)
+            context.render(output, toBitmap: &rgba, rowBytes: 96 * 4, bounds: bounds,
+                           format: .RGBA8, colorSpace: FilmImagePipeline.colorSpace)
+            return rgba
+        }
+        let neutral = try bytes(.init())
+        for (h, v) in [(0.0, 30.0), (-30, 0), (30, -30), (-30, 30)] {
+            var recipe = PhotoEditRecipe()
+            recipe.crop.horizontalPerspective = h
+            recipe.crop.verticalPerspective = v
+            let buffer = try bytes(recipe)
+            XCTAssertNotEqual(neutral, buffer)
+            for i in [0, 95, 63 * 96, 64 * 96 - 1] { XCTAssertGreaterThan(buffer[i * 4 + 3], 251) }
+            let saved = try PhotoEditSession.Adjustment(recipe: recipe, hasCameraOriginal: false).encoded()
+            XCTAssertEqual(saved.formatVersion, "7")
+            XCTAssertEqual(PhotoEditSession.Adjustment.decode(saved)?.recipe, recipe)
+            recipe.crop.rotateLeft()
+            XCTAssertEqual(recipe.crop.horizontalPerspective, v)
+            XCTAssertEqual(recipe.crop.verticalPerspective, -h)
+            recipe.crop.flipHorizontally()
+            XCTAssertEqual(recipe.crop.horizontalPerspective, -v)
+            recipe.crop.verticalPerspective = 31
+            XCTAssertFalse(recipe.isValid)
+        }
+    }
+
+    func testSwitchingTheLockWithoutMovingAnEdgeDoesNotRequireSaving() {
+        let size = CGSize(width: 800, height: 600)
+        var edit = PhotoEditRecipe()
+        edit.crop.changeAspect(to: .freeform, in: size)
+        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: edit, saved: .init(), cropSize: size), .inactive)
+        edit.crop = edit.crop.resizing(.right, by: -60, in: size)
+        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: edit, saved: .init(), cropSize: size), .save)
+    }
+
+    func testDisabledPerspectiveIsRestorableAndFollowsThePhotoOnRotation() throws {
+        var edit = PhotoEditRecipe()
+        edit.crop.verticalPerspective = 12
+        edit.crop.disabledAxes = [.vertical]
+        let data = try PhotoEditSession.Adjustment(recipe: edit, hasCameraOriginal: false).encoded()
+        let reopened = try XCTUnwrap(PhotoEditSession.Adjustment.decode(data)).recipe
+        XCTAssertEqual(reopened, edit)
+        XCTAssertEqual(reopened.appliedRecipe, .init())
+        edit.crop.rotateLeft()
+        XCTAssertEqual(edit.crop.disabledAxes, [.horizontal])
+        XCTAssertEqual(edit.appliedRecipe.crop.horizontalPerspective, 0)
+        edit.crop.disabledAxes.removeAll()
+        XCTAssertEqual(edit.appliedRecipe.crop.horizontalPerspective, 12)
+    }
+
+    func testPresetChangesKeepTheSubjectScaleWhenReturningFromSquare() {
+        let size = CGSize(width: 900, height: 600), viewport = CGSize(width: 400, height: 520)
+        var crop = PhotoEditCrop()
+        crop.changeAspect(to: .square, in: size, viewport: viewport)
+        let square = crop.selection(in: size)
+        crop.changeAspect(to: .original, in: size, viewport: viewport)
+        XCTAssertEqual(crop.selection(in: size), CGRect(x: 150, y: 100, width: 600, height: 400))
+        crop.changeAspect(to: .square, in: size, viewport: viewport)
+        XCTAssertEqual(crop.selection(in: size), square)
+    }
+
+    func testPortraitPresetsSurviveQuarterTurnsAndPhotoKitRoundTrip() throws {
+        var recipe = PhotoEditRecipe()
+        let size = CGSize(width: 900, height: 600)
+        recipe.crop.changeAspect(to: .threeTwo, in: size, ratio: 2.0 / 3)
+        let portrait = recipe.crop.selection(in: size)
+        XCTAssertEqual(portrait, CGRect(x: 250, y: 0, width: 400, height: 600))
+        recipe.crop.rotateLeft()
+        let rotated = recipe.crop.selection(in: CGSize(width: 600, height: 900))
+        XCTAssertEqual(rotated, CGRect(x: 0, y: 250, width: 600, height: 400))
+        let data = try PhotoEditSession.Adjustment(recipe: recipe, hasCameraOriginal: false).encoded()
+        XCTAssertEqual(PhotoEditSession.Adjustment.decode(data)?.recipe, recipe)
     }
 
     func testColorControlsAffectPixelsAndRejectInvalidAdjustments() throws {

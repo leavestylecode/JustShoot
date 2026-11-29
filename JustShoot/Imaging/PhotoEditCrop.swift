@@ -3,10 +3,15 @@ import Foundation
 
 enum PhotoCropAspect: String, Codable, CaseIterable {
     case original, freeform, locked, square, portrait, landscape, wide, tall
+    case wallpaper, fiveFour, sevenFive, fiveThree, threeTwo
 
     var ratio: CGFloat? {
         switch self {
-        case .original, .freeform, .locked: nil
+        case .original, .freeform, .locked, .wallpaper: nil
+        case .fiveFour: 5 / 4
+        case .sevenFive: 7 / 5
+        case .fiveThree: 5 / 3
+        case .threeTwo: 3 / 2
         case .square: 1
         case .portrait: 3 / 4
         case .landscape: 4 / 3
@@ -17,16 +22,35 @@ enum PhotoCropAspect: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .original: String(localized: "Original")
+        case .original: String(localized: "Original aspect ratio")
         case .freeform: String(localized: "Freeform")
         case .locked: String(localized: "Locked ratio")
-        case .square: "1:1"
+        case .square: String(localized: "Square")
+        case .wallpaper: String(localized: "Wallpaper")
+        case .fiveFour: "5:4"
+        case .sevenFive: "7:5"
+        case .fiveThree: "5:3"
+        case .threeTwo: "3:2"
         case .portrait: "3:4"
         case .landscape: "4:3"
         case .wide: "16:9"
         case .tall: "9:16"
         }
     }
+}
+
+enum PhotoCropAxis: String, CaseIterable, Codable, Sendable {
+    case straighten, vertical, horizontal
+
+    var key: WritableKeyPath<PhotoEditCrop, Double> {
+        switch self {
+        case .straighten: \.straighten
+        case .vertical: \.verticalPerspective
+        case .horizontal: \.horizontalPerspective
+        }
+    }
+
+    var limit: Double { self == .straighten ? 45 : 30 }
 }
 
 struct PhotoEditCrop: Codable, Hashable, Sendable {
@@ -41,13 +65,34 @@ struct PhotoEditCrop: Codable, Hashable, Sendable {
     var flipped = false
     var straighten = 0.0
 
+    var disabledAxes: Set<PhotoCropAxis> = []
+    var verticalPerspective = 0.0
+    var horizontalPerspective = 0.0
+
+    var usesExtendedGeometry: Bool {
+        (aspect == .original && freeRatio != nil) || !disabledAxes.isEmpty || verticalPerspective != 0 || horizontalPerspective != 0 ||
+            [.wallpaper, .fiveFour, .sevenFive, .fiveThree, .threeTwo].contains(aspect)
+    }
+
     /// Continuous, top-left coordinates for gestures. Round only at the output resolution.
     func selection(in size: CGSize) -> CGRect {
         guard size.width > 0, size.height > 0 else { return .zero }
-        let ratio = (aspect == .freeform || aspect == .locked ? freeRatio : aspect.ratio) ?? size.width / size.height
+        let ratio = (freeRatio ?? aspect.ratio) ?? size.width / size.height
         let frame = CameraFraming.centeredCrop(in: CGRect(origin: .zero, size: size), aspect: ratio, zoom: zoom)
         return CGRect(x: (size.width - frame.width) * x, y: (size.height - frame.height) * y,
                       width: frame.width, height: frame.height)
+    }
+
+    /// Switching the lock or selecting a preset with identical bounds changes editing constraints only.
+    func matchesFraming(of other: Self, in size: CGSize?) -> Bool {
+        if self == other { return true }
+        guard let size, size.width > 0, size.height > 0,
+              turns == other.turns, flipped == other.flipped, straighten == other.straighten,
+              horizontalPerspective == other.horizontalPerspective, verticalPerspective == other.verticalPerspective,
+              disabledAxes == other.disabledAxes else { return false }
+        let a = selection(in: size), b = other.selection(in: size)
+        return abs(a.minX - b.minX) < 0.00001 && abs(a.minY - b.minY) < 0.00001 &&
+               abs(a.width - b.width) < 0.00001 && abs(a.height - b.height) < 0.00001
     }
 
     func rect(in extent: CGRect) -> CGRect {
@@ -59,12 +104,20 @@ struct PhotoEditCrop: Codable, Hashable, Sendable {
                       y: extent.minY + round((extent.height - h) * (1 - y)), width: w, height: h)
     }
 
-    mutating func changeAspect(to newAspect: PhotoCropAspect, in size: CGSize) {
+    mutating func changeAspect(to newAspect: PhotoCropAspect, in size: CGSize, ratio: CGFloat? = nil, viewport: CGSize? = nil) {
         let previous = selection(in: size)
         guard !previous.isEmpty else { return }
         let preserveShape = newAspect == .freeform || newAspect == .locked
-        freeRatio = preserveShape ? previous.width / previous.height : nil
+        freeRatio = ratio ?? (preserveShape ? previous.width / previous.height : nil)
         aspect = newAspect
+        if !preserveShape, let viewport, viewport.width > 0, viewport.height > 0 {
+            // Keep the subject at its current on-screen magnification when a new
+            // preset can reveal more of the source. Zoom in only to fill the frame.
+            let ratio = freeRatio ?? aspect.ratio ?? size.width / size.height
+            let previousScale = min(viewport.width / previous.width, viewport.height / previous.height)
+            let screenWidth = min(viewport.width, viewport.height * ratio)
+            zoom = min(4, max(1, min(size.width, size.height * ratio) * previousScale / screenWidth))
+        }
         let next = selection(in: size)
         position(left: previous.midX - next.width / 2, top: previous.midY - next.height / 2, in: size)
     }
@@ -72,12 +125,22 @@ struct PhotoEditCrop: Codable, Hashable, Sendable {
     mutating func rotateLeft() {
         turns = (turns + 1) % 4
         (x, y) = (y, 1 - x)
+        let verticalDisabled = disabledAxes.contains(.vertical)
+        if verticalDisabled != disabledAxes.contains(.horizontal) {
+            disabledAxes.formSymmetricDifference([.vertical, .horizontal])
+        }
+        (horizontalPerspective, verticalPerspective) = (verticalPerspective, -horizontalPerspective)
+        freeRatio = freeRatio.map { 1 / $0 }
         switch aspect {
         case .portrait: aspect = .landscape
         case .landscape: aspect = .portrait
         case .wide: aspect = .tall
         case .tall: aspect = .wide
-        case .freeform, .locked: freeRatio = freeRatio.map { 1 / $0 }
+        case .fiveFour, .sevenFive, .fiveThree, .threeTwo:
+            if let ratio = aspect.ratio {
+                if freeRatio == nil { freeRatio = 1 / ratio }
+                else if let current = freeRatio, abs(current - ratio) < 0.000001 { freeRatio = nil }
+            }
         default: break
         }
         // Mirroring is applied after rotation in the render graph.
@@ -86,6 +149,7 @@ struct PhotoEditCrop: Codable, Hashable, Sendable {
 
     mutating func flipHorizontally() {
         flipped.toggle()
+        horizontalPerspective = -horizontalPerspective
         x = 1 - x
         if straighten != 0 { straighten = -straighten }
     }
@@ -101,6 +165,9 @@ extension PhotoEditCrop {
         y = try values.decode(Double.self, forKey: .y)
         freeRatio = try values.decodeIfPresent(CGFloat.self, forKey: .freeRatio)
         flipped = try values.decodeIfPresent(Bool.self, forKey: .flipped) ?? false
+        disabledAxes = try values.decodeIfPresent(Set<PhotoCropAxis>.self, forKey: .disabledAxes) ?? []
+        verticalPerspective = try values.decodeIfPresent(Double.self, forKey: .verticalPerspective) ?? 0
+        horizontalPerspective = try values.decodeIfPresent(Double.self, forKey: .horizontalPerspective) ?? 0
         straighten = try values.decodeIfPresent(Double.self, forKey: .straighten) ?? 0
     }
 }
@@ -146,6 +213,32 @@ extension PhotoEditCrop {
         return next
     }
 
+    func resizing(_ edge: PhotoCropEdge, by delta: CGFloat, in size: CGSize) -> Self {
+        let frame = selection(in: size)
+        guard !frame.isEmpty else { return self }
+        let horizontal = edge == .left || edge == .right
+        let leading = edge == .left || edge == .top
+        let length = horizontal ? frame.width : frame.height
+        let extent = horizontal ? size.width : size.height
+        let fixed = horizontal ? (leading ? frame.maxX : frame.minX) : (leading ? frame.maxY : frame.minY)
+        let capacity = leading ? fixed : extent - fixed
+        let proposed = length + (leading ? -delta : delta)
+        let ratio = frame.width / frame.height
+        let fitted = horizontal ? min(size.width, size.height * ratio) : min(size.height, size.width / ratio)
+        let nextLength = min(capacity, aspect == .freeform ? extent : fitted,
+                             max(aspect == .freeform ? extent / 16 : fitted / 4, proposed))
+        guard nextLength > 0 else { return self }
+        let w = horizontal ? nextLength : (aspect == .freeform ? frame.width : nextLength * ratio)
+        let h = horizontal ? (aspect == .freeform ? frame.height : nextLength / ratio) : nextLength
+        var next = self
+        if aspect == .freeform { next.freeRatio = w / h }
+        next.zoom = min(4, max(1, min(size.width / w, size.height / h)))
+        let actual = next.selection(in: size)
+        next.position(left: horizontal ? (leading ? fixed - actual.width : fixed) : frame.midX - actual.width / 2,
+                      top: horizontal ? frame.midY - actual.height / 2 : (leading ? fixed - actual.height : fixed), in: size)
+        return next
+    }
+
     mutating func position(left: CGFloat, top: CGFloat, in size: CGSize) {
         let frame = selection(in: size)
         let dx = size.width - frame.width, dy = size.height - frame.height
@@ -153,3 +246,5 @@ extension PhotoEditCrop {
         y = dy > 0.000001 ? min(1, max(0, top / dy)) : 0.5
     }
 }
+
+enum PhotoCropEdge: CaseIterable { case top, bottom, left, right }

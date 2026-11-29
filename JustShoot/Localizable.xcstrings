@@ -941,6 +941,17 @@
         }
       }
     },
+    "Bottom crop handle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下边裁剪控制点"
+          }
+        }
+      }
+    },
     "Bottom Left" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -952,6 +963,17 @@
         }
       }
     },
+    "Bottom left crop handle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左下裁剪控制点"
+          }
+        }
+      }
+    },
     "Bottom Right" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -959,6 +981,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "右下"
+          }
+        }
+      }
+    },
+    "Bottom right crop handle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右下裁剪控制点"
           }
         }
       }
@@ -3301,6 +3334,17 @@
         }
       }
     },
+    "Horizontal perspective" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "水平透视"
+          }
+        }
+      }
+    },
     "Hue" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3543,6 +3587,17 @@
         }
       }
     },
+    "Landscape orientation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "横向"
+          }
+        }
+      }
+    },
     "Large" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3584,6 +3639,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "左侧"
+          }
+        }
+      }
+    },
+    "Left crop handle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左边裁剪控制点"
           }
         }
       }
@@ -5067,6 +5133,23 @@
         }
       }
     },
+    "Original aspect ratio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Original"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原始比例"
+          }
+        }
+      }
+    },
     "Original is always available" : {
       "localizations" : {
         "en" : {
@@ -5412,6 +5495,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "人像"
+          }
+        }
+      }
+    },
+    "Portrait orientation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "纵向"
           }
         }
       }
@@ -6359,6 +6453,17 @@
         }
       }
     },
+    "Right crop handle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右边裁剪控制点"
+          }
+        }
+      }
+    },
     "Roadside gas station" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7019,6 +7124,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "运动"
+          }
+        }
+      }
+    },
+    "Square" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正方形"
           }
         }
       }
@@ -7877,6 +7993,17 @@
         }
       }
     },
+    "Top crop handle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上边裁剪控制点"
+          }
+        }
+      }
+    },
     "Top Left" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7888,6 +8015,17 @@
         }
       }
     },
+    "Top left crop handle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左上裁剪控制点"
+          }
+        }
+      }
+    },
     "Top Right" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7895,6 +8033,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "右上"
+          }
+        }
+      }
+    },
+    "Top right crop handle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右上裁剪控制点"
           }
         }
       }
@@ -8102,6 +8251,17 @@
         }
       }
     },
+    "Vertical perspective" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "垂直透视"
+          }
+        }
+      }
+    },
     "View Curve Details" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8142,6 +8302,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "访问"
+          }
+        }
+      }
+    },
+    "Wallpaper" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "墙纸"
           }
         }
       }
