@@ -294,6 +294,7 @@ struct PhotoDetailView: View {
                 }
                 if editor.tool == .crop {
                     Button("Reset") {
+                        editor.adjustingCrop = false
                         editor.recipe.crop = .init()
                     }
                     .textCase(.uppercase)

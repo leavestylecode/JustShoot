@@ -51,12 +51,20 @@ struct PhotoCropControls: View {
     private var canOrient: Bool { ![.freeform, .square].contains(selectedPreset) }
     private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.25) }
 
-    private var angle: Binding<Double> {
+    private var ruler: some View {
         let axis = editor.cropAxis
-        return Binding(get: { crop[keyPath: axis.key] }, set: { value in
+        let angle = Binding(get: { crop[keyPath: axis.key] }, set: { value in
+            guard editor.tool == .crop, editor.cropAxis == axis, !editor.showsCropRatios, !editor.saving else { return }
             editor.recipe.crop.disabledAxes.remove(axis)
             editor.recipe.crop[keyPath: axis.key] = value
         })
+        return PhotoAdjustmentSlider(kind: .crop(axis), position: angle, bypassed: crop.disabledAxes.contains(axis)) { raw in
+            guard editor.tool == .crop, editor.cropAxis == axis, !editor.showsCropRatios, !editor.saving else { return }
+            let moving = raw != nil
+            if editor.adjustingCrop != moving { editor.adjustingCrop = moving }
+        }
+        .frame(height: 44)
+        .accessibilityIdentifier("editor.crop.ruler")
     }
 
     var body: some View {
@@ -72,9 +80,7 @@ struct PhotoCropControls: View {
                 presets
             } else {
                 axes
-                CropAngleRuler(axis: editor.cropAxis, value: angle, tracking: $editor.adjustingCrop)
-                    .opacity(crop.disabledAxes.contains(editor.cropAxis) ? 0.45 : 1)
-                    .padding(.horizontal, 16)
+                ruler.padding(.horizontal, 16)
             }
         }
         .frame(maxHeight: .infinity, alignment: .bottom)
@@ -90,9 +96,13 @@ struct PhotoCropControls: View {
                 HStack(spacing: 0) {
                     ForEach(PhotoCropAxis.allCases, id: \.self) { axis in
                         let value = crop[keyPath: axis.key]
+                        let reading = PhotoAdjustmentSlider.Kind.crop(axis).reading(at: value)
                         Button {
                             if axis == editor.cropAxis {
-                                if value != 0 { editor.recipe.crop.disabledAxes.formSymmetricDifference([axis]) }
+                                if value != 0 {
+                                    editor.adjustingCrop = false
+                                    editor.recipe.crop.disabledAxes.formSymmetricDifference([axis])
+                                }
                             } else {
                                 withAnimation(motion) { editor.cropAxis = axis }
                             }
@@ -109,19 +119,21 @@ struct PhotoCropControls: View {
                                         .stroke(.yellow, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                                         .rotationEffect(.degrees(-90))
                                         .scaleEffect(x: value < 0 ? -1 : 1, y: 1)
-                                    Text(verbatim: Int(value.rounded()).formatted())
+                                    Text(verbatim: reading)
                                         .font(.subheadline.monospacedDigit().weight(.semibold))
+                                        .lineLimit(1).minimumScaleFactor(0.75)
                                         .foregroundStyle(Color(uiColor: PhotoAdjustmentSlider.Track.accent))
                                 }
                             }
                             .frame(width: 48, height: 48)
                             .opacity(crop.disabledAxes.contains(axis) ? 0.4 : 1)
                             .frame(width: slot, height: 50)
+                            .modifier(PhotoEditorScrollScale(centered: true))
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(axis.label))
-                        .accessibilityValue(crop.disabledAxes.contains(axis) ? String(localized: "Off") : value.formatted())
+                        .accessibilityValue(crop.disabledAxes.contains(axis) ? String(localized: "Off") : reading)
                         .accessibilityIdentifier("editor.crop.\(axis)")
                         .accessibilityAddTraits(editor.cropAxis == axis ? .isSelected : [])
                     }
@@ -168,6 +180,7 @@ struct PhotoCropControls: View {
                                     .padding(.horizontal, 9).padding(.vertical, 3)
                                     .background { if selected { Capsule().fill(.primary.opacity(0.16)) } }
                                     .frame(minHeight: 44)
+                                    .modifier(PhotoEditorScrollScale(centered: false))
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
@@ -220,57 +233,5 @@ struct PhotoCropControls: View {
         let intrinsic = aspect.ratio ?? (aspect == .original ? size.width / size.height : 0)
         editor.recipe.crop.changeAspect(to: aspect, in: size, ratio: abs(ratio - intrinsic) < 0.000001 ? nil : ratio,
                                       viewport: editor.cropViewport)
-    }
-}
-
-private struct CropAngleRuler: View {
-    let axis: PhotoCropAxis
-    @Binding var value: Double
-    @Binding var tracking: Bool
-    @State private var initial: Double?
-    @Environment(\.layoutDirection) private var direction
-    private let spacing: CGFloat = 9
-    private var sign: CGFloat { direction == .rightToLeft ? -1 : 1 }
-
-    var body: some View {
-        Canvas { context, size in
-            let center = size.width / 2
-            let baseline = size.height / 2 + 8
-            for tick in -Int(axis.limit)...Int(axis.limit) {
-                let x = center + sign * (Double(tick) - value) * spacing
-                guard x >= 0, x <= size.width else { continue }
-                let height: CGFloat = tick.isMultiple(of: 5) ? 16 : 12
-                context.fill(Path(roundedRect: CGRect(x: x - 0.75, y: baseline - height, width: 1.5, height: height),
-                                  cornerRadius: 0.75), with: .color(.primary.opacity(tick.isMultiple(of: 5) ? 0.50 : 0.32)))
-            }
-            context.fill(Path(roundedRect: CGRect(x: center - 1.1, y: baseline - 28, width: 2.2, height: 28),
-                              cornerRadius: 1), with: .color(.yellow))
-        }
-        .frame(height: 44)
-        .contentShape(.rect)
-        .gesture(DragGesture(minimumDistance: 1).onChanged { drag in
-            if initial == nil { initial = value; tracking = true }
-            let next = (initial ?? value) - sign * drag.translation.width / spacing
-            value = (max(-axis.limit, min(axis.limit, next)) * 10).rounded() / 10
-        }.onEnded { _ in finish() })
-        .onChange(of: axis) { _, _ in finish() }
-        .onDisappear { finish() }
-        .sensoryFeedback(.alignment, trigger: value.rounded()) { _, new in tracking && new == 0 }
-        .accessibilityElement()
-        .accessibilityLabel(Text(axis.label))
-        .accessibilityValue(value.formatted(.number.precision(.fractionLength(0...1))))
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: value = min(axis.limit, value + 1)
-            case .decrement: value = max(-axis.limit, value - 1)
-            @unknown default: break
-            }
-        }
-        .accessibilityIdentifier("editor.crop.ruler")
-    }
-
-    private func finish() {
-        initial = nil
-        tracking = false
     }
 }

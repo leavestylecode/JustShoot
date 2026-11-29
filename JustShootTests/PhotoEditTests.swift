@@ -25,7 +25,7 @@ final class PhotoEditTests: XCTestCase {
     }
 
     @MainActor func testNativeRulerPreviewsBetweenLevelsAndCommitsDecelerationEndpoint() throws {
-        let track = PhotoAdjustmentSlider.Track(kind: .exposure)
+        let track = PhotoAdjustmentSlider.Track(kind: .adjustment(.exposure))
         track.frame = CGRect(x: 0, y: 0, width: 320, height: 44)
         track.layoutIfNeeded()
         let scroll = try XCTUnwrap(track.subviews.compactMap { $0 as? UIScrollView }.first)
@@ -40,7 +40,7 @@ final class PhotoEditTests: XCTestCase {
         scroll.contentOffset.x = center + 12.4 * unit
         XCTAssertEqual(try XCTUnwrap(live), 12.4, accuracy: pixel / unit)
         XCTAssertEqual(detent, 12)
-        track.configure(kind: .exposure, position: 12)
+        track.configure(kind: .adjustment(.exposure), position: 12)
         XCTAssertEqual(scroll.contentOffset.x, center + 12.4 * unit, accuracy: pixel)
         track.scrollViewDidEndDragging(scroll, willDecelerate: true)
         scroll.contentOffset.x = center + 33.7 * unit
@@ -50,22 +50,61 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertEqual(scroll.contentOffset.x, center + 34 * unit, accuracy: pixel)
 
         track.scrollViewWillBeginDragging(scroll)
-        track.configure(kind: .tint, position: -25)
+        track.configure(kind: .adjustment(.tint), position: -25)
         track.scrollViewDidEndDecelerating(scroll)
         XCTAssertEqual(track.value, -25)
         XCTAssertEqual(detent, 34, "An interrupted exposure scroll cannot edit the new dial")
     }
 
+    @MainActor func testCropRulerKeepsTenthsThroughDecelerationAndAxisSwitches() throws {
+        let track = PhotoAdjustmentSlider.Track(kind: .crop(.straighten))
+        track.frame = CGRect(x: 0, y: 0, width: 320, height: 44)
+        track.layoutIfNeeded()
+        let scroll = try XCTUnwrap(track.subviews.compactMap { $0 as? UIScrollView }.first)
+        var committed: Double?
+        track.onDetent = { committed = $0 }
+        for axis in PhotoCropAxis.allCases {
+            let kind = PhotoAdjustmentSlider.Kind.crop(axis)
+            XCTAssertEqual(kind.reading(at: -0.02), 0.formatted())
+            XCTAssertEqual(kind.reading(at: 0.3), 0.3.formatted())
+            track.configure(kind: kind, position: 0)
+            track.layoutIfNeeded()
+            XCTAssertEqual(track.maximumValue, Float(axis.limit))
+            XCTAssertEqual(track.minimumValue, Float(-axis.limit))
+            let center = scroll.contentOffset.x
+            XCTAssertEqual(center, axis.limit * 9, accuracy: 0.01)
+            track.scrollViewWillBeginDragging(scroll)
+            scroll.contentOffset.x = center + 3
+            XCTAssertEqual(try XCTUnwrap(committed), 0.3, accuracy: 0.001)
+            track.configure(kind: kind, position: 0.3)
+            track.scrollViewDidEndDragging(scroll, willDecelerate: true)
+            scroll.contentOffset.x = center - 12
+            track.scrollViewDidEndDecelerating(scroll)
+            XCTAssertEqual(try XCTUnwrap(committed), -1.3, accuracy: 0.001)
+            track.accessibilityIncrement()
+            XCTAssertEqual(track.value, -0.3, accuracy: 0.001)
+            track.configure(kind: kind, position: axis.limit - 0.2)
+            track.accessibilityIncrement()
+            XCTAssertEqual(track.value, Float(axis.limit))
+        }
+        track.scrollViewWillBeginDragging(scroll)
+        track.configure(kind: .crop(.straighten), position: 4.7)
+        committed = nil
+        track.scrollViewDidEndDecelerating(scroll)
+        XCTAssertNil(committed)
+        XCTAssertEqual(track.value, 4.7, accuracy: 0.001)
+    }
+
     @MainActor func testVoiceOverMovesOneDisplayedIntegerAndClampsAtBothEnds() {
-        let slider = PhotoAdjustmentSlider.Track(kind: .temperature)
+        let slider = PhotoAdjustmentSlider.Track(kind: .adjustment(.temperature))
         XCTAssertTrue(slider.accessibilityTraits.contains(.adjustable))
-        slider.configure(kind: .temperature, position: -99.4)
+        slider.configure(kind: .adjustment(.temperature), position: -99.4)
         slider.accessibilityIncrement()
         XCTAssertEqual(slider.value, -99)
         slider.accessibilityDecrement()
         slider.accessibilityDecrement()
         XCTAssertEqual(slider.value, -100)
-        slider.configure(kind: .exposure, position: 99.4)
+        slider.configure(kind: .adjustment(.exposure), position: 99.4)
         slider.accessibilityIncrement()
         slider.accessibilityIncrement()
         XCTAssertEqual(slider.value, 100)
@@ -74,7 +113,9 @@ final class PhotoEditTests: XCTestCase {
     @MainActor func testAllRulersReleaseCrossedMarksAndReverseTheHighlight() throws {
         let ruler = PhotoAdjustmentSlider.Ruler()
         let bounds = CGRect(x: 0, y: 0, width: 690, height: 44)
-        for kind in PhotoEditAdjustment.allCases {
+        let kinds = PhotoEditAdjustment.allCases.map(PhotoAdjustmentSlider.Kind.adjustment)
+            + PhotoCropAxis.allCases.map(PhotoAdjustmentSlider.Kind.crop)
+        for kind in kinds {
             ruler.layout(for: kind, in: bounds, startX: 160, baseline: 34, spacing: 9.25, reversed: false, traits: .current)
             ruler.select(at: 0, engaged: false, animatePassage: false)
             let strokes = try XCTUnwrap(ruler.layer.sublayers?.first?.mask?.sublayers)
@@ -84,7 +125,9 @@ final class PhotoEditTests: XCTestCase {
             XCTAssertLessThan(ruler.layer.opacity, 1)
             XCTAssertTrue(strokes.allSatisfy { $0.animation(forKey: "passage") == nil })
 
-            ruler.select(at: 12, engaged: true, animatePassage: true)
+            XCTAssertEqual(strokes.count, 2 * Int(kind.limit) / kind.unitsPerMark + 1)
+            let step = Double(kind.unitsPerMark)
+            ruler.select(at: 2.4 * step, engaged: true, animatePassage: true)
             XCTAssertEqual(ruler.layer.opacity, 1)
             XCTAssertEqual(highlight.position, strokes[zero + 2].position)
             XCTAssertEqual(highlight.frame.height, strokes[zero].bounds.height * 2)
@@ -93,7 +136,7 @@ final class PhotoEditTests: XCTestCase {
                 let passage = try XCTUnwrap(stroke.animation(forKey: "passage") as? CAAnimationGroup)
                 XCTAssertEqual(passage.duration, 0.23, accuracy: 0.001)
             }
-            ruler.select(at: 7, engaged: true, animatePassage: true)
+            ruler.select(at: 1.4 * step, engaged: true, animatePassage: true)
             XCTAssertNil(strokes[zero + 1].animation(forKey: "passage"))
             XCTAssertNotNil(strokes[zero + 2].animation(forKey: "passage"))
             XCTAssertEqual(highlight.position, strokes[zero + 1].position)
@@ -108,7 +151,7 @@ final class PhotoEditTests: XCTestCase {
         for style in [UIUserInterfaceStyle.light, .dark] {
             let traits = UITraitCollection(userInterfaceStyle: style)
             for (kind, low, high) in palettes {
-                ruler.layout(for: kind, in: CGRect(x: 0, y: 0, width: 690, height: 44), startX: 160, baseline: 34,
+                ruler.layout(for: .adjustment(kind), in: CGRect(x: 0, y: 0, width: 690, height: 44), startX: 160, baseline: 34,
                              spacing: 9.25, reversed: true, traits: traits)
                 let ink = try XCTUnwrap(ruler.layer.sublayers?.first as? CAGradientLayer)
                 let strokes = try XCTUnwrap(ink.mask?.sublayers)

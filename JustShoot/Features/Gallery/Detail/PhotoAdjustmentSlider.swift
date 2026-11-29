@@ -38,7 +38,60 @@ extension PhotoEditAdjustment {
 
 /// UIKit owns the drag, deceleration, edge bounce, and interruption.
 struct PhotoAdjustmentSlider: UIViewRepresentable {
-    let kind: PhotoEditAdjustment
+    enum Kind: Equatable {
+        case adjustment(PhotoEditAdjustment)
+        case crop(PhotoCropAxis)
+
+        var limit: Double {
+            switch self {
+            case .adjustment: 100
+            case .crop(let axis): axis.limit
+            }
+        }
+
+        var pointsPerUnit: CGFloat {
+            switch self {
+            case .adjustment: 1.85
+            case .crop: 9
+            }
+        }
+
+        var unitsPerMark: Int {
+            switch self {
+            case .adjustment: 5
+            case .crop: 1
+            }
+        }
+
+        func detent(at value: Double) -> Double {
+            switch self {
+            case .adjustment: value.rounded()
+            case .crop: (value * 10).rounded() / 10
+            }
+        }
+
+        func reading(at position: Double) -> String {
+            let value = detent(at: position)
+            if value == 0 { return 0.formatted() }
+            return value.formatted(.number.precision(.fractionLength(0...1)))
+        }
+
+        var label: LocalizedStringResource {
+            switch self {
+            case .adjustment(let kind): kind.label
+            case .crop(let axis): axis.label
+            }
+        }
+
+        var colors: [UIColor] {
+            switch self {
+            case .adjustment(let kind): kind.rulerColors
+            case .crop: [.label, .label]
+            }
+        }
+    }
+
+    let kind: Kind
     @Binding var position: Double
     let bypassed: Bool
     let onDrag: (Double?) -> Void
@@ -51,7 +104,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         slider.onDrag = onDrag
         slider.configure(kind: kind, position: position, bypassed: bypassed)
         slider.accessibilityLabel = String(localized: kind.label)
-        slider.accessibilityValue = bypassed ? String(localized: "Off") : Int(position.rounded()).formatted()
+        slider.accessibilityValue = bypassed ? String(localized: "Off") : kind.reading(at: position)
         let opacity: CGFloat = bypassed ? 0.4 : 1
         if slider.alpha != opacity {
             UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.18, delay: 0,
@@ -66,7 +119,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
     }
 
     final class Track: UISlider, UIScrollViewDelegate {
-        private var kind: PhotoEditAdjustment
+        private var kind: Kind
         var onDetent: ((Double) -> Void)?
         var onDrag: ((Double?) -> Void)?
         private let scroll = UIScrollView()
@@ -82,16 +135,14 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         private var position = 0.0
         private var layoutSize = CGSize.zero
         private var lastFeedback = -Double.infinity
-        // Match Photos' held drag after the pan recognizer consumes its initial touch slop.
-        private let pointsPerLevel: CGFloat = 1.85
         private var reversed: Bool { effectiveUserInterfaceLayoutDirection == .rightToLeft }
         static let accent = UIColor { $0.userInterfaceStyle == .dark ? .systemYellow : UIColor(red: 0.66, green: 0.45, blue: 0.02, alpha: 1) }
 
-        init(kind: PhotoEditAdjustment) {
+        init(kind: Kind) {
             self.kind = kind
             super.init(frame: .zero)
-            minimumValue = -100
-            maximumValue = 100
+            minimumValue = Float(-kind.limit)
+            maximumValue = Float(kind.limit)
             minimumTrackTintColor = .clear
             maximumTrackTintColor = .clear
             let clear = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
@@ -132,12 +183,14 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             }
         }
 
-        func configure(kind: PhotoEditAdjustment, position newPosition: Double, bypassed: Bool = false) {
+        func configure(kind: Kind, position newPosition: Double, bypassed: Bool = false) {
             let switchedOff = bypassed && !self.bypassed
             self.bypassed = bypassed
             let changed = self.kind != kind
             if changed {
                 self.kind = kind
+                minimumValue = Float(-kind.limit)
+                maximumValue = Float(kind.limit)
                 layoutSize = .zero
                 setNeedsLayout()
                 if window != nil && !UIAccessibility.isReduceMotionEnabled {
@@ -161,11 +214,11 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         }
 
         private func offset(for level: Double) -> CGFloat {
-            (100 + (reversed ? -level : level)) * pointsPerLevel
+            (kind.limit + (reversed ? -level : level)) * kind.pointsPerUnit
         }
 
         private func level(at offset: CGFloat) -> Double {
-            let level = min(100, max(-100, offset / pointsPerLevel - 100))
+            let level = min(kind.limit, max(-kind.limit, offset / kind.pointsPerUnit - kind.limit))
             return reversed ? -level : level
         }
 
@@ -199,9 +252,10 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             lastRaw = raw
             updateIndex(at: raw)
             onDrag?(raw)
-            let next = raw.rounded()
-            guard next != position.rounded() else { return }
-            let crossedMark = Int(next / 5) != Int(position / 5) || next == 0
+            let next = kind.detent(at: raw)
+            guard next != kind.detent(at: position) else { return }
+            let spacing = Double(kind.unitsPerMark)
+            let crossedMark = Int(next / spacing) != Int(position / spacing) || next == 0
             select(next)
             let now = CACurrentMediaTime()
             if crossedMark && scrollView.isDragging && now - lastFeedback >= 0.035 {
@@ -214,7 +268,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
                                        targetContentOffset target: UnsafeMutablePointer<CGPoint>) {
             let projected = UIAccessibility.isReduceMotionEnabled ? scrollView.contentOffset.x : target.pointee.x
-            target.pointee.x = offset(for: level(at: projected).rounded())
+            target.pointee.x = offset(for: kind.detent(at: level(at: projected)))
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -227,7 +281,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             guard moving else { return }
             moving = false
             if lastRaw != nil {
-                let next = level(at: scroll.contentOffset.x).rounded()
+                let next = kind.detent(at: level(at: scroll.contentOffset.x))
                 if next != position { select(next) }
             }
             alignIndex()
@@ -239,8 +293,11 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
         override func accessibilityDecrement() { advance(by: -1) }
 
         private func advance(by direction: Double) {
-            let next = direction > 0 ? floor(position + 0.000001) + 1 : ceil(position - 0.000001) - 1
-            let bounded = min(100, max(-100, next))
+            let next: Double = switch kind {
+            case .crop: position + direction
+            case .adjustment: direction > 0 ? floor(position + 0.000001) + 1 : ceil(position - 0.000001) - 1
+            }
+            let bounded = min(kind.limit, max(-kind.limit, next))
             guard bounded != position else { return }
             moving = false
             select(bounded)
@@ -260,7 +317,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             super.layoutSubviews()
             guard bounds.width > 0, layoutSize != bounds.size else { return }
             layoutSize = bounds.size
-            let length = 200 * pointsPerLevel
+            let length = 2 * kind.limit * kind.pointsPerUnit
             scroll.frame = bounds
             scale.frame = CGRect(x: 0, y: 0, width: bounds.width + length, height: bounds.height)
             scroll.contentSize = scale.bounds.size
@@ -269,7 +326,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             edges.frame = bounds
             let baseline = bounds.midY + 12
             ruler.layout(for: kind, in: scale.bounds, startX: bounds.midX, baseline: baseline,
-                         spacing: pointsPerLevel * 5, reversed: reversed, traits: traitCollection)
+                         spacing: kind.pointsPerUnit * CGFloat(kind.unitsPerMark), reversed: reversed, traits: traitCollection)
             zero.backgroundColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
             zero.cornerRadius = 3
             zero.frame = CGRect(x: bounds.midX + length / 2 - 3, y: baseline - 25, width: 6, height: 6)
@@ -288,7 +345,9 @@ extension PhotoAdjustmentSlider {
         private let ink = CAGradientLayer()
         private let strokeMask = CALayer()
         private let highlight = CALayer()
-        private let strokes = (0...40).map { _ in CALayer() }
+        private var strokes: [CALayer] = []
+        private var unitsPerMark = 5
+        private var majorMarkInterval = 10
         private var selected: Int?
         private var engaged = false
         private var idleOpacity: Float = 0.35
@@ -306,17 +365,29 @@ extension PhotoAdjustmentSlider {
             highlight.cornerRadius = 0.65
             highlight.transform = CATransform3DMakeScale(1, 2, 1)
             layer.addSublayer(highlight)
-            for stroke in strokes {
+        }
+
+        private func resizeScale(to count: Int) {
+            while strokes.count > count { strokes.removeLast().removeFromSuperlayer() }
+            while strokes.count < count {
+                let stroke = CALayer()
                 stroke.anchorPoint = CGPoint(x: 0.5, y: 1)
                 stroke.bounds.size = CGSize(width: 2, height: 14)
                 stroke.cornerRadius = 0.65
                 stroke.backgroundColor = UIColor.black.cgColor
                 strokeMask.addSublayer(stroke)
+                strokes.append(stroke)
             }
         }
 
-        func layout(for kind: PhotoEditAdjustment, in bounds: CGRect, startX: CGFloat, baseline: CGFloat, spacing: CGFloat,
+        func layout(for kind: Kind, in bounds: CGRect, startX: CGFloat, baseline: CGFloat, spacing: CGFloat,
                     reversed: Bool, traits: UITraitCollection) {
+            unitsPerMark = kind.unitsPerMark
+            majorMarkInterval = switch kind {
+            case .adjustment: 10
+            case .crop: 5
+            }
+            resizeScale(to: 2 * Int(kind.limit) / unitsPerMark + 1)
             layer.frame = bounds
             ink.frame = layer.bounds
             strokeMask.frame = ink.bounds
@@ -324,8 +395,8 @@ extension PhotoAdjustmentSlider {
             let last = (startX + CGFloat(strokes.count - 1) * spacing) / bounds.width
             ink.startPoint = CGPoint(x: reversed ? last : first, y: 0.5)
             ink.endPoint = CGPoint(x: reversed ? first : last, y: 0.5)
-            ink.colors = kind.rulerColors.map { $0.resolvedColor(with: traits).cgColor }
-            idleOpacity = kind == .exposure ? 0.35 : 0.85
+            ink.colors = kind.colors.map { $0.resolvedColor(with: traits).cgColor }
+            idleOpacity = kind == .adjustment(.temperature) || kind == .adjustment(.tint) ? 0.85 : 0.35
             label = UIColor.label.resolvedColor(with: traits).cgColor
             accent = UIColor.systemYellow.resolvedColor(with: traits).cgColor
             selected = nil
@@ -337,7 +408,9 @@ extension PhotoAdjustmentSlider {
         }
 
         func select(at level: Double, engaged: Bool, animatePassage: Bool) {
-            let next = min(strokes.count - 1, max(0, Int(floor((level + 100) / 5))))
+            guard !strokes.isEmpty else { return }
+            let index = Double(strokes.count / 2) + level / Double(unitsPerMark)
+            let next = min(strokes.count - 1, max(0, Int(floor(index))))
             guard next != selected || self.engaged != engaged else { return }
             let now = CACurrentMediaTime()
             if let previous = selected, previous != next {
@@ -367,7 +440,7 @@ extension PhotoAdjustmentSlider {
         private func rest(_ i: Int) {
             let stroke = strokes[i]
             stroke.removeAnimation(forKey: "passage")
-            stroke.opacity = i.isMultiple(of: 10) ? 0.7 : 0.4
+            stroke.opacity = (i - strokes.count / 2).isMultiple(of: majorMarkInterval) ? 0.7 : 0.4
         }
 
         private func release(_ i: Int, at time: CFTimeInterval) {

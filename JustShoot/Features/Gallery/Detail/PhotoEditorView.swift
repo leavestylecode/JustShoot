@@ -67,8 +67,12 @@ final class PhotoEditorState {
         didSet { if tool != oldValue { finishAdjustmentDrag(); adjustingCrop = false } }
     }
     var cropViewport = CGSize.zero
-    var cropAxis = PhotoCropAxis.straighten
-    var showsCropRatios = false
+    var cropAxis = PhotoCropAxis.straighten {
+        didSet { if oldValue != cropAxis { adjustingCrop = false } }
+    }
+    var showsCropRatios = false {
+        didSet { if showsCropRatios { adjustingCrop = false } }
+    }
     var adjustingCrop = false
     var adjustment = PhotoEditAdjustment.exposure {
         didSet { if adjustment != oldValue { finishAdjustmentDrag() } }
@@ -241,6 +245,7 @@ struct PhotoEditorActions: View {
 
     private func reset() {
         editor.finishAdjustmentDrag()
+        editor.adjustingCrop = false
         editor.recipe = .init()
     }
 
@@ -266,6 +271,7 @@ struct PhotoEditorActions: View {
         editor.finishAdjustmentDrag()
         let edit = editor.recipe
         guard edit != session.initialRecipe else { onCancel(); return }
+        editor.adjustingCrop = false
         editor.saving = true
         Task {
             defer { editor.saving = false }
@@ -463,8 +469,6 @@ struct PhotoEditorView: View {
                 .padding(.bottom, verticalSizeClass == .compact ? 2 : 8)
             GeometryReader { geometry in
                 let slot = min(70, max(48, (geometry.size.width - 50) / 4))
-                let centerX = geometry.frame(in: .global).midX
-                let scalesWithScroll = !reduceMotion
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
                         ForEach(PhotoEditAdjustment.allCases, id: \.self) { kind in
@@ -477,11 +481,8 @@ struct PhotoEditorView: View {
                                 }
                             } label: {
                                 adjustmentDial(kind, reading: level)
-                                    .visualEffect { dial, geometry in
-                                        let distance = min(1, abs(geometry.frame(in: .global).midX - centerX) / slot)
-                                        return dial.scaleEffect(scalesWithScroll ? 1 - 0.08 * distance : 1)
-                                    }
                                     .frame(width: slot, height: geometry.size.height)
+                                    .modifier(PhotoEditorScrollScale(centered: true))
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
@@ -499,7 +500,7 @@ struct PhotoEditorView: View {
                 .scrollPosition(id: position, anchor: .center)
             }
             .frame(height: verticalSizeClass == .compact ? 44 : 54)
-            PhotoAdjustmentSlider(kind: adjustment, position: value,
+            PhotoAdjustmentSlider(kind: .adjustment(adjustment), position: value,
                                   bypassed: editor.recipe.disabledAdjustments.contains(adjustment)) { raw in
                 editor.dragAdjustment(adjustment, to: raw.map(scale.physicalValue(at:)))
             }
