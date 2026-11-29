@@ -72,6 +72,13 @@ final class CaptureLivePhotoRoundTripTests: XCTestCase {
         let edited = await AssetImageLoader.shared.livePhoto(id: assetID, targetSize: CGSize(width: 240, height: 240))
         let size = try XCTUnwrap(edited).size
         XCTAssertEqual(size.width, size.height, accuracy: 1)
+        let reopened = try await PhotoEditSession.open(id: assetID, films: [])
+        try await reopened.save(.init())
+        let reset = try XCTUnwrap(AssetImageLoader.shared.asset(id: assetID))
+        let input = try await DeferredPhotoEditingRequest.input(for: reset) { _ in true }
+        XCTAssertNil(input.adjustmentData)
+        let restored = await AssetImageLoader.shared.livePhoto(id: assetID, targetSize: CGSize(width: 320, height: 240))
+        XCTAssertEqual(try XCTUnwrap(restored).size, try XCTUnwrap(live).size)
         XCTAssertTrue(try journal.jobs().isEmpty)
         await pipeline.retryPending()
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<Photo>()), 1)

@@ -1,6 +1,7 @@
 import CoreImage
 @preconcurrency import Photos
 import UniformTypeIdentifiers
+import os
 
 /// A session owns one PhotoKit input, including the base version against which its adjustments apply.
 actor PhotoEditSession {
@@ -9,6 +10,11 @@ actor PhotoEditSession {
     private let asset: PHAsset
     private let films: [FilmSource]
     private let captureLook: PhotoFilmLook?
+    private let baseIsOriginal: Bool?
+    private let restoredLUT: CubeLUT?
+    private let filmSnapshot: PhotoEditFilmSnapshot?
+    nonisolated let savedFilmName: String?
+    private static let geometryContext = CIContext(options: [.cacheIntermediates: false, .highQualityDownsample: true])
     private var cameraPreview: CGImage?
     nonisolated let hasCameraOriginal: Bool
     private var asShotPreview: CGImage?
@@ -18,67 +24,52 @@ actor PhotoEditSession {
     private var previewLUTFilter: FilmImagePipeline.LUTFilter?
     nonisolated let initialRecipe: PhotoEditRecipe
 
-    private init(asset: PHAsset, input: PHContentEditingInput, recipe: PhotoEditRecipe, films: [FilmSource], hasCameraOriginal: Bool, captureLook: PhotoFilmLook?) {
+    private init(asset: PHAsset, input: PHContentEditingInput, edit: Adjustment?, films: [FilmSource],
+                 hasCameraOriginal: Bool, captureLook: PhotoFilmLook?, baseIsOriginal: Bool?, restoredLUT: CubeLUT?) {
+        self.baseIsOriginal = baseIsOriginal
+        self.restoredLUT = restoredLUT
+        self.filmSnapshot = edit?.filmSnapshot
+        self.savedFilmName = edit?.filmName
         self.captureLook = captureLook
         self.hasCameraOriginal = hasCameraOriginal
         self.asset = asset
         self.input = input
-        self.initialRecipe = recipe
+        self.initialRecipe = edit?.recipe ?? .init()
         self.films = films
-    }
-
-    struct Adjustment: Codable {
-        var recipe: PhotoEditRecipe
-        let hasCameraOriginal: Bool
-        var filmName: String? = nil
-        var captureLook: PhotoFilmLook? = nil
-
-        func encoded() throws -> PHAdjustmentData {
-            let version: String
-            if recipe.crop.usesExtendedGeometry { version = "7" }
-            else if !recipe.extendedScales.isEmpty || abs(recipe.temperatureOffset) > 500 { version = "6" }
-            else if !recipe.disabledAdjustments.isEmpty { version = "5" }
-            else if recipe.exposure != 0 || recipe.legacyExposure != 0 { version = "4" }
-            else { version = recipe.temperatureOffset == 0 ? "2" : "3" }
-            return PHAdjustmentData(formatIdentifier: PhotoEditSession.identifier, formatVersion: version,
-                                    data: try JSONEncoder().encode(self))
-        }
-
-        static func decode(_ data: PHAdjustmentData?) -> Self? {
-            guard let data, data.formatIdentifier == PhotoEditSession.identifier, ["1", "2", "3", "4", "5", "6", "7"].contains(data.formatVersion),
-                  var edit = try? JSONDecoder().decode(Self.self, from: data.data), edit.recipe.isValid,
-                  !edit.recipe.useCameraOriginal || edit.hasCameraOriginal else { return nil }
-            if ["1", "2", "3"].contains(data.formatVersion) {
-                edit.recipe.legacyExposure = edit.recipe.exposure
-                edit.recipe.exposure = 0
-            }
-            return edit
-        }
-
-        static func decode(_ data: PHAdjustmentData?, films: [FilmSource]) -> Self? {
-            guard let edit = decode(data),
-                  edit.recipe.filmID.map({ id in films.contains { $0.id == id } }) ?? true else { return nil }
-            return edit
-        }
     }
 
     static func open(id: String, films: [FilmSource]) async throws -> PhotoEditSession {
         try await PhotoLibrary.ensureAuthorized()
         guard let asset = AssetImageLoader.shared.asset(id: id), asset.canPerform(.content) else { throw PhotoEditError.unavailable }
-        // A deferred capture stores its camera original separately from the as-shot film.
-        // An ordinary capture only contains finished pixels. Never infer a raw source from its film label.
+        // Returning false asks Photos for the previous editor's rendered version.
+        // Remember that provenance even though the resulting input omits adjustmentData.
+        let sawPriorEdit = OSAllocatedUnfairLock(initialState: false)
         let first = try await DeferredPhotoEditingRequest.input(for: asset) { data in
-            isCaptureAdjustment(data) || Adjustment.decode(data, films: films) != nil
+            sawPriorEdit.withLock { $0 = true }
+            return isCaptureAdjustment(data) || Adjustment.recognizes(data)
         }
         let capture = first.adjustmentData.map(isCaptureAdjustment) == true
-        let edit = Adjustment.decode(first.adjustmentData, films: films)
+        var edit = Adjustment.decode(first.adjustmentData)
+        var restoredLUT: CubeLUT?
+        // Validate and inflate the saved table off the PhotoKit callback queue, once per session.
+        do { restoredLUT = try edit?.resolveFilm(in: films) }
+        catch { edit = nil }
+        let needsRenderedBase = first.adjustmentData != nil && edit == nil
+        let input = needsRenderedBase ? try await DeferredPhotoEditingRequest.input(for: asset) : first
         let captureLook = capture ? capturedLook(first.adjustmentData) : edit?.captureLook
-        let input = capture ? try await DeferredPhotoEditingRequest.input(for: asset) : first
         guard input.fullSizeImageURL != nil else { throw PhotoEditError.render }
+        let baseIsOriginal: Bool?
+        if let edit { baseIsOriginal = edit.hasCameraOriginal ? false : edit.baseIsOriginal }
+        else {
+            let hasRenderedBase = PHAssetResource.assetResources(for: asset).contains {
+                [.adjustmentData, .adjustmentBasePhoto, .fullSizePhoto, .fullSizePairedVideo].contains($0.type)
+            }
+            baseIsOriginal = !capture && !sawPriorEdit.withLock { $0 } && !hasRenderedBase
+        }
         try Task.checkCancellation()
-        return PhotoEditSession(asset: asset, input: input,
-            recipe: edit?.recipe ?? .init(), films: films, hasCameraOriginal: capture || edit?.hasCameraOriginal == true,
-            captureLook: captureLook)
+        return PhotoEditSession(asset: asset, input: input, edit: edit, films: films,
+            hasCameraOriginal: capture || edit?.hasCameraOriginal == true, captureLook: captureLook,
+            baseIsOriginal: baseIsOriginal, restoredLUT: restoredLUT)
     }
 
     private static func isCaptureAdjustment(_ data: PHAdjustmentData) -> Bool {
@@ -92,7 +83,10 @@ actor PhotoEditSession {
     }
 
     static func lookAdjustment(_ data: PHAdjustmentData) -> PhotoLookAdjustment? {
-        if let edit = Adjustment.decode(data) { return .edit(edit) }
+        if var edit = Adjustment.decode(data) {
+            edit.filmSnapshot = nil
+            return .edit(edit)
+        }
         return capturedLook(data).map(PhotoLookAdjustment.capture)
     }
 
@@ -114,7 +108,7 @@ actor PhotoEditSession {
             if let asShotPreview { return asShotPreview }
             guard let url = input.fullSizeImageURL,
                   let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let image = ImageLoader.downsample(source, maxPixel: 1440) else { throw PhotoEditError.render }
+                  let image = ImageLoader.downsample(source, maxPixel: 1440, displayOrientation: input.fullSizeImageOrientation) else { throw PhotoEditError.render }
             asShotPreview = image
             return image
         }
@@ -126,6 +120,11 @@ actor PhotoEditSession {
         return small
     }
 
+    private func render(for recipe: PhotoEditRecipe, reusing previous: PhotoEditRender? = nil) throws -> PhotoEditRender {
+        try PhotoEditRender(recipe, films: films, restoredLUT: recipe.filmID == initialRecipe.filmID ? restoredLUT : nil,
+                            reusing: previous)
+    }
+
     func preview(_ recipe: PhotoEditRecipe, cropping: Bool = false) async throws -> Preview {
         if !cropping { cropPreviewGrade = nil }
         try Task.checkCancellation()
@@ -133,7 +132,7 @@ actor PhotoEditSession {
         try Task.checkCancellation()
         let sourceSize = CGSize(width: base.width, height: base.height)
         if recipe.appliedRecipe == PhotoEditRecipe() { return Preview(image: base, sourceSize: sourceSize) }
-        let render = try PhotoEditRender(recipe, films: films, reusing: previewRender)
+        let render = try render(for: recipe, reusing: previewRender)
         if previewRender?.recipe.filmID != recipe.filmID {
             previewLUTFilter = render.lut.flatMap(FilmImagePipeline.LUTFilter.init(lut:))
         }
@@ -152,14 +151,20 @@ actor PhotoEditSession {
             image = try render.apply(to: CIImage(cgImage: base), lutFilter: previewLUTFilter)
         }
         try Task.checkCancellation()
-        guard let result = FilmProcessor.shared.renderingContext().createCGImage(image, from: image.extent) else {
+        let color = outputColor(for: render, source: base.colorSpace)
+        let context = render.hasColorEdits ? FilmProcessor.shared.renderingContext() : Self.geometryContext
+        guard let result = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: color) else {
             throw PhotoEditError.render
         }
         return Preview(image: result, sourceSize: sourceSize)
     }
 
     func save(_ recipe: PhotoEditRecipe) async throws {
-        let render = try PhotoEditRender(recipe, films: films)
+        if recipe == .init(), try await prepareForOriginalRevert() {
+            try await commit(nil)
+            return
+        }
+        let render = try render(for: recipe, reusing: previewRender)
         let output = PHContentEditingOutput(contentEditingInput: input)
         if asset.mediaSubtypes.contains(.photoLive) {
             guard let live = PHLivePhotoEditingContext(livePhotoEditingInput: input) else { throw PhotoEditError.render }
@@ -177,55 +182,137 @@ actor PhotoEditSession {
             }
             try await live.saveLivePhoto(to: output, options: nil)
         } else {
-            let data: Data
-            if recipe.useCameraOriginal { data = try await cameraData() }
-            else {
-                guard let url = input.fullSizeImageURL else { throw PhotoEditError.render }
-                data = try Data(contentsOf: url, options: .mappedIfSafe)
-            }
-            guard let file = CGImageSourceCreateWithData(data as CFData, nil),
-                  let decoded = FilmImagePipeline.decodePhoto(data) else { throw PhotoEditError.render }
-            var properties = CGImageSourceCopyPropertiesAtIndex(file, 0, nil) as? [String: Any] ?? [:]
-            let fileOrientation = (properties[kCGImagePropertyOrientation as String] as? NSNumber)?.int32Value ?? 1
-            let orientation = recipe.useCameraOriginal ? fileOrientation : input.fullSizeImageOrientation
-            let source = decoded.oriented(forExifOrientation: orientation)
-            let grade = try render.graded(source)
-            let image = try render.framed(grade)
-            properties[kCGImagePropertyOrientation as String] = 1
-            var tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
-            tiff[kCGImagePropertyTIFFOrientation as String] = 1
-            properties[kCGImagePropertyTIFFDictionary as String] = tiff
-            var exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
-            exif[kCGImagePropertyExifPixelXDimension as String] = Int(image.extent.width)
-            exif[kCGImagePropertyExifPixelYDimension as String] = Int(image.extent.height)
-            exif[kCGImagePropertyExifColorSpace as String] = 1
-            properties[kCGImagePropertyExifDictionary as String] = exif
-            properties[kCGImagePropertyPixelWidth as String] = Int(image.extent.width)
-            properties[kCGImagePropertyPixelHeight as String] = Int(image.extent.height)
-            let tagged = image.settingProperties(properties)
-            let context = FilmProcessor.shared.renderingContext()
-            let color = FilmImagePipeline.colorSpace
-            var options: [CIImageRepresentationOption: Any] = [:]
-            if #available(iOS 18, *), let hdr = FilmHDRHighlights.applyingNativeGainMap(from: data, to: grade,
-                orientedSourceExtent: source.extent, exifOrientation: orientation) {
-                options[.hdrImage] = try render.framed(hdr)
-            }
-            if output.supportedRenderedContentTypes.contains(.heic),
-               let encoded = try? context.heif10Representation(of: tagged, colorSpace: color, options: options) {
-                try encoded.write(to: output.renderedContentURL(for: .heic), options: .atomic)
-            } else {
-                try context.writeJPEGRepresentation(of: tagged, to: output.renderedContentURL, colorSpace: color,
-                    options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.95])
+            try await writeStill(recipe, render: render, to: output)
+        }
+        let filmName = recipe.filmID == initialRecipe.filmID ? savedFilmName : nil
+        var adjustment = Adjustment(recipe: recipe, hasCameraOriginal: hasCameraOriginal,
+            filmName: filmName ?? films.first { $0.id == recipe.filmID }?.displayName,
+            captureLook: captureLook, baseIsOriginal: baseIsOriginal)
+        if let id = recipe.filmID.flatMap(UUID.init(uuidString:)), let lut = render.lut {
+            if recipe.filmID == initialRecipe.filmID { adjustment.filmSnapshot = filmSnapshot }
+            try adjustment.preserveFilm(lut, id: id)
+        }
+        output.adjustmentData = try adjustment.encoded()
+        try await commit(output)
+    }
+
+    private func outputColor(for render: PhotoEditRender, source: CGColorSpace?) -> CGColorSpace {
+        if !render.hasColorEdits, let source, source.model == .rgb, source.supportsOutput { return source }
+        return FilmImagePipeline.colorSpace
+    }
+
+    private func writeStill(_ recipe: PhotoEditRecipe, render: PhotoEditRender, to output: PHContentEditingOutput) async throws {
+        let data: Data
+        if recipe.useCameraOriginal { data = try await cameraData() }
+        else {
+            guard let url = input.fullSizeImageURL else { throw PhotoEditError.render }
+            data = try Data(contentsOf: url, options: .mappedIfSafe)
+        }
+        guard let file = CGImageSourceCreateWithData(data as CFData, nil) else { throw PhotoEditError.render }
+        let propertiesFromFile = CGImageSourceCopyPropertiesAtIndex(file, 0, nil) as? [String: Any] ?? [:]
+        let fileOrientation = (propertiesFromFile[kCGImagePropertyOrientation as String] as? NSNumber)?.int32Value ?? 1
+        let orientation = recipe.useCameraOriginal || !(1...8).contains(input.fullSizeImageOrientation)
+            ? fileOrientation : input.fullSizeImageOrientation
+        if !render.hasColorEdits, render.recipe.crop == .init(), let typeID = CGImageSourceGetType(file), let type = UTType(typeID as String),
+           output.supportedRenderedContentTypes.contains(type), orientation == fileOrientation {
+            try data.write(to: output.renderedContentURL(for: type), options: .atomic)
+            return
+        }
+        let decoded = render.hasColorEdits ? FilmImagePipeline.decodePhoto(data) :
+            CIImage(data: data, options: [.expandToHDR: false, .toneMapHDRtoSDR: false, .applyOrientationProperty: false])
+        guard let decoded else { throw PhotoEditError.render }
+        let color = outputColor(for: render, source: decoded.colorSpace)
+        var properties = propertiesFromFile
+        let source = decoded.oriented(forExifOrientation: orientation)
+        let grade = try render.graded(source)
+        let image = try render.framed(grade)
+        properties[kCGImagePropertyOrientation as String] = 1
+        var tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+        tiff[kCGImagePropertyTIFFOrientation as String] = 1
+        properties[kCGImagePropertyTIFFDictionary as String] = tiff
+        var exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        exif[kCGImagePropertyExifPixelXDimension as String] = Int(image.extent.width)
+        exif[kCGImagePropertyExifPixelYDimension as String] = Int(image.extent.height)
+        exif[kCGImagePropertyExifColorSpace as String] = color == FilmImagePipeline.colorSpace ? 1 : 0xFFFF
+        properties[kCGImagePropertyExifDictionary as String] = exif
+        properties[kCGImagePropertyPixelWidth as String] = Int(image.extent.width)
+        properties[kCGImagePropertyPixelHeight as String] = Int(image.extent.height)
+        let tagged = image.settingProperties(properties)
+        let context = render.hasColorEdits ? FilmProcessor.shared.renderingContext() : Self.geometryContext
+        var options: [CIImageRepresentationOption: Any] = [:]
+        if #available(iOS 18, *), let hdr = FilmHDRHighlights.applyingNativeGainMap(from: data, to: grade,
+            orientedSourceExtent: source.extent, exifOrientation: orientation) {
+            options[.hdrImage] = try render.framed(hdr)
+        }
+        if output.supportedRenderedContentTypes.contains(.heic),
+           let encoded = try? context.heif10Representation(of: tagged, colorSpace: color, options: options) {
+            try encoded.write(to: output.renderedContentURL(for: .heic), options: .atomic)
+        } else {
+            try context.writeJPEGRepresentation(of: tagged, to: output.renderedContentURL, colorSpace: color,
+                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.95])
+        }
+    }
+
+    private func prepareForOriginalRevert() async throws -> Bool {
+        guard baseIsOriginal != false else { return false }
+        let resources = PHAssetResource.assetResources(for: asset)
+        let originals = resources.filter { [.photo, .alternatePhoto, .pairedVideo].contains($0.type) }
+        if baseIsOriginal == true {
+            // PhotoKit requires every original, including Live Photo motion, to be local before a revert.
+            guard !originals.isEmpty else { return false }
+            for resource in originals { try await Self.read(resource) }
+            return true
+        }
+
+        // Older recipes do not record provenance. Only a single still with matching
+        // file bytes and display orientation can safely lose its adjustment record.
+        guard !hasCameraOriginal, !asset.mediaSubtypes.contains(.photoLive),
+              !resources.contains(where: { $0.type == .adjustmentBasePhoto }),
+              originals.count == 1, let original = originals.first, original.type == .photo,
+              let url = input.fullSizeImageURL, let file = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+        let properties = CGImageSourceCopyPropertiesAtIndex(file, 0, nil) as? [CFString: Any]
+        let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+        guard orientation == input.fullSizeImageOrientation else { return false }
+        let base = try Data(contentsOf: url, options: .mappedIfSafe)
+        let matched = OSAllocatedUnfairLock(initialState: Optional(0))
+        try await Self.read(original) { chunk in
+            matched.withLock { offset in
+                guard let start = offset, chunk.count <= base.count - start,
+                      base[start..<(start + chunk.count)].elementsEqual(chunk) else { offset = nil; return }
+                offset = start + chunk.count
             }
         }
-        let filmName = films.first { $0.id == recipe.filmID }?.displayName
-        output.adjustmentData = try Adjustment(recipe: recipe, hasCameraOriginal: hasCameraOriginal,
-                                               filmName: filmName, captureLook: captureLook).encoded()
+        return matched.withLock { $0 == base.count }
+    }
+
+    private static func read(_ resource: PHAssetResource, receive: @escaping @Sendable (Data) -> Void = { _ in }) async throws {
+        try Task.checkCancellation()
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        let request = OSAllocatedUnfairLock<PHAssetResourceDataRequestID?>(initialState: nil)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let id = PHAssetResourceManager.default().requestData(for: resource, options: options, dataReceivedHandler: receive) { error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume() }
+                }
+                request.withLock { $0 = id }
+                if Task.isCancelled { PHAssetResourceManager.default().cancelDataRequest(id) }
+            }
+        } onCancel: {
+            if let id = request.withLock({ $0 }) { PHAssetResourceManager.default().cancelDataRequest(id) }
+        }
+        try Task.checkCancellation()
+    }
+
+    private func commit(_ output: PHContentEditingOutput?) async throws {
         guard let latest = AssetImageLoader.shared.asset(id: asset.localIdentifier),
               latest.modificationDate == asset.modificationDate else { throw PhotoEditError.changed }
         try Task.checkCancellation()
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest(for: latest).contentEditingOutput = output
+            let change = PHAssetChangeRequest(for: latest)
+            if let output { change.contentEditingOutput = output }
+            else { change.revertAssetContentToOriginal() }
         }
     }
 }

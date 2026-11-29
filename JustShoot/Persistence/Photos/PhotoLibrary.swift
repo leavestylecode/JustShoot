@@ -90,6 +90,15 @@ enum PhotoLibrary {
         return options
     }
 
+    /// Image-manager derivatives can lag behind a completed edit. Share the file
+    /// PhotoKit supplies for the current version, including its display orientation.
+    @concurrent static func currentStill(id: String) async throws -> (data: Data, orientation: Int32) {
+        guard let asset = AssetImageLoader.shared.asset(id: id) else { throw PhotoEditError.unavailable }
+        let input = try await DeferredPhotoEditingRequest.input(for: asset)
+        guard let url = input.fullSizeImageURL else { throw PhotoEditError.unavailable }
+        return (try Data(contentsOf: url, options: .mappedIfSafe), input.fullSizeImageOrientation)
+    }
+
     /// Read the actual current file. PHImageManager can supply a resized/re-encoded
     /// display derivative that has the right pixels but fewer EXIF fields after an edit.
     static func currentFileInfo(id: String, networkAccessAllowed: Bool = true) async throws -> (exif: ParsedExifInfo, bytes: Int64?, adjustment: PhotoLookAdjustment?) {

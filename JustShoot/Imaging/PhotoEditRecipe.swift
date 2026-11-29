@@ -136,11 +136,13 @@ struct PhotoEditRender: Sendable {
     let lut: CubeLUT?
     private let curveData: Data?
 
-    init(_ recipe: PhotoEditRecipe, films: [FilmSource], reusing previous: Self? = nil) throws {
+    init(_ recipe: PhotoEditRecipe, films: [FilmSource], restoredLUT: CubeLUT? = nil, reusing previous: Self? = nil) throws {
         guard recipe.isValid else { throw PhotoEditError.render }
         self.recipe = recipe.appliedRecipe
         if let previous, previous.recipe.filmID == recipe.filmID {
             lut = previous.lut
+        } else if let restoredLUT {
+            lut = restoredLUT
         } else if let id = recipe.filmID {
             guard let source = films.first(where: { $0.id == id }) else { throw CubeLUT.ParseError.malformed }
             lut = try FilmProcessor.shared.loadLUT(source: source)
@@ -153,6 +155,11 @@ struct PhotoEditRender: Sendable {
             let curve = recipe.curve.resolved
             curveData = curve.isNeutral ? nil : curve.previewData.interleavedRGBData
         }
+    }
+
+    var hasColorEdits: Bool {
+        recipe.legacyExposure != 0 || recipe.exposure != 0 || recipe.temperatureOffset != 0 ||
+            recipe.tint != 0 || recipe.hue != 0 || (lut != nil && recipe.intensity != 0) || curveData != nil
     }
 
     func apply(to input: CIImage, lutFilter: FilmImagePipeline.LUTFilter? = nil) throws -> CIImage {
@@ -181,7 +188,7 @@ struct PhotoEditRender: Sendable {
         if recipe.hue != 0 {
             image = image.applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: recipe.hue * .pi / 180])
         }
-        if let lut {
+        if let lut, recipe.intensity != 0 {
             guard let stages = FilmImagePipeline.stages(for: image, lut: lutFilter == nil ? lut : nil,
                 lutFilter: lutFilter, lutIntensity: Float(recipe.intensity),
                 chromaticGain: .one, optics: .disabled, grain: .disabled, grainSeed: 1) else { throw PhotoEditError.render }

@@ -184,6 +184,21 @@ enum PhotoCropCorner: CaseIterable {
 }
 
 extension PhotoEditCrop {
+    // At 4× zoom at least one side must still span a quarter of the source.
+    // Stop along the finger's path before encoding the new aspect and zoom.
+    private func limitedFreeformSize(_ proposed: CGSize, from start: CGSize, in size: CGSize) -> CGSize {
+        let minimum = CGSize(width: size.width / 4, height: size.height / 4)
+        guard proposed.width < minimum.width, proposed.height < minimum.height else { return proposed }
+        func travel(_ before: CGFloat, _ after: CGFloat, limit: CGFloat) -> CGFloat {
+            guard before >= limit, before > after else { return 0 }
+            return (before - limit) / (before - after)
+        }
+        let fraction = max(travel(start.width, proposed.width, limit: minimum.width),
+                           travel(start.height, proposed.height, limit: minimum.height))
+        return CGSize(width: start.width + fraction * (proposed.width - start.width),
+                      height: start.height + fraction * (proposed.height - start.height))
+    }
+
     func resizing(_ corner: PhotoCropCorner, translation: CGSize, in size: CGSize) -> Self {
         let frame = selection(in: size)
         let anchor = CGPoint(x: corner.left ? frame.maxX : frame.minX, y: corner.top ? frame.maxY : frame.minY)
@@ -193,8 +208,10 @@ extension PhotoEditCrop {
         let proposedH = frame.height + (corner.top ? -1 : 1) * translation.height
         let w: CGFloat, h: CGFloat
         if aspect == .freeform {
-            w = min(maxW, max(size.width / 16, proposedW))
-            h = min(maxH, max(size.height / 16, proposedH))
+            let proposed = CGSize(width: min(maxW, max(min(frame.width, size.width / 16), proposedW)),
+                                  height: min(maxH, max(min(frame.height, size.height / 16), proposedH)))
+            let limited = limitedFreeformSize(proposed, from: frame.size, in: size)
+            (w, h) = (limited.width, limited.height)
         } else {
             let ratio = frame.width / frame.height
             // Project the finger onto the locked diagonal, preserving the opposite corner.
@@ -226,13 +243,17 @@ extension PhotoEditCrop {
         let ratio = frame.width / frame.height
         let fitted = horizontal ? min(size.width, size.height * ratio) : min(size.height, size.width / ratio)
         let nextLength = min(capacity, aspect == .freeform ? extent : fitted,
-                             max(aspect == .freeform ? extent / 16 : fitted / 4, proposed))
+                             max(aspect == .freeform ? min(length, extent / 16) : fitted / 4, proposed))
         guard nextLength > 0 else { return self }
         let w = horizontal ? nextLength : (aspect == .freeform ? frame.width : nextLength * ratio)
         let h = horizontal ? (aspect == .freeform ? frame.height : nextLength / ratio) : nextLength
         var next = self
-        if aspect == .freeform { next.freeRatio = w / h }
-        next.zoom = min(4, max(1, min(size.width / w, size.height / h)))
+        var target = CGSize(width: w, height: h)
+        if aspect == .freeform {
+            target = limitedFreeformSize(target, from: frame.size, in: size)
+            next.freeRatio = target.width / target.height
+        }
+        next.zoom = min(4, max(1, min(size.width / target.width, size.height / target.height)))
         let actual = next.selection(in: size)
         next.position(left: horizontal ? (leading ? fixed - actual.width : fixed) : frame.midX - actual.width / 2,
                       top: horizontal ? frame.midY - actual.height / 2 : (leading ? fixed - actual.height : fixed), in: size)

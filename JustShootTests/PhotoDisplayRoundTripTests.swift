@@ -2,6 +2,7 @@ import XCTest
 import Photos
 import CoreImage
 import ImageIO
+import UniformTypeIdentifiers
 import SwiftData
 @testable import JustShoot
 
@@ -284,6 +285,197 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         XCTAssertEqual(reopened.initialRecipe, edit)
         let reset = try await reopened.preview(PhotoEditRecipe())
         XCTAssertEqual(reset.image.width, 480, "Returning to As Shot must retain the captured film rendering")
+    }
+
+    private func wideColorFixture() async throws -> String {
+        try ensurePhotoLibraryAuthorized()
+        let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 128, height: 96, bitsPerComponent: 8,
+                                          bytesPerRow: 0, space: p3, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.setFillColor(try XCTUnwrap(CGColor(colorSpace: p3, components: [1, 0, 0, 1])))
+        ctx.fill(CGRect(x: 0, y: 0, width: 128, height: 96))
+        let bytes = NSMutableData()
+        let dst = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dst, try XCTUnwrap(ctx.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dst))
+        let id = try await PhotoLibrary.save(imageData: bytes as Data, creationDate: Date(), latitude: nil, longitude: nil,
+                                             altitude: nil, locationTimestamp: nil, captureID: UUID())
+        deletePhotoFixtureAfterTest(id)
+        return id
+    }
+
+    private func redChannel(_ image: CIImage) throws -> Float {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let context = CIContext(options: [.workingColorSpace: space])
+        var pixel = [Float](repeating: 0, count: 4)
+        context.render(image, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 32, y: 32, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: space)
+        return pixel[0]
+    }
+
+    func testPreviewUsesPhotoKitOrientationWhenTheFileTagDiffers() throws {
+        let file = try Self.syntheticCapture(width: 128, height: 96, metadata: [kCGImagePropertyOrientation: 6])
+        let src = try XCTUnwrap(CGImageSourceCreateWithData(file as CFData, nil))
+        let raw = try XCTUnwrap(CIImage(data: file, options: [.applyOrientationProperty: false]))
+        for orientation: Int32 in [1, 2, 6, 8] {
+            let preview = CIImage(cgImage: try XCTUnwrap(ImageLoader.downsample(src, maxPixel: 1440, displayOrientation: orientation)))
+            let framed = raw.oriented(forExifOrientation: orientation)
+            XCTAssertEqual(preview.extent, framed.extent)
+            XCTAssertEqual(try redChannel(preview), try redChannel(framed), accuracy: 0.01)
+        }
+    }
+
+    func testGeometricEditsKeepWideColorInPreviewAndOutputAndResetRevertsAsset() async throws {
+        let id = try await wideColorFixture()
+        let original = try await PhotoLibrary.currentStill(id: id)
+        let originalImage = try XCTUnwrap(CIImage(data: original.data))
+        let red = try redChannel(originalImage)
+        XCTAssertGreaterThan(red, 1.14)
+        var recipe = PhotoEditRecipe()
+        recipe.crop.aspect = .square
+        recipe.crop.rotateLeft()
+        recipe.crop.flipHorizontally()
+        let session = try await PhotoEditSession.open(id: id, films: [])
+        let initial = try await session.preview(.init())
+        let previewRed = try redChannel(CIImage(cgImage: initial.image))
+        XCTAssertEqual(previewRed, red, accuracy: 0.025)
+        let preview = try await session.preview(recipe)
+        XCTAssertEqual(try redChannel(CIImage(cgImage: preview.image)), red, accuracy: 0.025)
+        try await session.save(recipe)
+        let saved = try await PhotoLibrary.currentStill(id: id)
+        let cropped = try XCTUnwrap(CIImage(data: saved.data))
+        XCTAssertEqual(cropped.extent.size, CGSize(width: 96, height: 96))
+        XCTAssertEqual(try redChannel(cropped), red, accuracy: 0.025)
+        let reopened = try await PhotoEditSession.open(id: id, films: [])
+        try await reopened.save(.init())
+        let latest = try XCTUnwrap(AssetImageLoader.shared.asset(id: id))
+        let input = try await DeferredPhotoEditingRequest.input(for: latest) { _ in true }
+        XCTAssertNil(input.adjustmentData)
+        let reset = try await PhotoLibrary.currentStill(id: id)
+        XCTAssertEqual(reset.data, original.data)
+        await PhotoEditChanges.shared.didSave(assetID: id)
+        let displayed = await AssetImageLoader.shared.preview(id: id, maxPixel: 1440)
+        let image = CIImage(cgImage: try XCTUnwrap(displayed?.cgImage))
+        XCTAssertEqual(image.extent, originalImage.extent)
+        XCTAssertEqual(try redChannel(image), previewRed, accuracy: 0.001)
+    }
+
+    func testCustomFilmStaysEditableAfterDeletingItsTable() async throws {
+        let id = try await wideColorFixture()
+        let uuid = UUID()
+        let fileName = CustomLUTFiles.importFilename(for: uuid)
+        let film = FilmSource.custom(id: uuid, displayName: "Review", iso: 100, fileName: fileName)
+        let url = CustomLUTFiles.directory.appendingPathComponent(fileName)
+        let cube = try CubeLUT.parse("LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0")
+        _ = try await LUTImportPreparation.shared.save(cube, encoding: .sRGB, to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let session = try await PhotoEditSession.open(id: id, films: [film])
+        var recipe = PhotoEditRecipe(filmID: film.id, curve: .preset(.matte), exposure: 0.3)
+        recipe.crop.aspect = .square
+        recipe.crop.zoom = 2
+        let preview = try await session.preview(recipe)
+        try await session.save(recipe)
+        try FileManager.default.removeItem(at: url)
+        FilmProcessor.shared.removeCachedLUT(cacheKey: film.lutCacheKey)
+        let reopened = try await PhotoEditSession.open(id: id, films: [])
+        XCTAssertEqual(reopened.initialRecipe, recipe)
+        let restored = try await reopened.preview(recipe)
+        XCTAssertEqual(try redChannel(CIImage(cgImage: restored.image)), try redChannel(CIImage(cgImage: preview.image)), accuracy: 0.001)
+        recipe.crop = .init()
+        try await reopened.save(recipe)
+        let uncropped = try await PhotoEditSession.open(id: id, films: [])
+        XCTAssertEqual(uncropped.initialRecipe, recipe)
+        let data = await AssetImageLoader.shared.imageData(id: id)
+        XCTAssertEqual(try XCTUnwrap(CIImage(data: XCTUnwrap(data))).extent.size, CGSize(width: 128, height: 96))
+    }
+
+    func testLargestCustomFilmSurvivesPhotoKitStorage() async throws {
+        let id = try await wideColorFixture()
+        let asset = try XCTUnwrap(AssetImageLoader.shared.asset(id: id))
+        let input = try await DeferredPhotoEditingRequest.input(for: asset)
+        let output = PHContentEditingOutput(contentEditingInput: input)
+        try Self.syntheticCapture(width: 128, height: 96).write(to: output.renderedContentURL(for: .jpeg))
+        let dimension = CubeLUT.maximumDimension
+        var table = Data(count: dimension * dimension * dimension * 16)
+        table.withUnsafeMutableBytes { buffer in
+            var seed: UInt32 = 42
+            let values = buffer.bindMemory(to: Float.self)
+            for i in values.indices {
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                values[i] = i % 4 == 3 ? 1 : Float(seed) / Float(UInt32.max)
+            }
+        }
+        let filmID = UUID()
+        defer {
+            if let file = CustomLUTFiles.retainedFile(for: filmID) { try? FileManager.default.removeItem(at: file) }
+        }
+        let recipe = PhotoEditRecipe(filmID: filmID.uuidString)
+        var adjustment = PhotoEditSession.Adjustment(recipe: recipe, hasCameraOriginal: false, filmName: "Large")
+        try adjustment.preserveFilm(CubeLUT(data: table, dimension: dimension), id: filmID)
+        XCTAssertNil(adjustment.filmSnapshot)
+        output.adjustmentData = try adjustment.encoded()
+        try await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest(for: asset).contentEditingOutput = output }
+        let updated = try XCTUnwrap(AssetImageLoader.shared.asset(id: id))
+        let saved = try await DeferredPhotoEditingRequest.input(for: updated) { _ in true }
+        let decoded = try XCTUnwrap(PhotoEditSession.Adjustment.decode(saved.adjustmentData))
+        let cube = try XCTUnwrap(decoded.resolveFilm(in: []))
+        XCTAssertTrue(cube.data == table)
+    }
+
+    func testResetOfLegacyRecipeVerifiesOriginalResource() async throws {
+        let id = try await wideColorFixture()
+        let original = try await PhotoLibrary.currentStill(id: id)
+        let asset = try XCTUnwrap(AssetImageLoader.shared.asset(id: id))
+        let input = try await DeferredPhotoEditingRequest.input(for: asset)
+        let output = PHContentEditingOutput(contentEditingInput: input)
+        try Self.syntheticCapture(width: 80, height: 64).write(to: output.renderedContentURL(for: .jpeg))
+        let recipe = PhotoEditRecipe(exposure: 0.4)
+        output.adjustmentData = try PhotoEditSession.Adjustment(recipe: recipe, hasCameraOriginal: false).encoded()
+        try await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest(for: asset).contentEditingOutput = output }
+        let session = try await PhotoEditSession.open(id: id, films: [])
+        XCTAssertEqual(session.initialRecipe, recipe)
+        try await session.save(.init())
+        let updated = try XCTUnwrap(AssetImageLoader.shared.asset(id: id))
+        let reset = try await DeferredPhotoEditingRequest.input(for: updated) { _ in true }
+        XCTAssertNil(reset.adjustmentData)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(reset.fullSizeImageURL)), original.data)
+    }
+
+    func testResetPreservesThePreviousEditorsRenderedBase() async throws {
+        let id = try await wideColorFixture()
+        let asset = try XCTUnwrap(AssetImageLoader.shared.asset(id: id))
+        let input = try await DeferredPhotoEditingRequest.input(for: asset)
+        let output = PHContentEditingOutput(contentEditingInput: input)
+        let external = try Self.syntheticCapture(width: 80, height: 64)
+        try external.write(to: output.renderedContentURL(for: .jpeg))
+        output.adjustmentData = PHAdjustmentData(formatIdentifier: "org.example.other", formatVersion: "1", data: Data([1]))
+        try await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest(for: asset).contentEditingOutput = output }
+        let previous = try await PhotoLibrary.currentStill(id: id)
+        XCTAssertEqual(previous.data, external)
+        let session = try await PhotoEditSession.open(id: id, films: [])
+        try await session.save(.init(exposure: 0.4))
+        let edited = try await PhotoLibrary.currentStill(id: id)
+        XCTAssertNotEqual(edited.data, external)
+        _ = await AssetImageLoader.shared.preview(id: id, maxPixel: 80)
+        let reopened = try await PhotoEditSession.open(id: id, films: [])
+        try await reopened.save(.init())
+        let reset = try await PhotoLibrary.currentStill(id: id)
+        XCTAssertEqual(reset.orientation, previous.orientation)
+        XCTAssertEqual(reset.data, external, "Reset should restore the exact bytes of the previous editor's JPEG")
+        await PhotoEditChanges.shared.didSave(assetID: id)
+        let displayed = await AssetImageLoader.shared.preview(id: id, maxPixel: 80)
+        let preview = CIImage(cgImage: try XCTUnwrap(displayed?.cgImage))
+        let expected = try XCTUnwrap(CIImage(data: external))
+        XCTAssertEqual(try redChannel(preview), try redChannel(expected), accuracy: 0.012)
+        let thumbnail = await AssetImageLoader.shared.thumbnail(id: id, maxPixel: 80)
+        XCTAssertEqual(try redChannel(CIImage(cgImage: XCTUnwrap(thumbnail?.cgImage))), try redChannel(expected), accuracy: 0.012)
+        @MainActor func export() async -> URL? {
+            await PhotoShareExporter.export(Photo(assetLocalIdentifier: id, imageData: nil))
+        }
+        let exported = await export()
+        let url = try XCTUnwrap(exported)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        XCTAssertEqual(try Data(contentsOf: url), external)
     }
 
     // MARK: - 辅助

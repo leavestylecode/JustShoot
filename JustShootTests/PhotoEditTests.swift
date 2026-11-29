@@ -400,6 +400,23 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertEqual(locked, CGRect(x: 130, y: 60, width: 540, height: 540))
     }
 
+    func testFreeformResizingStopsAtMaximumZoomWithoutMovingOtherEdges() {
+        let size = CGSize(width: 1000, height: 1000)
+        var crop = PhotoEditCrop()
+        crop.aspect = .freeform
+        crop.zoom = 4
+        for ratio in [2.5, 0.4] {
+            crop.freeRatio = ratio
+            let frame = crop.selection(in: size)
+            for edge: PhotoCropEdge in ratio > 1 ? [.left, .right] : [.top, .bottom] {
+                let delta: CGFloat = edge == .left || edge == .top ? 125 : -125
+                XCTAssertEqual(crop.resizing(edge, by: delta, in: size).selection(in: size), frame)
+            }
+            let corner = crop.resizing(.bottomRight, translation: CGSize(width: -50, height: -50), in: size)
+            XCTAssertEqual(corner.selection(in: size), frame)
+        }
+    }
+
     func testPerspectivePersistsAndChangesPixelsWithoutExposingTransparentCorners() throws {
         let bounds = CGRect(x: 0, y: 0, width: 96, height: 64)
         let gradient = CIFilter(name: "CILinearGradient", parameters: [

@@ -1,4 +1,5 @@
 import Combine
+import CoreImage
 import ImageIO
 import UIKit
 import os
@@ -286,18 +287,28 @@ final class ImageLoader: ObservableObject, @unchecked Sendable {
         }
     }
 
-    static func downsample(_ source: CGImageSource, maxPixel: Int) -> CGImage? {
+    private static let orientationContext = CIContext(options: [.cacheIntermediates: false])
+
+    static func downsample(_ source: CGImageSource, maxPixel: Int, displayOrientation: Int32? = nil) -> CGImage? {
         // ImageIO's HEIF decoder can reject a thumbnail request larger than a small original.
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
         let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
         let edge = max(width, height)
+        let fileOrientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+        // PhotoKit can carry orientation outside the file. Apply exactly one transform.
+        let orientation = displayOrientation.flatMap { (1...8).contains($0) ? $0 : nil } ?? fileOrientation
+        let applyFileOrientation = orientation == fileOrientation
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: edge > 0 ? min(edge, maxPixel) : maxPixel,
-            kCGImageSourceCreateThumbnailWithTransform: true
+            kCGImageSourceCreateThumbnailWithTransform: applyFileOrientation
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        if applyFileOrientation || orientation == 1 { return thumbnail }
+        let upright = CIImage(cgImage: thumbnail).oriented(forExifOrientation: orientation)
+        return orientationContext.createCGImage(upright, from: upright.extent, format: .RGBA8,
+                                               colorSpace: thumbnail.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!)
     }
 
     private func thumbsDirectory() -> URL? {

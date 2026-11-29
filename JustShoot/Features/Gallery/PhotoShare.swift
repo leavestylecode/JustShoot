@@ -123,14 +123,24 @@ enum PhotoShareExporter {
         } else {
             localName = nil
         }
-        guard let data = await PhotoImage.exifData(for: photo) else {
+        let data: Data?
+        let orientation: Int32?
+        if let id = file.assetID {
+            let still = try? await PhotoLibrary.currentStill(id: id)
+            data = still?.data
+            orientation = still?.orientation
+        } else {
+            data = await PhotoImage.exifData(for: photo)
+            orientation = nil
+        }
+        guard let data else {
             Log.gallery.error("share_export_no_data id=\(photoID.uuidString, privacy: .public)")
             return nil
         }
         guard !Task.isCancelled else { return nil }
         // 转码到主线程外——48MP HEIC→JPEG 重编码有 CPU 成本，不阻塞 UI。
         let transcoded = await BlockingImageWork.shared.run {
-            jpegData(from: data)
+            jpegData(from: data, orientation: orientation)
         }
         guard !Task.isCancelled else { return nil }
         guard let jpeg = transcoded else {
@@ -154,14 +164,21 @@ enum PhotoShareExporter {
     /// 把原图字节（HEIC/JPEG）转码成 JPEG，**保留全部元数据**（EXIF/TIFF/GPS/朝向经 source props 拷贝）。
     /// ⚠️ 必须显式设 lossy quality——CGImageDestinationAddImageFromSource 跨类型会按目标默认质量重编码，
     /// 不设质量会被压成几百 KB（与 FilmProcessor 里同一坑，见该文件 2026-06-06 注释）。
-    nonisolated private static func jpegData(from data: Data, quality: CGFloat = 0.95) -> Data? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
-              let out = CFDataCreateMutable(nil, 0),
+    nonisolated private static func jpegData(from data: Data, orientation: Int32?, quality: CGFloat = 0.95) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let original = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let fileOrientation = (original?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+        let displayOrientation = orientation.flatMap { (1...8).contains($0) ? $0 : nil } ?? fileOrientation
+        if CGImageSourceGetType(src) == UTType.jpeg.identifier as CFString, fileOrientation == displayOrientation {
+            return data
+        }
+        guard let out = CFDataCreateMutable(nil, 0),
               let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1,
                                                           [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         else { return nil }
         // 单图属性同样带上 quality——destination 选项 + 单图属性双保险，确保高质量重编码。
-        let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality,
+                                      kCGImagePropertyOrientation: displayOrientation]
         CGImageDestinationAddImageFromSource(dest, src, 0, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return out as Data

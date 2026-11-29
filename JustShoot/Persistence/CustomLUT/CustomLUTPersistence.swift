@@ -8,6 +8,7 @@ enum CustomLUTPersistence {
                        save: (ModelContext) throws -> Void = { try $0.save() }) throws {
         let file = lut.fileURL
         let key = FilmSource.from(lut).lutCacheKey
+        try CustomLUTFiles.retainLegacyFile(file, id: lut.id)
         context.delete(lut)
         do { try save(context) }
         catch {

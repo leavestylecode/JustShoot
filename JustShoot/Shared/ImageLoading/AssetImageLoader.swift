@@ -7,6 +7,7 @@ import UIKit
 final class AssetImageLoader: @unchecked Sendable {
     static let shared = AssetImageLoader()
     private let manager = PHCachingImageManager()
+    private let editedImages = SharedImageRequests()
     private let versions = OSAllocatedUnfairLock(initialState: [String: UInt64]())
     private let cache = NSCache<NSString, UIImage>()
     private let previews = NSCache<NSString, UIImage>()
@@ -92,6 +93,25 @@ final class AssetImageLoader: @unchecked Sendable {
             request?.end("missing_asset", "authorization=\(PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue)")
             return nil
         }
+        // PhotoKit's display derivatives can still contain the previous edit after
+        // performChanges completes. Read a locally edited still at the requested size.
+        let revision = versions.withLock { $0[id] }
+        if let revision, let input = try? await DeferredPhotoEditingRequest.input(for: asset, networkAccessAllowed: false) {
+            let size = Int(max(targetSize.width, targetSize.height))
+            let source = DeferredEditingInput(value: input)
+            let key = "\(id)_\(revision)_\(size)"
+            if let image = await editedImages.image(for: key, decode: {
+                guard let url = source.value.fullSizeImageURL,
+                      let file = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let pixels = ImageLoader.downsample(file, maxPixel: size, displayOrientation: source.value.fullSizeImageOrientation)
+                else { return nil }
+                return UIImage(cgImage: pixels)
+            }) {
+                request?.end("edited_file")
+                return image
+            }
+        }
+        guard !Task.isCancelled else { request?.end("cancelled"); return nil }
         let opts = PHImageRequestOptions()
         opts.deliveryMode = onDegraded == nil ? .highQualityFormat : .opportunistic
         opts.resizeMode = resize

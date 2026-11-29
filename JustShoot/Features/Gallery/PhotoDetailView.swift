@@ -317,6 +317,7 @@ struct PhotoDetailView: View {
                                 wallpaperRatio: min(geometry.size.width, top + bottom) / max(1, geometry.size.width, top + bottom))
             }
             .coordinateSpace(name: "photoEditorControls")
+            .disabled(editor.saving)
         }
     }
 

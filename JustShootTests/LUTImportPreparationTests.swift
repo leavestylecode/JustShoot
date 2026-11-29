@@ -12,7 +12,7 @@ final class LUTImportPreparationTests: XCTestCase {
         let source = try cube(scale: 0.73)
         let canonical = try LUTImportPreparation.canonicalCube(source, encoding: .sRGB)
         XCTAssertEqual(canonical.data, source.data)
-        let decoded = try FilmProcessor.decodeCompiledLUT(LUTImportPreparation.compiledData(canonical))
+        let decoded = try FilmProcessor.decodeCompiledLUT(FilmProcessor.encodeCompiledLUT(canonical))
         XCTAssertEqual(decoded.data, source.data)
         XCTAssertEqual(decoded.dimension, source.dimension)
     }

@@ -233,7 +233,6 @@ struct PhotoEditorActions: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .frame(height: 44)
-        .disabled(editor.saving)
         .confirmationDialog("Discard photo edits?", isPresented: $editor.confirmingDiscard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive, action: onCancel)
             Button("Cancel", role: .cancel) {}
@@ -336,7 +335,6 @@ struct PhotoEditorView: View {
             toolBar
         }
         .pageContentWidth(PageLayout.cameraControlsWidth)
-        .disabled(editor.saving)
         .sheet(isPresented: $showsCurveManager) {
             NavigationStack { FilmCurveLibraryView(showsDoneButton: true) }
                 .environmentObject(curveLibrary)
@@ -394,11 +392,18 @@ struct PhotoEditorView: View {
         .disabled(editor.session == nil)
     }
 
+    private var retainedFilm: (id: String, name: String, recipe: PhotoEditRecipe)? {
+        guard let session = editor.session, let id = session.initialRecipe.filmID,
+              !films.contains(where: { $0.id == id }) else { return nil }
+        return (id, session.savedFilmName ?? String(localized: "Custom LUT"), session.initialRecipe)
+    }
+
     @ViewBuilder private var controls: some View {
         switch editor.tool {
         case .film:
             let choices = filmSettings.preferences.ordered(films).filter(filmSettings.preferences.isVisible)
-            PhotoEditFilmStrip(films: choices, hasCameraOriginal: editor.session?.hasCameraOriginal == true, recipe: $editor.recipe)
+            PhotoEditFilmStrip(films: choices, hasCameraOriginal: editor.session?.hasCameraOriginal == true,
+                              retainedFilm: retainedFilm, recipe: $editor.recipe)
         case .curve:
             curveChoices
         case .adjustments:

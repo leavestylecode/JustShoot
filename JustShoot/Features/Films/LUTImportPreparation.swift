@@ -28,23 +28,13 @@ actor LUTImportPreparation {
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         do {
-            try Self.compiledData(canonical).write(to: url, options: .atomic)
+            try FilmProcessor.encodeCompiledLUT(canonical).write(to: url, options: .atomic)
             try Task.checkCancellation()
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw error
         }
         return canonical.dimension
-    }
-
-    static func compiledData(_ cube: CubeLUT) -> Data {
-        var data = Data("JSLUT001".utf8)
-        var dimension = UInt32(cube.dimension).littleEndian
-        var count = UInt32(cube.data.count / 4).littleEndian
-        withUnsafeBytes(of: &dimension) { data.append(contentsOf: $0) }
-        withUnsafeBytes(of: &count) { data.append(contentsOf: $0) }
-        data.append(cube.data)
-        return data
     }
 
     /// sRGB is lossless. Gamma 2.4 uses the same D65/709 primaries and is

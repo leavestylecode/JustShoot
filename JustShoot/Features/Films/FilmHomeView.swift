@@ -224,7 +224,7 @@ struct FilmHomeView: View {
         let enteredISO = Float(importISO) ?? 200
         let iso = enteredISO.isFinite && enteredISO > 0 ? min(enteredISO, 102_400) : 200
         let id = UUID()
-        let fileName = "\(id.uuidString).jslut"
+        let fileName = CustomLUTFiles.importFilename(for: id)
 
         let dir = CustomLUT.storageDirectory
         let destURL = dir.appendingPathComponent(fileName)

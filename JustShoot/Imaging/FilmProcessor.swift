@@ -244,6 +244,16 @@ final class FilmProcessor: Sendable {
         }
     }
 
+    static func encodeCompiledLUT(_ cube: CubeLUT) -> Data {
+        var data = Data("JSLUT001".utf8)
+        var dimension = UInt32(cube.dimension).littleEndian
+        var count = UInt32(cube.data.count / 4).littleEndian
+        withUnsafeBytes(of: &dimension) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &count) { data.append(contentsOf: $0) }
+        data.append(cube.data)
+        return data
+    }
+
     /// 构建期生成的直接加载格式：magic(8) + dimension(UInt32 LE) + floatCount(UInt32 LE)
     /// + RGBA Float32 LE。Apple 平台均为 little-endian，payload 可直接交给 CIColorCube / Metal。
     static func decodeCompiledLUT(_ data: Data) throws -> CubeLUT {

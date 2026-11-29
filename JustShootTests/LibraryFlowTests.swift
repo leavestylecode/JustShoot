@@ -87,6 +87,27 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<CustomLUT>()).isEmpty)
     }
 
+    func testDeletedLegacyImportCanStillResolveAnExistingPhotoRecipe() throws {
+        let store = try container()
+        let lut = CustomLUT(displayName: "Previous import", fileName: UUID().uuidString + ".cube", iso: 200, dimension: 2)
+        store.mainContext.insert(lut)
+        try store.mainContext.save()
+        let id = lut.id
+        let file = lut.fileURL
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            if let archive = CustomLUTFiles.retainedFile(for: id) { try? FileManager.default.removeItem(at: archive) }
+        }
+        let text = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1"
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let saved = try PhotoEditSession.Adjustment(recipe: .init(filmID: id.uuidString), hasCameraOriginal: false).encoded()
+        try CustomLUTPersistence.delete(lut, in: store.mainContext)
+        let recipe = try XCTUnwrap(PhotoEditSession.Adjustment.decode(saved))
+        XCTAssertEqual(try recipe.resolveFilm(in: [])?.data, try CubeLUT.parse(text).data)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testDiskStoreKeepsOneLUTAndPhotoAfterFailedDeletionAndReopen() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
