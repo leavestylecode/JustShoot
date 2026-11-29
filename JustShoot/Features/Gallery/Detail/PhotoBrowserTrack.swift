@@ -14,6 +14,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
     @Binding var selection: UUID?
     var previewIDs: Set<UUID> = []
     var editingID: String?
+    var loadsThumbnails = true
     var onThumbnailTap: ((UUID, Int, UIImage) -> Void)?
     let configure: (Cell, PhotoGalleryCatalog.Item, Bool) -> Void
 
@@ -23,16 +24,12 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         let view: TrackView
         switch style {
         case .pages:
-            let layout = UICollectionViewFlowLayout()
-            layout.scrollDirection = .horizontal
-            layout.minimumInteritemSpacing = 0
-            layout.minimumLineSpacing = 0
-            view = TrackView(frame: .zero, collectionViewLayout: layout)
+            view = TrackView(frame: .zero, collectionViewLayout: PhotoPageLayout())
         case .thumbnails(let height):
             let layout = PhotoFilmstripLayout()
             layout.thumbnailHeight = height
             view = TrackView(frame: .zero, collectionViewLayout: layout)
-            view.decelerationRate = .fast
+            view.decelerationRate = .normal
             motion.filmstrip = view
         }
         view.backgroundColor = .clear
@@ -59,7 +56,8 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         let edited = view.editRevision != revision
         view.editRevision = revision
         let index = selection.flatMap { catalog.indexByID[$0] }
-        let moved = view.targetIndex != index
+        let previousIndex = view.targetIndex
+        let moved = previousIndex != index
         let hadSelection = view.targetIndex != nil
         view.targetIndex = index
         let styleChanged = style != view.style
@@ -78,10 +76,19 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
             // UIKit already positioned the pager when the user finished a swipe.
             view.position(animated: hadSelection && !catalogChanged && !motion.scrubbing && !UIAccessibility.isReduceMotionEnabled)
         }
-        guard old.editingID != editingID || edited || moved || styleChanged || catalogChanged || old.previewIDs != previewIDs else { return }
-        for cell in view.visibleCells {
-            guard let path = view.indexPath(for: cell) else { continue }
-            context.coordinator.configure(cell, at: path)
+        guard old.loadsThumbnails != loadsThumbnails || old.editingID != editingID || edited || moved || styleChanged || catalogChanged || old.previewIDs != previewIDs else { return }
+        if case .thumbnails = style, moved, !styleChanged, !catalogChanged, !edited, old.loadsThumbnails == loadsThumbnails {
+            // UIKit lays out the continuous emphasis. Only the two changed
+            // accessibility selections need reconfiguration while scrubbing.
+            for item in [previousIndex, index].compactMap({ $0 }) {
+                let path = IndexPath(item: item, section: 0)
+                if let cell = view.cellForItem(at: path) { context.coordinator.configure(cell, at: path) }
+            }
+        } else {
+            for cell in view.visibleCells {
+                guard let path = view.indexPath(for: cell) else { continue }
+                context.coordinator.configure(cell, at: path)
+            }
         }
     }
 
@@ -112,12 +119,18 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         override func layoutSubviews() {
             if let style, !bounds.isEmpty, bounds.size != lastSize || needsPosition {
                 lastSize = bounds.size
-                switch style {
-                case .pages:
-                    (collectionViewLayout as? UICollectionViewFlowLayout)?.itemSize = bounds.size
-                case .thumbnails(let height):
+                if case .thumbnails(let height) = style {
                     (collectionViewLayout as? PhotoFilmstripLayout)?.thumbnailHeight = height
-                    collectionViewLayout.invalidateLayout()
+                }
+                collectionViewLayout.invalidateLayout()
+                // Start at the selected photo before UIKit creates visible cells.
+                // This matters when opening a large catalog near its newest end.
+                if let targetIndex, numberOfSections > 0, targetIndex < numberOfItems(inSection: 0) {
+                    if let pages = collectionViewLayout as? PhotoPageLayout {
+                        bounds.origin.x = pages.offset(for: targetIndex)
+                    } else if let strip = collectionViewLayout as? PhotoFilmstripLayout {
+                        bounds.origin.x = strip.offset(for: CGFloat(targetIndex))
+                    }
                 }
                 needsPosition = true
             }
@@ -165,6 +178,10 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
 
     final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
         var parent: PhotoBrowserTrack
+        private var feedback: UISelectionFeedbackGenerator?
+        private var lastFeedbackIndex: Int?
+        private var lastFeedbackTime: CFTimeInterval = 0
+        private var lastPosterTime: CFTimeInterval = 0
 
         init(_ parent: PhotoBrowserTrack) { self.parent = parent }
 
@@ -193,6 +210,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
 
         func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
             collectionView.deselectItem(at: indexPath, animated: false)
+            endScrubFeedback()
             parent.motion.scrubbing = false
             if let view = collectionView as? TrackView, view.targetIndex == indexPath.item {
                 view.position(animated: !UIAccessibility.isReduceMotionEnabled)
@@ -216,6 +234,14 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
                 }
             }
             parent.motion.scrubbing = parent.style != .pages
+            if let layout = (scrollView as? UICollectionView)?.collectionViewLayout as? PhotoFilmstripLayout {
+                let generator = UISelectionFeedbackGenerator()
+                feedback = generator
+                lastFeedbackIndex = Int(layout.index(at: scrollView.contentOffset.x).rounded())
+                lastFeedbackTime = 0
+                lastPosterTime = 0
+                generator.prepare()
+            }
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -223,13 +249,24 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
             if let strip = view.collectionViewLayout as? PhotoFilmstripLayout {
                 guard parent.motion.scrubbing, view.isDragging || view.isDecelerating else { return }
                 let index = Int(strip.index(at: view.contentOffset.x).rounded())
+                let now = CACurrentMediaTime()
+                if view.isDragging, lastFeedbackIndex != index {
+                    lastFeedbackIndex = index
+                    if now - lastFeedbackTime >= 0.08 {
+                        feedback?.selectionChanged()
+                        feedback?.prepare()
+                        lastFeedbackTime = now
+                    }
+                }
+                // Keep the photo under the finger current, even if the finger pauses.
+                // During deceleration the strip moves natively between poster updates.
+                guard parent.catalog.ids.indices.contains(index),
+                      parent.catalog.ids[index] != parent.selection,
+                      view.isDragging || now - lastPosterTime >= 1.0 / 30.0 else { return }
+                lastPosterTime = now
                 selectThumbnail(at: IndexPath(item: index, section: 0), in: view)
-            } else if view.isDragging || view.isDecelerating, view.bounds.width > 0,
-                      parent.catalog.items.count > 1,
-                      let first = view.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)),
-                      let second = view.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)) {
-                let step = second.center.x - first.center.x
-                if step != 0 { parent.motion.followPage((view.bounds.midX - first.center.x) / step) }
+            } else if view.isDragging || view.isDecelerating, let pages = view.collectionViewLayout as? PhotoPageLayout {
+                parent.motion.followPage(pages.index(at: view.contentOffset.x))
             }
         }
 
@@ -251,10 +288,16 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
                 let index = layout.index(at: view.contentOffset.x).rounded()
                 selectThumbnail(at: IndexPath(item: Int(index), section: 0), in: view)
                 view.setContentOffset(CGPoint(x: layout.offset(for: index), y: 0), animated: false)
+                endScrubFeedback()
                 parent.motion.scrubbing = false
             } else {
                 commitPage(in: scrollView)
             }
+        }
+
+        private func endScrubFeedback() {
+            feedback = nil
+            lastFeedbackIndex = nil
         }
 
         private func commitPage(in scrollView: UIScrollView) {
@@ -271,6 +314,49 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
     }
 }
 
+/// Full-width, equal-sized pages need only the visible frames, even when the
+/// first selected photo sits thousands of items from the start of the library.
+final class PhotoPageLayout: UICollectionViewLayout {
+    private var count: Int { collectionView?.numberOfItems(inSection: 0) ?? 0 }
+    private var size: CGSize { collectionView?.bounds.size ?? .zero }
+    private var reversed: Bool { collectionView?.effectiveUserInterfaceLayoutDirection == .rightToLeft }
+
+    override var collectionViewContentSize: CGSize {
+        CGSize(width: CGFloat(count) * size.width, height: size.height)
+    }
+
+    func offset(for item: Int) -> CGFloat {
+        CGFloat(reversed ? count - 1 - item : item) * size.width
+    }
+
+    func index(at offset: CGFloat) -> CGFloat {
+        guard size.width > 0 else { return 0 }
+        let position = offset / size.width
+        return reversed ? CGFloat(count - 1) - position : position
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        size != newBounds.size
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        guard size.width > 0, count > 0, !rect.isEmpty else { return [] }
+        let first = Int(min(CGFloat(count), max(0, floor(rect.minX / size.width))))
+        let end = Int(min(CGFloat(count), max(0, ceil(rect.maxX / size.width))))
+        guard first < end else { return [] }
+        return (first..<end).compactMap { slot in
+            layoutAttributesForItem(at: IndexPath(item: reversed ? count - 1 - slot : slot, section: 0))
+        }
+    }
+
+    override func layoutAttributesForItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard path.section == 0, path.item < count else { return nil }
+        let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
+        attributes.frame = CGRect(origin: CGPoint(x: offset(for: path.item), y: 0), size: size)
+        return attributes
+    }
+}
+
 /// Keep the hosted viewport independent of system bar insets and UICollectionView's cell layout.
 /// Only this inner surface moves with the finger.
 final class PhotoPageCell: UICollectionViewCell {
@@ -283,7 +369,7 @@ final class PhotoPageCell: UICollectionViewCell {
     }
 
     let surface = UIView()
-    private var host: UIHostingController<Page>?
+    private var host: UIHostingController<Page?>?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -301,7 +387,7 @@ final class PhotoPageCell: UICollectionViewCell {
     func display(_ image: PagerImage, id: UUID, revision: Int) {
         let page = Page(image: image, id: id, revision: revision)
         if let host { host.rootView = page; return }
-        let controller = UIHostingController(rootView: page)
+        let controller = UIHostingController<Page?>(rootView: page)
         controller.safeAreaRegions = []
         controller.view.backgroundColor = .clear
         host = controller
@@ -314,7 +400,10 @@ final class PhotoPageCell: UICollectionViewCell {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, let host, host.parent == nil {
+        if window == nil, let host, host.parent != nil {
+            host.willMove(toParent: nil)
+            host.removeFromParent()
+        } else if window != nil, let host, host.parent == nil {
             attachHost()
             if let parent = host.parent { host.didMove(toParent: parent) }
         }
@@ -333,10 +422,7 @@ final class PhotoPageCell: UICollectionViewCell {
 
     func endDisplay() {
         contentView.layer.removeAnimation(forKey: "opacity")
-        host?.willMove(toParent: nil)
-        host?.view.removeFromSuperview()
-        host?.removeFromParent()
-        host = nil
+        host?.rootView = nil
         surface.transform = .identity
     }
 }

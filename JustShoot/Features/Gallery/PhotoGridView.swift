@@ -12,7 +12,7 @@ struct PhotoGridItemRevision: Equatable {
 }
 
 struct PhotoGridView: UIViewRepresentable {
-    fileprivate static let thumbnailSizes = [96, 160, 256, 320, 384, 512, 768, 1024, 1536, 2048]
+    static let thumbnailSizes = [96, 160, 256, 320, 384, 512, 768, 1024, 1536, 2048]
     let catalog: PhotoGalleryCatalog
     var defaultColumns = 3
     @Binding var zoomColumns: Int
@@ -21,7 +21,6 @@ struct PhotoGridView: UIViewRepresentable {
     let onOpen: (Photo) -> Void
     var isActive = true
     var transitionSource: PhotoGridTransitionSource?
-    var timeline: PhotoGridTimeline?
 
     private var preferredColumns: Int {
         SquareGridLayout.columnRange.contains(zoomColumns) ? zoomColumns : defaultColumns
@@ -96,7 +95,6 @@ struct PhotoGridView: UIViewRepresentable {
         private var dataSource: UICollectionViewDiffableDataSource<Int, UUID>!
         private var catalog: PhotoGalleryCatalog?
         private var prefetches: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
-        private var visibleRange: Range<Int>?
         private var isActive: Bool
         private var defersSharpThumbnails = false
         private var pendingColumns: Int?
@@ -165,7 +163,7 @@ struct PhotoGridView: UIViewRepresentable {
             guard catalog !== updated else { return }
             let previous = catalog
             catalog = updated
-            let changedIDs = PhotoGridItemRevision.changedIDs(from: previous?.revisions ?? [:], to: updated.revisions)
+            let changedIDs = previous.map { PhotoGridItemRevision.changedIDs(from: $0.revisions, to: updated.revisions) } ?? []
             guard previous?.ids != updated.ids || !changedIDs.isEmpty else { return }
             if previous?.ids != updated.ids {
                 rangeSelection.finish()
@@ -184,7 +182,11 @@ struct PhotoGridView: UIViewRepresentable {
                !grid.isDragging, !grid.isDecelerating, !grid.isEditing {
                 grid.revealNewestOnLayout = true
             }
-            dataSource.apply(snapshot, animatingDifferences: animating && !wasZooming)
+            if previous == nil {
+                dataSource.applySnapshotUsingReloadData(snapshot)
+            } else {
+                dataSource.apply(snapshot, animatingDifferences: animating && !wasZooming)
+            }
         }
 
         /// 把 cv 的选中态调整到与 binding 一致（外部变更驱动）。didSelect/didDeselect 反向已即时更新
@@ -269,21 +271,6 @@ struct PhotoGridView: UIViewRepresentable {
             return defersSharpThumbnails ? min(bucket, 320) : bucket
         }
 
-        func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard let grid = scrollView as? PhotoGridCollectionView, grid.isDragging || grid.isDecelerating,
-                  let timeline = parent.timeline, let catalog, let layout = grid.collectionViewLayout as? SquareGridLayout else { return }
-            let range = grid.isAtNewestEdge ? nil : layout.geometry.items(intersecting: grid.bounds.inset(by: grid.adjustedContentInset))
-            guard range != visibleRange else { return }
-            visibleRange = range
-            guard let range, let first = range.first, let last = range.last, catalog.items.indices.contains(last),
-                  !catalog.photos[first].isDeleted, !catalog.photos[last].isDeleted else { timeline.dates = nil; return }
-            let calendar = Calendar.autoupdatingCurrent
-            let start = calendar.startOfDay(for: catalog.photos[first].timestamp)
-            let end = calendar.startOfDay(for: catalog.photos[last].timestamp)
-            let dates = min(start, end)..<max(start, end)
-            if timeline.dates != dates { timeline.dates = dates }
-        }
-
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             deferSharpThumbnails()
             if scrollView.panGestureRecognizer.numberOfTouches == 1 { zoom.completeImmediately() }
@@ -346,7 +333,13 @@ struct PhotoGridView: UIViewRepresentable {
                 UISelectionFeedbackGenerator().selectionChanged()
             } else {
                 cv.deselectItem(at: indexPath, animated: false)
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if let layout = cv.collectionViewLayout as? SquareGridLayout,
+                   let columns = layout.tapZoomColumns(browsingColumns: parent.defaultColumns) {
+                    if let cell = cv.cellForItem(at: indexPath) {
+                        _ = zoom.adjust(in: cell, by: columns - layout.columns)
+                    }
+                    return
+                }
                 if let photo = catalog?[id] { parent.onOpen(photo) }
             }
         }
@@ -358,13 +351,7 @@ struct PhotoGridView: UIViewRepresentable {
 
         // Let UIKit extend a selection across rows and auto-scroll at the edge.
         func collectionView(_ cv: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
-            !zoom.isZooming && isActive
-        }
-
-        func collectionView(_ cv: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
-            parent.isSelecting = true
-            cv.isEditing = true
-            refreshEditingVisual(cv)
+            parent.isSelecting && cv.isEditing && isActive && !zoom.isZooming
         }
 
         // MARK: Prefetch
@@ -407,12 +394,15 @@ final class PhotoGridCollectionView: UICollectionView {
     var isAtNewestEdge: Bool { newestOffset - contentOffset.y < 2 }
 
     override func layoutSubviews() {
-        super.layoutSubviews()
-        if revealNewestOnLayout, window != nil, !bounds.isEmpty, contentSize.height > 0, numberOfSections > 0,
-           numberOfItems(inSection: 0) > 0 {
+        // Set the first viewport before UIKit asks for cells. Jumping after layout
+        // would format and load both ends of a cold library on the same frame.
+        if revealNewestOnLayout, window != nil, !bounds.isEmpty, numberOfSections > 0,
+           numberOfItems(inSection: 0) > 0, let layout = collectionViewLayout as? SquareGridLayout {
+            let height = layout.geometry(for: layout.columns).height
             revealNewestOnLayout = false
-            setContentOffset(CGPoint(x: contentOffset.x, y: newestOffset), animated: false)
+            bounds.origin.y = max(-adjustedContentInset.top, height - bounds.height + adjustedContentInset.bottom)
         }
+        super.layoutSubviews()
         let width = bounds.width - adjustedContentInset.left - adjustedContentInset.right
         guard viewportWidth != width else { return }
         viewportWidth = width
@@ -457,6 +447,14 @@ final class PhotoCell: UICollectionViewCell {
         thumbnail.frame = contentView.bounds
         thumbnail.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(thumbnail)
+    }
+
+    override var accessibilityLabel: String? {
+        get {
+            guard let photo = configuredPhoto, !photo.isDeleted else { return nil }
+            return photo.timestamp.formatted(date: .abbreviated, time: .shortened)
+        }
+        set { super.accessibilityLabel = newValue }
     }
 
     private func configureAccessibility() {
@@ -513,7 +511,6 @@ final class PhotoCell: UICollectionViewCell {
         self.maxPixel = maxPixel
         configureAccessibility()
         accessibilityIdentifier = "photo.\(photo.id.uuidString)"
-        accessibilityLabel = photo.timestamp.formatted(date: .abbreviated, time: .shortened)
         accessibilityValue = photo.isLivePhoto ? String(localized: "Live Photo") : nil
         isEditingMode = editing
         updateSelectionVisual()

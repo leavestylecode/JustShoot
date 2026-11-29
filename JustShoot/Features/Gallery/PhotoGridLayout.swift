@@ -11,6 +11,12 @@ final class SquareGridLayout: UICollectionViewLayout {
             minimum: 144, spacing: PhotoGridGeometry.spacing, maximum: columnRange.upperBound)
     }
 
+    /// A tap in an overview magnifies the touched part of the grid. Only
+    /// browsing densities open the photograph itself.
+    func tapZoomColumns(browsingColumns: Int) -> Int? {
+        columns > browsingColumns ? browsingColumns : nil
+    }
+
     struct Anchor {
         let indexPath: IndexPath
         let tilePoint: CGPoint

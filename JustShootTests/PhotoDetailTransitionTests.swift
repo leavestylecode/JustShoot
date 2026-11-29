@@ -33,6 +33,29 @@ final class PhotoDetailTransitionTests: XCTestCase {
         return (collection, coordinator)
     }
 
+    func testPagerVisitsOnlyVisiblePhotosAtDeepOffsetsInBothDirections() throws {
+        let layout = PhotoPageLayout()
+        let view = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 800), collectionViewLayout: layout)
+        view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "page")
+        let source = UICollectionViewDiffableDataSource<Int, Int>(collectionView: view) { view, path, _ in
+            view.dequeueReusableCell(withReuseIdentifier: "page", for: path)
+        }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(Array(0..<5000))
+        source.applySnapshotUsingReloadData(snapshot)
+        for direction in [UISemanticContentAttribute.forceLeftToRight, .forceRightToLeft] {
+            view.semanticContentAttribute = direction
+            let offset = (layout.offset(for: 4721) + layout.offset(for: 4722)) / 2
+            let rect = CGRect(origin: CGPoint(x: offset, y: 0), size: view.bounds.size)
+            XCTAssertEqual(layout.index(at: offset), 4721.5)
+            let cells = try XCTUnwrap(layout.layoutAttributesForElements(in: rect))
+            XCTAssertEqual(Set(cells.map { $0.indexPath.item }), [4721, 4722])
+            XCTAssertTrue(cells.allSatisfy { $0.size == view.bounds.size })
+        }
+        withExtendedLifetime(source) {}
+    }
+
     func testFilmstripCentersBothEndsAndInterpolatesWithoutChangingItsStride() throws {
         let layout = PhotoFilmstripLayout()
         let view = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 44), collectionViewLayout: layout)
@@ -398,7 +421,7 @@ final class PhotoDetailTransitionTests: XCTestCase {
         XCTAssertEqual(selectedTab, .photos)
     }
 
-    func testOneTapExpandsInPlaceAndRestoresGridAndToolbar() async throws {
+    func testDenseGridTapZoomsBeforeOpeningAndRestoresGridAndToolbar() async throws {
         let suite = "gallery-inline-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set(9, forKey: "gallery.density")
@@ -425,12 +448,22 @@ final class PhotoDetailTransitionTests: XCTestCase {
             previous?.makeKey()
             photos.forEach { ImageLoader.shared.removeDiskCache(for: $0.id) }
         }
-        let path = IndexPath(item: 30, section: 0)
+        let path = IndexPath(item: 75, section: 0)
         try await waitFor {
             let grid = self.photoGrid(in: root.view)
             return (grid?.cellForItem(at: path) as? PhotoCell)?.transitionImage != nil
         }
         let grid = try XCTUnwrap(photoGrid(in: root.view))
+        let coordinator = try XCTUnwrap(grid.delegate as? PhotoGridView.Coordinator)
+        XCTAssertFalse(coordinator.collectionView(grid, shouldBeginMultipleSelectionInteractionAt: path))
+        grid.delegate?.collectionView?(grid, didSelectItemAt: path)
+        try await waitFor {
+            (grid.collectionViewLayout as? SquareGridLayout)?.columns == 3 && !coordinator.zoom.isZooming
+                && (grid.cellForItem(at: path) as? PhotoCell)?.transitionImage != nil
+        }
+        XCTAssertFalse(grid.isEditing)
+        XCTAssertFalse(grid.accessibilityElementsHidden)
+        XCTAssertNil(visiblePhoto(in: root.view))
         let cell = try XCTUnwrap(grid.cellForItem(at: path) as? PhotoCell)
         let navigation = try XCTUnwrap(viewControllers(in: root).compactMap { $0 as? UINavigationController }
             .first { grid.isDescendant(of: $0.view) })
@@ -474,7 +507,7 @@ final class PhotoDetailTransitionTests: XCTestCase {
             XCTAssertNil(root.presentedViewController)
             XCTAssertEqual(navigation.viewControllers.count, stackDepth)
             XCTAssertEqual(toolbarSignature(navigation), originalToolbar)
-            XCTAssertEqual((grid.collectionViewLayout as? SquareGridLayout)?.columns, 9)
+            XCTAssertEqual((grid.collectionViewLayout as? SquareGridLayout)?.columns, 3)
             if cycle == 0 {
                 capture("gallery-expanded", window)
                 let viewport = try XCTUnwrap(visiblePhoto(in: root.view))
@@ -585,7 +618,7 @@ extension PhotoDetailTransitionTests {
     func testDeepLibraryInteractionFrameIntervals() async throws {
         let suite = "gallery-frames-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.set(4, forKey: "gallery.density")
+        defaults.set(3, forKey: "gallery.density")
         defer { defaults.removePersistentDomain(forName: suite) }
         let container = try ModelContainer(for: Photo.self, CustomLUT.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))

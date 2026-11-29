@@ -33,7 +33,11 @@ final class PhotoEditChanges {
     private var revisions: [String: Int] = [:]
 
     subscript(photo: Photo) -> Int {
-        guard !photo.isDeleted, let id = photo.assetLocalIdentifier else { return 0 }
+        photo.isDeleted ? 0 : revision(for: photo.assetLocalIdentifier)
+    }
+
+    func revision(for assetID: String?) -> Int {
+        guard let id = assetID else { return 0 }
         return revisions[id, default: 0]
     }
 

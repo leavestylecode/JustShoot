@@ -6,13 +6,15 @@ struct PhotoScrubber: View {
     let motion: PhotoBrowserMotion
     let catalog: PhotoGalleryCatalog
     @Binding var currentPhotoID: UUID?
+    var loadsThumbnails = true
     let onThumbnailTap: (UUID, Int, UIImage) -> Void
 
     var body: some View {
         let height: CGFloat = sizeClass == .regular ? 38 : 30
-        PhotoBrowserTrack(style: .thumbnails(height), motion: motion, catalog: catalog, selection: $currentPhotoID, onThumbnailTap: onThumbnailTap) {
+        PhotoBrowserTrack(style: .thumbnails(height), motion: motion, catalog: catalog, selection: $currentPhotoID,
+            loadsThumbnails: loadsThumbnails, onThumbnailTap: onThumbnailTap) {
             (cell: PhotoStripCell, item, selected) in
-            cell.show(item, selected: selected)
+            cell.show(item, selected: selected, loadsThumbnail: loadsThumbnails)
         }
         .frame(height: max(44, height + 8))
         .mask {
@@ -31,6 +33,12 @@ final class PhotoStripCell: UICollectionViewCell {
     private(set) var revision = 0
     var displayedImage: UIImage? { thumbnail.image }
     private var assetID: String?
+    private var date: Date?
+
+    override var accessibilityLabel: String? {
+        get { date?.formatted(date: .abbreviated, time: .shortened) }
+        set { super.accessibilityLabel = newValue }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -50,27 +58,31 @@ final class PhotoStripCell: UICollectionViewCell {
         thumbnail.frame = contentView.bounds
     }
 
-    func show(_ item: PhotoGalleryCatalog.Item, selected: Bool) {
+    func show(_ item: PhotoGalleryCatalog.Item, selected: Bool, loadsThumbnail: Bool = true) {
         accessibilityTraits = selected ? [.button, .selected] : .button
 
         let photo = item.photo
         guard !photo.isDeleted else { endDisplay(); return }
         let edit = PhotoEditChanges.shared[photo]
         let asset = photo.assetLocalIdentifier
-        guard item.id != photoID || revision != edit || asset != assetID else { return }
-        endDisplay()
-        photoID = item.id
-        revision = edit
-        assetID = asset
-        accessibilityIdentifier = "gallery.thumbnail.\(item.id.uuidString)"
-        accessibilityLabel = photo.timestamp.formatted(date: .abbreviated, time: .shortened)
         let pixels = PhotoDetailImagePolicy.thumbnailMaxPixel
-        if let asset {
-            thumbnail.image = AssetImageLoader.shared.cachedThumbnail(id: asset, maxPixel: pixels)
-        } else {
-            thumbnail.image = ImageLoader.shared.cachedThumbnail(for: item.id, maxPixel: pixels)
+        if item.id != photoID || revision != edit || asset != assetID {
+            endDisplay()
+            photoID = item.id
+            revision = edit
+            assetID = asset
+            accessibilityIdentifier = "gallery.thumbnail.\(item.id.uuidString)"
+            date = photo.timestamp
+            if let asset {
+                let loader = AssetImageLoader.shared
+                thumbnail.image = PhotoGridView.thumbnailSizes.lazy.filter { $0 >= pixels }
+                    .compactMap { loader.cachedThumbnail(id: asset, maxPixel: $0) }.first
+            } else {
+                thumbnail.image = ImageLoader.shared.cachedThumbnail(for: item.id, maxPixel: pixels)
+                    ?? ImageLoader.shared.anyCachedThumbnail(for: item.id)
+            }
         }
-        guard thumbnail.image == nil else { return }
+        guard loadsThumbnail, thumbnail.image == nil, request == nil else { return }
         request = Task { [weak self] in
             let result = await PhotoImage.thumbnail(for: photo, maxPixel: pixels)
             guard !Task.isCancelled else { return }
@@ -82,6 +94,7 @@ final class PhotoStripCell: UICollectionViewCell {
         request?.cancel()
         request = nil
         photoID = nil
+        date = nil
         thumbnail.image = nil
     }
 }

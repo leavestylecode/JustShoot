@@ -31,7 +31,6 @@ private struct GalleryContent: View {
 
     @Environment(GalleryViewer.self) private var viewer
     private var transitionSource: PhotoGridTransitionSource { viewer.source }
-    @State private var timeline = PhotoGridTimeline()
     @State private var isSelecting = false
     @State private var selectedPhotos: Set<UUID> = []
     @State private var isPreparingShare = false
@@ -65,8 +64,7 @@ private struct GalleryContent: View {
                             detail.open(reduceMotion: reduceMotion) { viewer.selection = detail }
                         },
                         isActive: isVisible && (viewer.selection?.showsGridDuringReturn ?? true),
-                        transitionSource: transitionSource,
-                        timeline: timeline
+                        transitionSource: transitionSource
                     )
                     // UIKit adjusts for system bars, but only SwiftUI knows the capsule's inset.
                     .ignoresSafeArea(edges: capsuleTabSelection != nil && !isSelecting ? .top : .all)
@@ -90,7 +88,7 @@ private struct GalleryContent: View {
                     .accessibilityLabel("Select All")
                     .accessibilityValue(Text("\(selectedPhotos.count) selected"))
                 } else {
-                    GalleryGridHeading(timeline: timeline, count: photos.count)
+                    GalleryGridHeading(count: photos.count)
                 }
             }
             .sharedBackgroundVisibilityIfAvailable(hidden: !isSelecting)
@@ -276,30 +274,21 @@ private struct GallerySaveIndicator: View {
     }
 }
 
-@MainActor @Observable final class PhotoGridTimeline {
-    var dates: Range<Date>?
-}
-
 private struct GalleryGridHeading: View {
-    let timeline: PhotoGridTimeline
     let count: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Gallery").font(.title.bold())
-            Group {
-                if let dates = timeline.dates {
-                    if Calendar.autoupdatingCurrent.isDate(dates.lowerBound, inSameDayAs: dates.upperBound) {
-                        Text(dates.lowerBound, format: .dateTime.year().month().day())
-                    } else {
-                        Text(verbatim: dates.formatted(.interval.year().month().day()))
-                    }
-                } else { Text("\(count) photos") }
-            }
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
+            Text("\(PhotoLibrary.albumTitle) Album")
+                .font(.title2.bold())
+            Text("\(count) photos")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
         }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("gallery.heading")
     }
 }
 

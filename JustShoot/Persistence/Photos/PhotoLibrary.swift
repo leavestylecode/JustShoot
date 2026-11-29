@@ -51,7 +51,7 @@ enum PhotoDeletionPolicy {
 }
 
 enum PhotoLibrary {
-    private static let albumTitle = "OOO"
+    static let albumTitle = "OOO"
     private static let legacyAlbumTitle = "JustShoot"
     private static let legacyCaptureFilenamePrefix = "JustShoot_"
 

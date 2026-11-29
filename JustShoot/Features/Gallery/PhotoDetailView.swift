@@ -114,6 +114,7 @@ struct PhotoDetailView: View {
     @State private var shareTask: Task<Void, Never>?
     @State private var isDeleting = false
     @State private var localDeletionID: UUID?
+    @State private var reconciliationVersion = 0
     @State private var actionError: String?
     @State private var thumbWarmupTask: Task<Void, Never>?
     @State private var assetPreheat: AssetImageLoader.Preheat?
@@ -165,7 +166,7 @@ struct PhotoDetailView: View {
     }
 
     private var visiblePreviewIDs: Set<UUID> {
-        guard isVisible, !motion.scrubbing, let currentPhotoID else { return [] }
+        guard isVisible, !motion.scrubbing, galleryExpansion?.phase != .opening, let currentPhotoID else { return [] }
         if limitsPreviewsToCurrent { return [currentPhotoID] }
         let range = PhotoDetailImagePolicy.previewRange(count: photos.count, currentIndex: currentIndex)
         return Set(catalog.ids[range])
@@ -187,7 +188,7 @@ struct PhotoDetailView: View {
         .onAppear {
             isVisible = true
             Diagnostics.emit("photo_detail_open", id: currentPhotoID?.uuidString ?? "photo-detail",
-                fields: "count=\(photos.count) photos_auth=\(PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue)")
+                fields: "count=\(photos.count)")
             dismisser.onDismiss = escape
             if galleryExpansion == nil { reconcilePhotos() }
             schedulePreheat()
@@ -203,6 +204,9 @@ struct PhotoDetailView: View {
             schedulePreheat()
         }
         .onChange(of: motion.scrubbing) { schedulePreheat() }
+        .onChange(of: galleryExpansion?.phase) { _, phase in
+            if phase == .viewing { schedulePreheat() }
+        }
         .onDisappear {
             isVisible = false
             dismisser.onDismiss = nil
@@ -222,7 +226,16 @@ struct PhotoDetailView: View {
         // 「照片」app 删掉当前资产 → PhotoLibrarySync 剪掉索引行 → 快照数组里留下已删 @Model，
         // 渲染读其属性即崩。监听 reconcile 完成通知，把快照与底层数据重新对齐。
         .onReceive(NotificationCenter.default.publisher(for: .photoLibraryDidReconcile)) { _ in
-            reconcilePhotos(reloadIndex: true)
+            reconciliationVersion += 1
+        }
+        .task(id: reconciliationVersion, priority: .utility) {
+            guard reconciliationVersion > 0 else { return }
+            do {
+                let indexed = try await Self.indexedPhotos(catalog.ids, in: modelContext.container)
+                if !Task.isCancelled { reconcilePhotos(indexedModels: indexed) }
+            } catch {
+                if !Task.isCancelled { actionError = String(localized: "Photos could not be loaded. Please try again.") }
+            }
         }
         .alert("Photo action failed", isPresented: Binding(
             get: { actionError != nil }, set: { if !$0 { actionError = nil } }
@@ -275,7 +288,7 @@ struct PhotoDetailView: View {
     }
 
     @ViewBuilder private var informationContent: some View {
-        if editor == nil, let photo = currentPhoto {
+        if editor == nil, galleryExpansion?.phase != .opening, !motion.scrubbing, let photo = currentPhoto {
             PhotoInfoPanel(photo: photo, dismisser: dismisser)
                 .id(photo.assetLocalIdentifier)
                 .id(photo.id)
@@ -332,9 +345,9 @@ struct PhotoDetailView: View {
     private var detailControls: some View {
         VStack(spacing: 0) {
             ZStack {
-                photoDate.frame(minWidth: 132, minHeight: 44).padding(.horizontal, 10).cameraControlSurface()
+                photoDate.frame(minWidth: 132, minHeight: 36).padding(.horizontal, 10).cameraControlSurface()
                 HStack {
-                    Button(action: close) { Image(systemName: galleryExpansion == nil ? "xmark" : "chevron.backward") }
+                    Button(action: close) { topControl(galleryExpansion == nil ? "xmark" : "chevron.backward") }
                         .accessibilityLabel(galleryExpansion == nil ? Text("Close") : Text("Back"))
                         .accessibilityIdentifier("gallery.back")
                     Spacer()
@@ -344,16 +357,18 @@ struct PhotoDetailView: View {
                         Button(action: { dismisser.setInformationVisible(true) }) { Label("Photo information", systemImage: "info.circle") }
                         Button(role: .destructive, action: requestDeletion) { Label("Delete", systemImage: "trash") }
                             .disabled(isDeleting)
-                    } label: { Image(systemName: "ellipsis") }
+                    } label: { topControl("ellipsis") }
+                    .menuStyle(.button)
                     .accessibilityLabel("More")
+                    .accessibilityIdentifier("gallery.more")
                 }
             }
-            .modifier(GalleryButtonStyle())
+            .buttonStyle(.plain)
             .frame(minHeight: 44)
             .padding(.horizontal, 16)
             liveBadge
             Spacer()
-            if galleryExpansion?.phase != .opening { strip }
+            strip
             HStack { bottomActions }
                 .modifier(GalleryButtonStyle())
                 .frame(minHeight: 44)
@@ -364,6 +379,15 @@ struct PhotoDetailView: View {
         .background(alignment: .bottom) { controlGradient }
         .modifier(GalleryControlsVisibility(controller: dismisser,
             viewing: (galleryExpansion?.phase ?? .viewing) == .viewing))
+    }
+
+    private func topControl(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 17, weight: .semibold))
+            .frame(width: 36, height: 36)
+            .cameraControlSurface()
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
     }
 
     private var photoSurface: some View {
@@ -408,7 +432,8 @@ struct PhotoDetailView: View {
     }
 
     private var strip: some View {
-        PhotoScrubber(motion: motion, catalog: catalog, currentPhotoID: $currentPhotoID) { id, revision, image in
+        PhotoScrubber(motion: motion, catalog: catalog, currentPhotoID: $currentPhotoID,
+            loadsThumbnails: galleryExpansion?.phase != .opening) { id, revision, image in
             tappedPoster = (id, revision, image)
         }
             .padding(.horizontal, 18)
@@ -434,7 +459,7 @@ struct PhotoDetailView: View {
     /// 不收 index 入参——sleep 唤醒后总是用最新的 `currentIndex`，避免捕获过期快照。
     private func schedulePreheat() {
         cancelPreheat()
-        guard isVisible, !motion.scrubbing else { return }
+        guard isVisible, galleryExpansion?.phase != .opening, !motion.scrubbing else { return }
         let placeholder = Self.placeholderMaxPixel
 
         thumbWarmupTask = Task { @MainActor in
@@ -522,7 +547,7 @@ struct PhotoDetailView: View {
         .accessibilityLabel("Share this photo")
         Spacer()
         HStack(spacing: 0) {
-            let id = motion.scrubbing ? nil : currentPhoto?.assetLocalIdentifier
+            let id = motion.scrubbing || galleryExpansion?.phase == .opening ? nil : currentPhoto?.assetLocalIdentifier
             PhotoFavoriteButton(assetID: id) { actionError = $0 }
                 .id(id)
             Button { dismisser.setInformationVisible(true) } label: { Image(systemName: "info.circle") }
@@ -580,22 +605,14 @@ struct PhotoDetailView: View {
 
     // MARK: - Actions
 
+    @concurrent private static func indexedPhotos(_ ids: [UUID], in container: ModelContainer) async throws -> Set<PersistentIdentifier> {
+        let context = ModelContext(container)
+        return Set(try context.fetchIdentifiers(FetchDescriptor<Photo>(predicate: #Predicate { ids.contains($0.id) })))
+    }
+
     /// 与底层数据对账：剔除快照里已被删除 / 失效的 Photo（跨视图删除、状态恢复会留下 stale 引用，
     /// 渲染时访问其属性会崩）。保持相邻位置，整册皆空则退出。
-    private func reconcilePhotos(removing removedIDs: Set<UUID> = [], reloadIndex: Bool = false) {
-        var indexedModels: Set<PersistentIdentifier>?
-        if reloadIndex {
-            do {
-                let ids = catalog.ids
-                // isDeleted resets after a save. Fetch identities only on reconciliation,
-                // never image blobs or the catalog during ordinary paging/UI updates.
-                indexedModels = Set(try modelContext.fetchIdentifiers(
-                    FetchDescriptor<Photo>(predicate: #Predicate { ids.contains($0.id) })))
-            } catch {
-                actionError = String(localized: "Photos could not be loaded. Please try again.")
-                return
-            }
-        }
+    private func reconcilePhotos(removing removedIDs: Set<UUID> = [], indexedModels: Set<PersistentIdentifier>? = nil) {
         let live = catalog.items.compactMap { item -> Photo? in
             guard !removedIDs.contains(item.id),
                   indexedModels?.contains(item.modelID) != false,

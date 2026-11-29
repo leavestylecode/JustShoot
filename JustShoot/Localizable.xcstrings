@@ -121,6 +121,16 @@
         }
       }
     },
+    "%@ Album" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 相册"
+          }
+        }
+      }
+    },
     "%lld photos" : {
       "localizations" : {
         "en" : {
