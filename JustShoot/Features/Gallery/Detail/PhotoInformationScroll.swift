@@ -24,6 +24,7 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
         let information: UIHostingController<Information>
         let dismisser: DragDismissController
         private var startedAtPhoto = false
+        private var pendingSnap: (visible: Bool, velocity: CGFloat)?
         private var minimumInformationHeight: NSLayoutConstraint?
         private var lastSize = CGSize.zero
 
@@ -64,6 +65,7 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
             }
             page.safeAreaRegions = []
             information.view.accessibilityElementsHidden = true
+            information.view.alpha = 0
             information.safeAreaRegions = []
             information.sizingOptions = .intrinsicContentSize
             let content = scroll.contentLayoutGuide, frame = scroll.frameLayoutGuide
@@ -90,22 +92,23 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             if scroll.bounds.size != lastSize {
-                let wasOpen = dismisser.showingInfo
+                let wasOpen = scroll.revealDestination ?? dismisser.showingInfo
                 lastSize = scroll.bounds.size
                 minimumInformationHeight?.constant = scroll.revealOffset
-                if wasOpen { scroll.setContentOffset(CGPoint(x: 0, y: scroll.revealOffset), animated: false) }
+                scroll.reveal(wasOpen, animated: false)
             }
             positionPhoto()
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             positionPhoto()
-            let visible = scroll.contentOffset.y > 1
+            // Once the closing spring crosses zero, its small return shouldn't toggle the controls again.
+            let visible = scroll.contentOffset.y > 1 && (scroll.revealDestination != false || dismisser.showingInfo)
             if visible != dismisser.showingInfo {
                 information.view.accessibilityElementsHidden = !visible
                 dismisser.informationDidScroll(visible: visible)
             }
-            if !scroll.isTracking && !scroll.isDragging && !scroll.isDecelerating && !scroll.animatingReveal {
+            if !scroll.isTracking && !scroll.isDragging && !scroll.isDecelerating && scroll.revealDestination == nil {
                 settle()
             }
         }
@@ -115,19 +118,24 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
             if dismisser.informationPhase != phase { dismisser.informationPhase = phase }
         }
 
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
-
-        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            if !decelerate { settle() }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            if scroll.revealDestination == nil { settle() }
         }
 
-        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-            scroll.animatingReveal = false
-            settle()
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if let snap = pendingSnap {
+                pendingSnap = nil
+                scroll.reveal(snap.visible, releaseVelocity: snap.velocity)
+            } else if !decelerate { settle() }
         }
 
         private func positionPhoto() {
             let offset = min(scroll.revealOffset, max(0, scroll.contentOffset.y))
+            let progress = scroll.revealOffset > 0 ? offset / scroll.revealOffset : 0
+            if dismisser.informationProgress != progress {
+                dismisser.informationProgress = progress
+            }
+            information.view.alpha = progress * progress * (3 - 2 * progress)
             guard offset > 0, let viewport = dismisser.currentViewport else {
                 page.view.transform = .identity
                 return
@@ -137,13 +145,13 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
             // Center-crop the same displayed image into the information header as the finger moves.
             let headerHeight = scroll.bounds.height - scroll.revealOffset
             let fill = max(scroll.bounds.width / imageSize.width, headerHeight / imageSize.height)
-            let progress = offset / scroll.revealOffset
             let scale = UIAccessibility.isReduceMotionEnabled ? 1 : 1 + (fill - 1) * progress
             page.view.transform = CGAffineTransform(translationX: 0, y: offset / 2).scaledBy(x: scale, y: scale)
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-            scroll.animatingReveal = false
+            scroll.cancelReveal()
+            pendingSnap = nil
             dismisser.informationPhase = .moving
             startedAtPhoto = scrollView.contentOffset.y <= 1
         }
@@ -154,27 +162,87 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
             guard anchor > 0 else { return }
             let target = targetContentOffset.pointee.y
             // A short swipe opens the header. A finger already past it keeps its native momentum.
-            if startedAtPhoto && scrollView.contentOffset.y < anchor && target >= anchor {
-                targetContentOffset.pointee.y = anchor
-            } else if target < anchor {
-                let opens = velocity.y > 0.2 || (velocity.y >= -0.2 && target > anchor / 2)
-                targetContentOffset.pointee.y = opens ? anchor : 0
-            }
+            let release = scrollView.contentOffset.y
+            guard target < anchor || (startedAtPhoto && release < anchor) else { return }
+            let opens = velocity.y > 0.2 || (velocity.y >= -0.2 && target > anchor / 2)
+            // UIScrollView reports points per millisecond; Spring expects points per second.
+            pendingSnap = (opens, velocity.y * 1_000)
+            targetContentOffset.pointee.y = release
         }
     }
 }
 
 final class PhotoInformationScrollView: UIScrollView {
     weak var dismisser: DragDismissController?
-    fileprivate var animatingReveal = false
+    private struct Reveal {
+        let visible: Bool
+        let from: CGFloat
+        let to: CGFloat
+        let velocity: CGFloat
+        let start: CFTimeInterval
+        let spring: Spring
+    }
+    // A tap picks up quickly and eases into place. A released drag carries momentum
+    // through the detent and settles back, as in Photos.
+    private static let buttonSpring = Spring(response: 0.33, dampingRatio: 1.0)
+    private static let releaseSpring = Spring(response: 0.215, dampingRatio: 0.78)
+    private var motion: Reveal?
+    private var displayLink: CADisplayLink?
+    var revealDestination: Bool? { motion?.visible }
     var revealOffset: CGFloat { bounds.height - min(bounds.width, bounds.height * 0.55) }
 
-    func reveal(_ visible: Bool) {
-        let target = CGPoint(x: 0, y: visible ? revealOffset : 0)
-        guard contentOffset != target else { return }
-        animatingReveal = !UIAccessibility.isReduceMotionEnabled
-        if animatingReveal { dismisser?.informationPhase = .moving }
-        setContentOffset(target, animated: animatingReveal)
+    func reveal(_ visible: Bool, animated: Bool = true, releaseVelocity: CGFloat? = nil) {
+        let now = CACurrentMediaTime()
+        let inheritedVelocity = motion.map {
+            $0.spring.velocity(fromValue: $0.from, toValue: $0.to, initialVelocity: $0.velocity, time: now - $0.start)
+        }
+        cancelReveal()
+        if isDecelerating {
+            if #available(iOS 17.4, *) { stopScrollingAndZooming() }
+            else { setContentOffset(contentOffset, animated: false) }
+        }
+        let target = visible ? revealOffset : 0
+        guard animated, window != nil, !UIAccessibility.isReduceMotionEnabled, abs(target - contentOffset.y) > 0.5 else {
+            contentOffset.y = target
+            dismisser?.informationPhase = visible ? .information : .photo
+            return
+        }
+        let limit = abs(target - contentOffset.y) * 12
+        // Limit a flick near the detent. A retargeted animation already has a continuous velocity.
+        let velocity = inheritedVelocity ?? min(limit, max(-limit, releaseVelocity ?? 0))
+        motion = Reveal(visible: visible, from: contentOffset.y, to: target,
+            velocity: velocity, start: now,
+            spring: releaseVelocity == nil ? Self.buttonSpring : Self.releaseSpring)
+        dismisser?.informationPhase = .moving
+        let link = CADisplayLink(target: self, selector: #selector(advanceReveal))
+        if let maximum = window?.windowScene?.screen.maximumFramesPerSecond {
+            let rate = Float(maximum)
+            link.preferredFrameRateRange = .init(minimum: min(60, rate), maximum: rate, preferred: rate)
+        }
+        displayLink = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func advanceReveal(_ link: CADisplayLink) {
+        guard let motion else { return }
+        let time = link.targetTimestamp - motion.start
+        if time >= motion.spring.settlingDuration {
+            reveal(motion.visible, animated: false)
+        } else {
+            contentOffset.y = motion.spring.value(fromValue: motion.from, toValue: motion.to,
+                initialVelocity: motion.velocity, time: time)
+        }
+    }
+
+    fileprivate func cancelReveal() {
+        displayLink?.invalidate()
+        displayLink = nil
+        motion = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { cancelReveal() }
     }
 
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {

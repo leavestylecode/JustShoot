@@ -95,22 +95,110 @@ final class PhotoDetailTransitionTests: XCTestCase {
         let scroll = controller.scroll
         scroll.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         let anchor = scroll.revealOffset
-        func projectedTarget(release: CGFloat, projected: CGFloat) -> CGFloat {
+        func projectedTarget(release: CGFloat, projected: CGFloat, velocity: CGFloat = 1) -> CGFloat {
             scroll.contentOffset.y = 0
             controller.scrollViewWillBeginDragging(scroll)
             XCTAssertEqual(state.informationPhase, .moving)
             scroll.contentOffset.y = release
             var target = CGPoint(x: 0, y: projected)
-            controller.scrollViewWillEndDragging(scroll, withVelocity: CGPoint(x: 0, y: 1), targetContentOffset: &target)
+            controller.scrollViewWillEndDragging(scroll, withVelocity: CGPoint(x: 0, y: velocity), targetContentOffset: &target)
+            controller.scrollViewDidEndDragging(scroll, willDecelerate: true)
             return target.y
         }
-        XCTAssertEqual(projectedTarget(release: anchor / 2, projected: anchor + 40), anchor)
+        XCTAssertEqual(projectedTarget(release: 12, projected: 20, velocity: 0), 12)
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+        XCTAssertEqual(projectedTarget(release: anchor / 2, projected: anchor + 40), anchor / 2)
+        XCTAssertEqual(scroll.contentOffset.y, anchor)
         XCTAssertEqual(projectedTarget(release: anchor + 64, projected: anchor + 110), anchor + 110)
         controller.scrollViewDidEndDecelerating(scroll)
         XCTAssertEqual(state.informationPhase, .information)
         scroll.contentOffset.y = 0
         XCTAssertEqual(state.informationPhase, .photo)
         XCTAssertTrue(controller.information.view.accessibilityElementsHidden)
+    }
+
+    func testInformationAndChromeFollowTheFingerInBothDirections() {
+        let state = DragDismissController()
+        let controller = PhotoInformationScroll<Color, Color>.Controller(page: .black, information: .white, dismisser: state)
+        controller.loadViewIfNeeded()
+        let scroll = controller.scroll
+        scroll.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.scrollViewWillBeginDragging(scroll)
+        for fraction: CGFloat in [0.25, 0.5, 1, 0.5, 0.25, 0] {
+            scroll.contentOffset.y = scroll.revealOffset * fraction
+            XCTAssertEqual(state.informationProgress, fraction, accuracy: 0.001)
+            XCTAssertEqual(controller.information.view.alpha, fraction * fraction * (3 - 2 * fraction), accuracy: 0.001)
+        }
+    }
+
+    func testReversingAnInformationDragKeepsImmersiveModeUntilInformationSettles() {
+        let state = DragDismissController()
+        state.toggleChrome()
+        state.informationPhase = .moving
+        state.informationDidScroll(visible: true)
+        XCTAssertTrue(state.chromeHidden)
+        state.informationDidScroll(visible: false)
+        state.informationPhase = .photo
+        XCTAssertTrue(state.chromeHidden)
+        state.informationDidScroll(visible: true)
+        state.informationPhase = .information
+        XCTAssertFalse(state.chromeHidden)
+    }
+
+    func testInfoButtonCanReverseAnUnfinishedReveal() async throws {
+        let state = DragDismissController()
+        let controller = PhotoInformationScroll<Color, Color>.Controller(page: .black, information: .white, dismisser: state)
+        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
+        let previous = window.windowScene?.windows.first(where: \.isKeyWindow)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        window.layoutIfNeeded()
+        let scroll = controller.scroll
+        scroll.reveal(true)
+        if !UIAccessibility.isReduceMotionEnabled {
+            try await waitFor { state.informationProgress > 0 && state.informationProgress < 1 }
+            let position = scroll.contentOffset
+            scroll.reveal(false)
+            XCTAssertEqual(scroll.contentOffset, position)
+        } else {
+            XCTAssertEqual(scroll.contentOffset.y, scroll.revealOffset)
+            scroll.reveal(false)
+        }
+        try await waitFor { scroll.revealDestination == nil && state.informationPhase == .photo }
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+        XCTAssertTrue(controller.information.view.accessibilityElementsHidden)
+    }
+
+    func testReleasedInformationSwipeTravelsThroughTheDetentBeforeSettling() async throws {
+        let state = DragDismissController()
+        let controller = PhotoInformationScroll<Color, Color>.Controller(page: .black, information: .white, dismisser: state)
+        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
+        let previous = window.windowScene?.windows.first(where: \.isKeyWindow)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        window.layoutIfNeeded()
+        let scroll = controller.scroll
+        let anchor = scroll.revealOffset
+        scroll.contentOffset.y = anchor / 3
+        scroll.reveal(true, releaseVelocity: 650)
+        if !UIAccessibility.isReduceMotionEnabled {
+            try await waitFor { scroll.contentOffset.y > anchor + 1 }
+            XCTAssertEqual(state.informationPhase, .moving)
+            XCTAssertEqual(state.informationProgress, 1)
+        }
+        try await waitFor { state.informationPhase == .information }
+        XCTAssertEqual(scroll.contentOffset.y, anchor)
+
+        scroll.contentOffset.y = anchor / 2
+        scroll.reveal(false, releaseVelocity: -650)
+        if !UIAccessibility.isReduceMotionEnabled {
+            try await waitFor { scroll.contentOffset.y < -1 }
+            XCTAssertFalse(state.showingInfo)
+        }
+        try await waitFor { state.informationPhase == .photo }
+        XCTAssertEqual(scroll.contentOffset.y, 0)
     }
 
     func testEditingKeepsTheCurrentStillViewportAndRestoresItOnCancel() async throws {

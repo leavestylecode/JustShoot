@@ -22,8 +22,13 @@ import os
     /// 是否正在下拉。驱动 chrome（导航栏/工具栏/scrubber/角标）的隐藏。
     var dragging = false
     private(set) var showingInfo = false
+    var informationProgress: CGFloat = 0
     enum InformationPhase { case photo, moving, information }
-    var informationPhase = InformationPhase.photo
+    var informationPhase = InformationPhase.photo {
+        didSet {
+            if informationPhase == .information && chromeHidden { chromeHidden = false }
+        }
+    }
     @ObservationIgnored weak var informationScroll: PhotoInformationScrollView?
     var chromeHidden = false
     /// 触发实际关闭（PhotoDetailView 在 onAppear 注入 `dismiss()`）。
@@ -56,7 +61,6 @@ import os
 
     func informationDidScroll(visible: Bool) {
         showingInfo = visible
-        if visible { chromeHidden = false }
     }
 
     func toggleChrome() {
@@ -267,7 +271,7 @@ struct PhotoDetailView: View {
             } else {
                 ZStack {
                     AppPageBackground(showsGradient: false)
-                    Color.black.opacity(dismisser.chromeHidden && editor == nil ? 1 : 0)
+                    if editor == nil { PhotoImmersiveBackground(controller: dismisser) }
                 }
                     .ignoresSafeArea()
                     .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
@@ -283,7 +287,7 @@ struct PhotoDetailView: View {
                 detailControls.transition(.opacity)
             }
         }
-        .statusBarHidden(editor?.tool == .crop || (editor == nil && dismisser.chromeHidden))
+        .statusBarHidden(editor?.tool == .crop || (editor == nil && (dismisser.chromeHidden || dismisser.showingInfo)))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor != nil)
     }
 
@@ -292,7 +296,7 @@ struct PhotoDetailView: View {
             PhotoInfoPanel(photo: photo, dismisser: dismisser)
                 .id(photo.assetLocalIdentifier)
                 .id(photo.id)
-                .padding(.bottom, 36)
+                .padding(.bottom, 84)
                 .environment(\.modelContext, modelContext)
                 .frame(maxHeight: .infinity, alignment: .top)
         } else {
@@ -344,31 +348,13 @@ struct PhotoDetailView: View {
 
     private var detailControls: some View {
         VStack(spacing: 0) {
-            ZStack {
-                photoDate.frame(minWidth: 132, minHeight: 36).padding(.horizontal, 10).cameraControlSurface()
-                HStack {
-                    Button(action: close) { topControl(galleryExpansion == nil ? "xmark" : "chevron.backward") }
-                        .accessibilityLabel(galleryExpansion == nil ? Text("Close") : Text("Back"))
-                        .accessibilityIdentifier("gallery.back")
-                    Spacer()
-                    Menu {
-                        Button(action: { shareCurrentPhoto(copying: true) }) { Label("Copy", systemImage: "doc.on.doc") }
-                            .disabled(isPreparingShare || isDeleting)
-                        Button(action: { dismisser.setInformationVisible(true) }) { Label("Photo information", systemImage: "info.circle") }
-                        Button(role: .destructive, action: requestDeletion) { Label("Delete", systemImage: "trash") }
-                            .disabled(isDeleting)
-                    } label: { topControl("ellipsis") }
-                    .menuStyle(.button)
-                    .accessibilityLabel("More")
-                    .accessibilityIdentifier("gallery.more")
-                }
+            VStack(spacing: 0) {
+                detailHeader
+                liveBadge
             }
-            .buttonStyle(.plain)
-            .frame(minHeight: 44)
-            .padding(.horizontal, 16)
-            liveBadge
+            .modifier(PhotoInformationChrome(controller: dismisser, travel: -8))
             Spacer()
-            strip
+            strip.modifier(PhotoInformationChrome(controller: dismisser, travel: 16))
             HStack { bottomActions }
                 .modifier(GalleryButtonStyle())
                 .frame(minHeight: 44)
@@ -381,13 +367,55 @@ struct PhotoDetailView: View {
             viewing: (galleryExpansion?.phase ?? .viewing) == .viewing))
     }
 
-    private func topControl(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 17, weight: .semibold))
-            .frame(width: 36, height: 36)
-            .cameraControlSurface()
-            .frame(width: 44, height: 44)
-            .contentShape(.rect)
+    private var detailHeader: some View {
+        ZStack {
+            photoDate.frame(minWidth: 132, minHeight: 36).padding(.horizontal, 10).cameraControlSurface()
+            HStack {
+                detailBackButton
+                Spacer()
+                Menu {
+                    Button(action: { shareCurrentPhoto(copying: true) }) { Label("Copy", systemImage: "doc.on.doc") }
+                        .disabled(isPreparingShare || isDeleting)
+                    Button(action: { dismisser.setInformationVisible(true) }) { Label("Photo information", systemImage: "info.circle") }
+                    Button(role: .destructive, action: requestDeletion) { Label("Delete", systemImage: "trash") }
+                        .disabled(isDeleting)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 36, height: 36)
+                        .cameraControlSurface()
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .menuStyle(.button)
+                .accessibilityLabel("More")
+                .accessibilityIdentifier("gallery.more")
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+        .padding(.horizontal, 16)
+    }
+
+    private var detailBackButton: some View {
+        let isModal = galleryExpansion == nil
+        return Button(action: close) {
+            let icon = Image(systemName: isModal ? "xmark" : "chevron.backward")
+                .font(.system(size: isModal ? 17 : 21, weight: isModal ? .semibold : .medium))
+                .frame(width: NavigationBackMetrics.diameter, height: NavigationBackMetrics.diameter)
+                .contentShape([.interaction, .accessibility], .rect)
+            if #available(iOS 26.0, *) {
+                icon.glassEffect(.regular.interactive(), in: .circle)
+            } else {
+                icon.legacyGlassSurface(Circle(), material: .regular)
+            }
+        }
+        .foregroundStyle(.primary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isModal ? Text("Close") : Text("Back"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { close() }
+        .accessibilityIdentifier("gallery.back")
     }
 
     private var photoSurface: some View {
@@ -550,9 +578,15 @@ struct PhotoDetailView: View {
             let id = motion.scrubbing || galleryExpansion?.phase == .opening ? nil : currentPhoto?.assetLocalIdentifier
             PhotoFavoriteButton(assetID: id) { actionError = $0 }
                 .id(id)
-            Button { dismisser.setInformationVisible(true) } label: { Image(systemName: "info.circle") }
+            Button {
+                let visible = dismisser.informationScroll?.revealDestination ?? dismisser.showingInfo
+                dismisser.setInformationVisible(!visible)
+            } label: {
+                Image(systemName: dismisser.showingInfo ? "info.circle.fill" : "info.circle")
+            }
                 .disabled(currentPhoto == nil)
                 .accessibilityLabel("Photo information")
+                .accessibilityAddTraits(dismisser.showingInfo ? .isSelected : [])
             Button(action: openEditor) {
                 if preparingEditor { ProgressView() } else { Image(systemName: "slider.horizontal.3") }
             }
@@ -581,6 +615,7 @@ struct PhotoDetailView: View {
     private func openEditor() {
         guard let photo = currentPhoto else { return }
         if let id = photo.assetLocalIdentifier {
+            dismisser.informationScroll?.reveal(false, animated: false)
             editor = PhotoEditorState(assetID: id)
             return
         }
@@ -596,6 +631,7 @@ struct PhotoDetailView: View {
                 let descriptor = FetchDescriptor<Photo>(predicate: #Predicate { $0.id == selectedID })
                 guard let id = try ModelContext(modelContext.container).fetch(descriptor).first?.assetLocalIdentifier
                 else { throw PhotoEditError.unavailable }
+                dismisser.informationScroll?.reveal(false, animated: false)
                 editor = PhotoEditorState(assetID: id)
             } catch {
                 if isVisible, currentPhotoID == selectedID { actionError = error.localizedDescription }
@@ -698,6 +734,14 @@ struct PhotoDetailView: View {
 }
 
 // Read the continuous gesture only where it changes a composited property.
+private struct PhotoImmersiveBackground: View {
+    let controller: DragDismissController
+
+    var body: some View {
+        Color.black.opacity(controller.chromeHidden ? 1 - controller.informationProgress : 0)
+    }
+}
+
 private struct PhotoDragBackdrop: ViewModifier {
     let controller: DragDismissController
     let expanded: Bool
@@ -714,13 +758,28 @@ private struct GalleryControlsVisibility: ViewModifier {
     let viewing: Bool
 
     func body(content: Content) -> some View {
-        let browsing = viewing && !controller.showingInfo
-        let visible = browsing && !controller.chromeHidden
+        let visibility = controller.chromeHidden ? controller.informationProgress : 1
+        let visible = viewing && visibility > 0
         content
-            .opacity(visible ? 1 - min(1, controller.translation / 100) : 0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: browsing)
+            .opacity(viewing ? visibility * (1 - min(1, controller.translation / 100)) : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: viewing)
             .allowsHitTesting(visible && !controller.dragging)
             .accessibilityHidden(!visible || controller.dragging)
+    }
+}
+
+private struct PhotoInformationChrome: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let controller: DragDismissController
+    let travel: CGFloat
+
+    func body(content: Content) -> some View {
+        let progress = controller.informationProgress
+        content
+            .opacity(controller.chromeHidden ? 0 : 1 - progress)
+            .offset(y: reduceMotion ? 0 : travel * progress)
+            .allowsHitTesting(!controller.showingInfo)
+            .accessibilityHidden(controller.showingInfo)
     }
 }
 
