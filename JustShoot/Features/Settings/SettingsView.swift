@@ -52,10 +52,11 @@ struct SettingsView: View {
                     NavigationLink {
                         MembershipView()
                     } label: {
-                        Image(systemName: membership.isLifetimeMember ? "crown.fill" : "crown")
+                        Label("Lifetime Membership", systemImage: membership.isLifetimeMember ? "crown.fill" : "crown")
+                            .labelStyle(.iconOnly)
                             .toolbarControlSurface()
                     }
-                    .accessibilityLabel("Lifetime Membership")
+                    .buttonBorderShape(.circle)
                     .accessibilityValue(membership.isLifetimeMember ? Text("Membership Active") : Text(verbatim: ""))
                     .accessibilityIdentifier("settings.membership")
                 }
