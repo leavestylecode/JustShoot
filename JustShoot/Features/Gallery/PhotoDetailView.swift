@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import PhotosUI
+import UniformTypeIdentifiers
 import ImageIO
 import UIKit
 import CoreLocation
@@ -90,6 +91,7 @@ struct PhotoDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @State private var dismisser = DragDismissController()
+    @State private var motion = PhotoBrowserMotion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let galleryExpansion: GalleryPhotoExpansion?
     private let initialPhotoID: UUID
@@ -163,7 +165,7 @@ struct PhotoDetailView: View {
     }
 
     private var visiblePreviewIDs: Set<UUID> {
-        guard isVisible, let currentPhotoID else { return [] }
+        guard isVisible, !motion.scrubbing, let currentPhotoID else { return [] }
         if limitsPreviewsToCurrent { return [currentPhotoID] }
         let range = PhotoDetailImagePolicy.previewRange(count: photos.count, currentIndex: currentIndex)
         return Set(catalog.ids[range])
@@ -200,6 +202,7 @@ struct PhotoDetailView: View {
             // Debounce strip preheat; page identity changes independently cancel obsolete previews.
             schedulePreheat()
         }
+        .onChange(of: motion.scrubbing) { schedulePreheat() }
         .onDisappear {
             isVisible = false
             dismisser.onDismiss = nil
@@ -249,7 +252,11 @@ struct PhotoDetailView: View {
             if editor?.tool == .crop {
                 Color(uiColor: PhotoCropCanvas.backdrop).ignoresSafeArea()
             } else {
-                AppPageBackground(showsGradient: false)
+                ZStack {
+                    AppPageBackground(showsGradient: false)
+                    Color.black.opacity(dismisser.chromeHidden && editor == nil ? 1 : 0)
+                }
+                    .ignoresSafeArea()
                     .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
             }
             PhotoInformationScroll(dismisser: dismisser, browsing: editor == nil, page: photoSurface,
@@ -263,7 +270,7 @@ struct PhotoDetailView: View {
                 detailControls.transition(.opacity)
             }
         }
-        .statusBarHidden(editor?.tool == .crop)
+        .statusBarHidden(editor?.tool == .crop || (editor == nil && dismisser.chromeHidden))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor != nil)
     }
 
@@ -325,26 +332,35 @@ struct PhotoDetailView: View {
     private var detailControls: some View {
         VStack(spacing: 0) {
             ZStack {
-                photoDate.padding(.horizontal, 12).padding(.vertical, 3).cameraControlSurface()
+                photoDate.frame(minWidth: 132, minHeight: 44).padding(.horizontal, 10).cameraControlSurface()
                 HStack {
                     Button(action: close) { Image(systemName: galleryExpansion == nil ? "xmark" : "chevron.backward") }
                         .accessibilityLabel(galleryExpansion == nil ? Text("Close") : Text("Back"))
                         .accessibilityIdentifier("gallery.back")
                     Spacer()
+                    Menu {
+                        Button(action: { shareCurrentPhoto(copying: true) }) { Label("Copy", systemImage: "doc.on.doc") }
+                            .disabled(isPreparingShare || isDeleting)
+                        Button(action: { dismisser.setInformationVisible(true) }) { Label("Photo information", systemImage: "info.circle") }
+                        Button(role: .destructive, action: requestDeletion) { Label("Delete", systemImage: "trash") }
+                            .disabled(isDeleting)
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
                 }
             }
             .modifier(GalleryButtonStyle())
             .frame(minHeight: 44)
+            .padding(.horizontal, 16)
             liveBadge
             Spacer()
             if galleryExpansion?.phase != .opening { strip }
             HStack { bottomActions }
                 .modifier(GalleryButtonStyle())
                 .frame(minHeight: 44)
+                .padding(.horizontal, 26)
                 .pageContentWidth(PageLayout.cameraControlsWidth)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
+        .padding(.bottom, -6)
         .background(alignment: .bottom) { controlGradient }
         .modifier(GalleryControlsVisibility(controller: dismisser,
             viewing: (galleryExpansion?.phase ?? .viewing) == .viewing))
@@ -356,7 +372,7 @@ struct PhotoDetailView: View {
             if photos.isEmpty {
                 Text("No photos").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                PhotoBrowserTrack(style: .pages, catalog: catalog, selection: $currentPhotoID, previewIDs: previewIDs, editingID: editor?.assetID) {
+                PhotoBrowserTrack(style: .pages, motion: motion, catalog: catalog, selection: $currentPhotoID, previewIDs: previewIDs, editingID: editor?.assetID) {
                     (cell: PhotoPageCell, item, selected) in
                     let revision = PhotoEditChanges.shared[item.photo]
                     cell.display(PagerImage(photo: item.photo, isCurrent: selected,
@@ -392,10 +408,11 @@ struct PhotoDetailView: View {
     }
 
     private var strip: some View {
-        PhotoScrubber(catalog: catalog, currentPhotoID: $currentPhotoID) { id, revision, image in
+        PhotoScrubber(motion: motion, catalog: catalog, currentPhotoID: $currentPhotoID) { id, revision, image in
             tappedPoster = (id, revision, image)
         }
-            .padding(.vertical, 6)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 8)
     }
 
     private func escape() {
@@ -417,7 +434,7 @@ struct PhotoDetailView: View {
     /// 不收 index 入参——sleep 唤醒后总是用最新的 `currentIndex`，避免捕获过期快照。
     private func schedulePreheat() {
         cancelPreheat()
-        guard isVisible else { return }
+        guard isVisible, !motion.scrubbing else { return }
         let placeholder = Self.placeholderMaxPixel
 
         thumbWarmupTask = Task { @MainActor in
@@ -476,10 +493,18 @@ struct PhotoDetailView: View {
 
     // MARK: - Toolbars
 
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = .autoupdatingCurrent
+        formatter.dateStyle = .medium
+        formatter.doesRelativeDateFormatting = true
+        return formatter
+    }()
+
     @ViewBuilder private var photoDate: some View {
         if let photo = currentPhoto {
             VStack(spacing: 0) {
-                Text(photo.timestamp, format: .dateTime.month().day().year())
+                Text(verbatim: Self.dateFormatter.string(from: photo.timestamp))
                     .font(.subheadline.weight(.semibold))
                 Text(photo.timestamp, style: .time).font(.caption2).foregroundStyle(.secondary)
             }
@@ -488,7 +513,7 @@ struct PhotoDetailView: View {
     }
 
     @ViewBuilder private var bottomActions: some View {
-        Button(action: shareCurrentPhoto) {
+        Button(action: { shareCurrentPhoto() }) {
             Group {
                 if isPreparingShare { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
             }.toolbarControlSurface(inToolbar: false)
@@ -496,28 +521,23 @@ struct PhotoDetailView: View {
         .disabled(isPreparingShare || isDeleting || currentPhoto == nil)
         .accessibilityLabel("Share this photo")
         Spacer()
-        Button { dismisser.setInformationVisible(true) } label: {
-            Image(systemName: "info.circle").toolbarControlSurface(inToolbar: false)
-        }
-        .disabled(currentPhoto == nil)
-        .accessibilityLabel("Photo information")
-        Spacer()
-        Button(action: openEditor) {
-            Group {
+        HStack(spacing: 0) {
+            let id = motion.scrubbing ? nil : currentPhoto?.assetLocalIdentifier
+            PhotoFavoriteButton(assetID: id) { actionError = $0 }
+                .id(id)
+            Button { dismisser.setInformationVisible(true) } label: { Image(systemName: "info.circle") }
+                .disabled(currentPhoto == nil)
+                .accessibilityLabel("Photo information")
+            Button(action: openEditor) {
                 if preparingEditor { ProgressView() } else { Image(systemName: "slider.horizontal.3") }
-            }.toolbarControlSurface(inToolbar: false)
-        }
-        .disabled(isDeleting || preparingEditor || currentPhoto == nil)
-        .accessibilityLabel("Edit photo")
-        .accessibilityActivationPoint(UnitPoint.center)
-        Spacer()
-        Button(role: .destructive) {
-            if let photo = currentPhoto, photo.assetLocalIdentifier == nil {
-                localDeletionID = photo.id
-            } else {
-                deleteCurrentPhoto()
             }
-        } label: {
+            .disabled(isDeleting || preparingEditor || currentPhoto == nil)
+            .accessibilityLabel("Edit photo")
+        }
+        .buttonStyle(GalleryGroupedButtonStyle())
+        .cameraControlSurface()
+        Spacer()
+        Button(role: .destructive, action: requestDeletion) {
             Group {
                 if isDeleting { ProgressView() }
                 else { Image(systemName: "trash") }
@@ -526,6 +546,11 @@ struct PhotoDetailView: View {
         }
         .disabled(isDeleting || isPreparingShare || currentPhoto == nil)
         .accessibilityLabel("Delete this photo")
+    }
+
+    private func requestDeletion() {
+        if let photo = currentPhoto, photo.assetLocalIdentifier == nil { localDeletionID = photo.id }
+        else { deleteCurrentPhoto() }
     }
 
     private func openEditor() {
@@ -593,7 +618,7 @@ struct PhotoDetailView: View {
     }
 
     /// 分享当前照片：异步导出全分辨率原图临时文件后，从最顶层 VC present 系统分享面板。
-    private func shareCurrentPhoto() {
+    private func shareCurrentPhoto(copying: Bool = false) {
         guard !isPreparingShare, let photo = currentPhoto else { return }
         let photoID = photo.id
         isPreparingShare = true
@@ -607,6 +632,15 @@ struct PhotoDetailView: View {
             }
             guard !Task.isCancelled, isVisible else {
                 ShareExportDirectory.application.remove(files: [url])
+                return
+            }
+            if copying {
+                defer { ShareExportDirectory.application.remove(files: [url]) }
+                do {
+                    let data = try await Task.detached { try Data(contentsOf: url, options: .mappedIfSafe) }.value
+                    guard !Task.isCancelled, isVisible else { return }
+                    UIPasteboard.general.setData(data, forPasteboardType: UTType.jpeg.identifier)
+                } catch { actionError = error.localizedDescription }
                 return
             }
             SharePresenter.present([url])   // [URL]，包成图片 NSItemProvider 后呈现
@@ -691,5 +725,15 @@ private struct GalleryLegacyButtonStyle: ButtonStyle {
             .frame(width: 44, height: 44)
             .legacyGlassSurface(Circle(), material: .regular)
             .opacity(configuration.isPressed ? 0.65 : 1)
+    }
+}
+
+private struct GalleryGroupedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 21))
+            .frame(width: 48, height: 46)
+            .contentShape(.rect)
+            .opacity(configuration.isPressed ? 0.55 : 1)
     }
 }

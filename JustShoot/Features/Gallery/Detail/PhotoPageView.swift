@@ -103,7 +103,14 @@ struct PagerImage: View {
         .task(id: LoadRequest(photoID: photo.id, assetID: photo.isDeleted ? nil : photo.assetLocalIdentifier,
             attempt: loadAttempt, loadsPreview: loadsPreview)) {
             // Keep the outgoing frame until its cell leaves the screen.
-            guard loadsPreview, !photo.isDeleted else { return }
+            guard !photo.isDeleted else { return }
+            guard loadsPreview else {
+                if isCurrent, displayImage == nil {
+                    let thumbnail = await PhotoImage.thumbnail(for: photo, maxPixel: PhotoDetailView.placeholderMaxPixel)
+                    if !Task.isCancelled { asyncThumb = thumbnail }
+                }
+                return
+            }
             let trace = DiagnosticTrace(id: photo.id.uuidString)
             let load = trace.span("photo_page_load", "attempt=\(loadAttempt) asset_backed=\(photo.assetLocalIdentifier != nil)")
             loadFailed = false

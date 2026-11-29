@@ -121,6 +121,34 @@
         }
       }
     },
+    "%lld photos" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld photo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld photos"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 张照片"
+          }
+        }
+      }
+    },
     "%lld photos are waiting to save." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1712,6 +1740,16 @@
         }
       }
     },
+    "Copy" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝"
+          }
+        }
+      }
+    },
     "Could not delete filter" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2642,6 +2680,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "时装"
+          }
+        }
+      }
+    },
+    "Favorite" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "个人收藏"
           }
         }
       }
@@ -4291,6 +4339,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "月光"
+          }
+        }
+      }
+    },
+    "More" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更多"
           }
         }
       }
@@ -8268,6 +8326,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看曲线详情"
+          }
+        }
+      }
+    },
+    "View Options" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示选项"
           }
         }
       }

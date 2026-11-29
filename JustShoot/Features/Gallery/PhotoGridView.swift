@@ -14,13 +14,14 @@ struct PhotoGridItemRevision: Equatable {
 struct PhotoGridView: UIViewRepresentable {
     fileprivate static let thumbnailSizes = [96, 160, 256, 320, 384, 512, 768, 1024, 1536, 2048]
     let catalog: PhotoGalleryCatalog
-    var defaultColumns = 4
+    var defaultColumns = 3
     @Binding var zoomColumns: Int
     @Binding var isSelecting: Bool
     @Binding var selectedPhotos: Set<UUID>
     let onOpen: (Photo) -> Void
     var isActive = true
     var transitionSource: PhotoGridTransitionSource?
+    var timeline: PhotoGridTimeline?
 
     private var preferredColumns: Int {
         SquareGridLayout.columnRange.contains(zoomColumns) ? zoomColumns : defaultColumns
@@ -73,11 +74,13 @@ struct PhotoGridView: UIViewRepresentable {
             coord.refreshEditingVisual(cv)
         }
         // 同步选中集合（Select All / 退出清空等外部变更 → 驱动 cv 选中态）
+        coord.rangeSelection.setEnabled(isSelecting && isActive && !covered)
         coord.syncSelection(cv, to: selectedPhotos)
     }
 
     static func dismantleUIView(_ cv: UICollectionView, coordinator: Coordinator) {
         coordinator.finishPendingUpdates()
+        coordinator.rangeSelection.setEnabled(false)
         coordinator.zoom.uninstall()
         coordinator.cancelPrefetches()
         for case let cell as PhotoCell in cv.visibleCells { cell.suspendLoading() }
@@ -89,9 +92,11 @@ struct PhotoGridView: UIViewRepresentable {
     final class Coordinator: NSObject, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
         var parent: PhotoGridView
         let zoom = PhotoGridZoom()
+        let rangeSelection = PhotoGridRangeSelection()
         private var dataSource: UICollectionViewDiffableDataSource<Int, UUID>!
         private var catalog: PhotoGalleryCatalog?
         private var prefetches: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+        private var visibleRange: Range<Int>?
         private var isActive: Bool
         private var defersSharpThumbnails = false
         private var pendingColumns: Int?
@@ -103,6 +108,9 @@ struct PhotoGridView: UIViewRepresentable {
         }
 
         func installZoom(in cv: PhotoGridCollectionView, layout: SquareGridLayout) {
+            rangeSelection.install(in: cv)
+            rangeSelection.selection = { [weak self] in self?.parent.selectedPhotos ?? [] }
+            rangeSelection.onChange = { [weak self] in self?.parent.selectedPhotos = $0 }
             zoom.install(in: cv, layout: layout)
             zoom.setActive(isActive)
             zoom.onBegin = { [weak self] in
@@ -159,6 +167,10 @@ struct PhotoGridView: UIViewRepresentable {
             catalog = updated
             let changedIDs = PhotoGridItemRevision.changedIDs(from: previous?.revisions ?? [:], to: updated.revisions)
             guard previous?.ids != updated.ids || !changedIDs.isEmpty else { return }
+            if previous?.ids != updated.ids {
+                rangeSelection.finish()
+                rangeSelection.ids = updated.ids
+            }
             cancelPrefetches()
             var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
             snapshot.appendSections([0])
@@ -166,6 +178,12 @@ struct PhotoGridView: UIViewRepresentable {
             snapshot.reconfigureItems(changedIDs)
             let wasZooming = zoom.isZooming
             zoom.completeImmediately()
+            if let grid = parent.transitionSource?.collectionView as? PhotoGridCollectionView,
+               let previous, previous.ids.last != updated.ids.last, updated.ids.starts(with: previous.ids),
+               !previous.ids.isEmpty, grid.isAtNewestEdge, grid.isUserInteractionEnabled,
+               !grid.isDragging, !grid.isDecelerating, !grid.isEditing {
+                grid.revealNewestOnLayout = true
+            }
             dataSource.apply(snapshot, animatingDifferences: animating && !wasZooming)
         }
 
@@ -251,6 +269,21 @@ struct PhotoGridView: UIViewRepresentable {
             return defersSharpThumbnails ? min(bucket, 320) : bucket
         }
 
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard let grid = scrollView as? PhotoGridCollectionView, grid.isDragging || grid.isDecelerating,
+                  let timeline = parent.timeline, let catalog, let layout = grid.collectionViewLayout as? SquareGridLayout else { return }
+            let range = grid.isAtNewestEdge ? nil : layout.geometry.items(intersecting: grid.bounds.inset(by: grid.adjustedContentInset))
+            guard range != visibleRange else { return }
+            visibleRange = range
+            guard let range, let first = range.first, let last = range.last, catalog.items.indices.contains(last),
+                  !catalog.photos[first].isDeleted, !catalog.photos[last].isDeleted else { timeline.dates = nil; return }
+            let calendar = Calendar.autoupdatingCurrent
+            let start = calendar.startOfDay(for: catalog.photos[first].timestamp)
+            let end = calendar.startOfDay(for: catalog.photos[last].timestamp)
+            let dates = min(start, end)..<max(start, end)
+            if timeline.dates != dates { timeline.dates = dates }
+        }
+
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             deferSharpThumbnails()
             if scrollView.panGestureRecognizer.numberOfTouches == 1 { zoom.completeImmediately() }
@@ -323,11 +356,15 @@ struct PhotoGridView: UIViewRepresentable {
             parent.selectedPhotos.remove(id)
         }
 
-        // MARK: 两指拖动多选——已禁用
-        // 只允许通过工具栏「选择」按钮进入编辑模式；返回 false 关掉系统原生的两指平移多选，
-        // 避免浏览时误触。（didBeginMultipleSelectionInteractionAt 随之永不触发，故删除。）
+        // Let UIKit extend a selection across rows and auto-scroll at the edge.
         func collectionView(_ cv: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
-            false
+            !zoom.isZooming && isActive
+        }
+
+        func collectionView(_ cv: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
+            parent.isSelecting = true
+            cv.isEditing = true
+            refreshEditingVisual(cv)
         }
 
         // MARK: Prefetch
@@ -365,9 +402,17 @@ struct PhotoGridView: UIViewRepresentable {
 final class PhotoGridCollectionView: UICollectionView {
     var onViewportWidthChange: (() -> Void)?
     private var viewportWidth: CGFloat = 0
+    var revealNewestOnLayout = true
+    private var newestOffset: CGFloat { max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom) }
+    var isAtNewestEdge: Bool { newestOffset - contentOffset.y < 2 }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if revealNewestOnLayout, window != nil, !bounds.isEmpty, contentSize.height > 0, numberOfSections > 0,
+           numberOfItems(inSection: 0) > 0 {
+            revealNewestOnLayout = false
+            setContentOffset(CGPoint(x: contentOffset.x, y: newestOffset), animated: false)
+        }
         let width = bounds.width - adjustedContentInset.left - adjustedContentInset.right
         guard viewportWidth != width else { return }
         viewportWidth = width
@@ -595,8 +640,6 @@ final class PhotoCell: UICollectionViewCell {
 /// Shared by the resting cells and the zoom preview.
 final class PhotoGridThumbnailView: UIView {
     private static let configuration = UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)
-    private static let unselectedSymbol = UIImage(systemName: "circle", withConfiguration: configuration)?
-        .withTintColor(.white, renderingMode: .alwaysOriginal)
     private static let selectedSymbol = UIImage(systemName: "checkmark.circle.fill",
         withConfiguration: configuration.applying(UIImage.SymbolConfiguration(paletteColors: [.white, .systemBlue])))
 
@@ -646,16 +689,15 @@ final class PhotoGridThumbnailView: UIView {
         let height = size.height * scale
         let padding: CGFloat = 5
         let x = effectiveUserInterfaceLayoutDirection == .rightToLeft ? padding : bounds.width - width - padding
-        badge.frame = CGRect(x: x, y: padding, width: width, height: height)
+        badge.frame = CGRect(x: x, y: bounds.height - height - padding, width: width, height: height)
         badge.layer.cornerRadius = min(width, height) / 2
     }
 
     func setSelection(editing: Bool, selected: Bool) {
-        badge.isHidden = !editing
+        badge.isHidden = !(editing && selected)
         dimOverlay.isHidden = !(editing && selected)
-        if editing {
-            badge.image = selected ? Self.selectedSymbol : Self.unselectedSymbol
-            badge.backgroundColor = selected ? .clear : UIColor.black.withAlphaComponent(0.30)
+        if editing && selected {
+            badge.image = Self.selectedSymbol
             setNeedsLayout()
         }
     }

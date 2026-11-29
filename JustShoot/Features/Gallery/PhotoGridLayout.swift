@@ -3,10 +3,10 @@ import UIKit
 final class SquareGridLayout: UICollectionViewLayout {
     nonisolated static let columnRange = 1...9
     static let bottomPadding: CGFloat = 20
-    static let cornerRadius: CGFloat = 8
+    static let cornerRadius: CGFloat = 2
 
     static func defaultColumns(forWidth width: CGFloat, isRegular: Bool) -> Int {
-        if !isRegular { return 4 }
+        if !isRegular { return 3 }
         return PageLayout.gridColumns(width: min(width, PageLayout.browseWidth) - PhotoGridGeometry.margin * 2,
             minimum: 144, spacing: PhotoGridGeometry.spacing, maximum: columnRange.upperBound)
     }
@@ -154,9 +154,9 @@ struct PhotoGridGeometry {
         let column: Int
     }
 
-    static let spacing: CGFloat = 6
-    static let margin: CGFloat = 14
-    static let top: CGFloat = 8
+    static let spacing: CGFloat = 1.5
+    static let margin: CGFloat = 0
+    static let top: CGFloat = 0
 
     let width: CGFloat
     let columns: Int

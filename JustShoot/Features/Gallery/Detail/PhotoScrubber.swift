@@ -3,17 +3,23 @@ import UIKit
 
 struct PhotoScrubber: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
+    let motion: PhotoBrowserMotion
     let catalog: PhotoGalleryCatalog
     @Binding var currentPhotoID: UUID?
     let onThumbnailTap: (UUID, Int, UIImage) -> Void
 
     var body: some View {
-        let side: CGFloat = sizeClass == .regular ? 56 : 40
-        PhotoBrowserTrack(style: .thumbnails(side), catalog: catalog, selection: $currentPhotoID, onThumbnailTap: onThumbnailTap) {
+        let height: CGFloat = sizeClass == .regular ? 38 : 30
+        PhotoBrowserTrack(style: .thumbnails(height), motion: motion, catalog: catalog, selection: $currentPhotoID, onThumbnailTap: onThumbnailTap) {
             (cell: PhotoStripCell, item, selected) in
-            cell.show(item, selected: selected, side: side)
+            cell.show(item, selected: selected)
         }
-        .frame(height: side * 1.25 + 6)
+        .frame(height: max(44, height + 8))
+        .mask {
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.035),
+                                   .init(color: .black, location: 0.965), .init(color: .clear, location: 1)],
+                           startPoint: .leading, endPoint: .trailing)
+        }
         .pageContentWidth(PageLayout.cameraControlsWidth)
     }
 }
@@ -30,7 +36,7 @@ final class PhotoStripCell: UICollectionViewCell {
         super.init(frame: frame)
         thumbnail.contentMode = .scaleAspectFill
         thumbnail.clipsToBounds = true
-        thumbnail.layer.cornerRadius = 4
+        thumbnail.layer.cornerRadius = 2.5
         thumbnail.layer.cornerCurve = .continuous
         thumbnail.backgroundColor = .quaternaryLabel
         contentView.addSubview(thumbnail)
@@ -41,23 +47,10 @@ final class PhotoStripCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        thumbnail.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+        thumbnail.frame = contentView.bounds
     }
 
-    func show(_ item: PhotoGalleryCatalog.Item, selected: Bool, side: CGFloat) {
-        thumbnail.bounds.size = CGSize(width: side, height: side)
-        let update = {
-            self.thumbnail.transform = selected ? CGAffineTransform(scaleX: 1.25, y: 1.25) : .identity
-            self.thumbnail.alpha = selected ? 1 : 0.5
-        }
-        if photoID == item.id, selected != accessibilityTraits.contains(.selected), !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: update)
-        } else {
-            if photoID != item.id { thumbnail.layer.removeAllAnimations() }
-            update()
-        }
-        thumbnail.layer.borderWidth = selected ? 2 : 0
-        thumbnail.layer.borderColor = UIColor.label.resolvedColor(with: traitCollection).cgColor
+    func show(_ item: PhotoGalleryCatalog.Item, selected: Bool) {
         accessibilityTraits = selected ? [.button, .selected] : .button
 
         let photo = item.photo
@@ -69,6 +62,7 @@ final class PhotoStripCell: UICollectionViewCell {
         photoID = item.id
         revision = edit
         assetID = asset
+        accessibilityIdentifier = "gallery.thumbnail.\(item.id.uuidString)"
         accessibilityLabel = photo.timestamp.formatted(date: .abbreviated, time: .shortened)
         let pixels = PhotoDetailImagePolicy.thumbnailMaxPixel
         if let asset {

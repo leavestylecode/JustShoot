@@ -12,7 +12,7 @@ import ImageIO
 struct GalleryView: View {
     var isRevealed = true
 
-    @Query(sort: \Photo.timestamp, order: .reverse) private var photos: [Photo]
+    @Query(sort: \Photo.timestamp) private var photos: [Photo]
 
     var body: some View {
         GalleryContent(isRevealed: isRevealed, catalog: PhotoGalleryCatalog(photos))
@@ -31,6 +31,7 @@ private struct GalleryContent: View {
 
     @Environment(GalleryViewer.self) private var viewer
     private var transitionSource: PhotoGridTransitionSource { viewer.source }
+    @State private var timeline = PhotoGridTimeline()
     @State private var isSelecting = false
     @State private var selectedPhotos: Set<UUID> = []
     @State private var isPreparingShare = false
@@ -64,7 +65,8 @@ private struct GalleryContent: View {
                             detail.open(reduceMotion: reduceMotion) { viewer.selection = detail }
                         },
                         isActive: isVisible && (viewer.selection?.showsGridDuringReturn ?? true),
-                        transitionSource: transitionSource
+                        transitionSource: transitionSource,
+                        timeline: timeline
                     )
                     // UIKit adjusts for system bars, but only SwiftUI knows the capsule's inset.
                     .ignoresSafeArea(edges: capsuleTabSelection != nil && !isSelecting ? .top : .all)
@@ -72,7 +74,7 @@ private struct GalleryContent: View {
                 .pageContentWidth(PageLayout.browseWidth)
             }
         }
-        .navigationTitle(galleryTitle)
+        .navigationTitle(isSelecting ? Text("\(selectedPhotos.count) selected") : Text(verbatim: ""))
         .navigationBarTitleDisplayMode(.inline)
         .softScrollEdges()
         // 选择模式隐藏底部 tab 栏，让位给 Download / Delete 操作栏（Photos.app 一致）。
@@ -87,7 +89,27 @@ private struct GalleryContent: View {
                     }
                     .accessibilityLabel("Select All")
                     .accessibilityValue(Text("\(selectedPhotos.count) selected"))
+                } else {
+                    GalleryGridHeading(timeline: timeline, count: photos.count)
                 }
+            }
+            .sharedBackgroundVisibilityIfAvailable(hidden: !isSelecting)
+            ToolbarItem(placement: .topBarTrailing) {
+                if !isSelecting && !photos.isEmpty {
+                    Menu {
+                        Button { changeDensity(by: -1) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
+                            .disabled(zoomColumns == SquareGridLayout.columnRange.lowerBound)
+                        Button { changeDensity(by: 1) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
+                            .disabled(zoomColumns == SquareGridLayout.columnRange.upperBound)
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .toolbarControlSurface()
+                    }
+                    .accessibilityLabel("View Options")
+                }
+            }
+            if #available(iOS 26.0, *), !isSelecting, !photos.isEmpty {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 if isSelecting {
@@ -96,14 +118,15 @@ private struct GalleryContent: View {
                             .toolbarControlSurface()
                     }
                     .accessibilityLabel("Done selecting")
+                    .accessibilityIdentifier("gallery.selection.done")
                 } else if !photos.isEmpty {
                     Button {
                         withAnimation(.easeInOut(duration: 0.25)) { isSelecting = true }
                     } label: {
-                        Image(systemName: "checkmark.circle")
-                            .toolbarControlSurface()
+                        Text("Select").toolbarControlSurface(text: true)
                     }
                     .accessibilityLabel("Select")
+                    .accessibilityIdentifier("gallery.select")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -157,11 +180,15 @@ private struct GalleryContent: View {
         }
     }
 
-    private var galleryTitle: Text {
-        return isSelecting ? Text("\(selectedPhotos.count) selected") : Text("Gallery")
-    }
-
     // MARK: - Actions
+
+    private func changeDensity(by delta: Int) {
+        guard let grid = transitionSource.collectionView, let layout = grid.collectionViewLayout as? SquareGridLayout,
+              let coordinator = grid.delegate as? PhotoGridView.Coordinator,
+              let anchor = layout.anchor(at: CGPoint(x: grid.bounds.width / 2, y: grid.bounds.height / 2)),
+              let cell = grid.cellForItem(at: anchor.indexPath) else { return }
+        _ = coordinator.zoom.adjust(in: cell, by: delta)
+    }
 
     /// 全选 / 取消全选：已全选则清空，否则选中全部。
     private func toggleSelectAll() {
@@ -187,8 +214,8 @@ private struct GalleryContent: View {
     private func shareSelectedPhotos() {
         let ids = selectedPhotos
         guard !ids.isEmpty, !isPreparingShare else { return }
-        // 按相册显示顺序（时间倒序）选出，再反成正序——分享出去的多图顺序符合直觉。
-        let toShare = photos.filter { ids.contains($0.id) }.reversed().map { $0 }
+        // Preserve the chronological order shown in the grid.
+        let toShare = photos.filter { ids.contains($0.id) }
         isPreparingShare = true
         Task { @MainActor in
             defer { isPreparingShare = false }
@@ -246,5 +273,40 @@ private struct GallerySaveIndicator: View {
             }
             .toolbarControlSurface(text: true)
         }
+    }
+}
+
+@MainActor @Observable final class PhotoGridTimeline {
+    var dates: Range<Date>?
+}
+
+private struct GalleryGridHeading: View {
+    let timeline: PhotoGridTimeline
+    let count: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Gallery").font(.title.bold())
+            Group {
+                if let dates = timeline.dates {
+                    if Calendar.autoupdatingCurrent.isDate(dates.lowerBound, inSameDayAs: dates.upperBound) {
+                        Text(dates.lowerBound, format: .dateTime.year().month().day())
+                    } else {
+                        Text(verbatim: dates.formatted(.interval.year().month().day()))
+                    }
+                } else { Text("\(count) photos") }
+            }
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private extension ToolbarContent {
+    @ToolbarContentBuilder func sharedBackgroundVisibilityIfAvailable(hidden: Bool) -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            sharedBackgroundVisibility(hidden ? .hidden : .automatic)
+        } else { self }
     }
 }

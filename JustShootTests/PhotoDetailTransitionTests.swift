@@ -33,6 +33,38 @@ final class PhotoDetailTransitionTests: XCTestCase {
         return (collection, coordinator)
     }
 
+    func testFilmstripCentersBothEndsAndInterpolatesWithoutChangingItsStride() throws {
+        let layout = PhotoFilmstripLayout()
+        let view = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 44), collectionViewLayout: layout)
+        view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "thumbnail")
+        let source = UICollectionViewDiffableDataSource<Int, Int>(collectionView: view) { view, path, _ in
+            view.dequeueReusableCell(withReuseIdentifier: "thumbnail", for: path)
+        }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(Array(0..<5000))
+        source.applySnapshotUsingReloadData(snapshot)
+        for direction in [UISemanticContentAttribute.forceLeftToRight, .forceRightToLeft] {
+            view.semanticContentAttribute = direction
+            view.layoutIfNeeded()
+            for index in [CGFloat(0), 2499, 2499.5, 4999] {
+                view.contentOffset.x = layout.offset(for: index)
+                XCTAssertEqual(layout.index(at: view.contentOffset.x), index, accuracy: 0.01)
+                let item = try XCTUnwrap(layout.layoutAttributesForItem(at: .init(item: Int(index), section: 0)))
+                if index == index.rounded() {
+                    XCTAssertEqual(item.center.x, view.bounds.midX, accuracy: 0.1)
+                    XCTAssertEqual(item.size.width, layout.thumbnailHeight)
+                } else {
+                    let next = try XCTUnwrap(layout.layoutAttributesForItem(at: .init(item: Int(index) + 1, section: 0)))
+                    XCTAssertEqual((item.center.x + next.center.x) / 2, view.bounds.midX, accuracy: 1 / view.traitCollection.displayScale)
+                    XCTAssertEqual(item.size.width, next.size.width, accuracy: 1 / view.traitCollection.displayScale)
+                    XCTAssertFalse(item.frame.intersects(next.frame))
+                }
+                XCTAssertLessThan(try XCTUnwrap(layout.layoutAttributesForElements(in: view.bounds)).count, 28)
+            }
+        }
+    }
+
     func testInformationSwipePreservesMomentumBeyondTheHeader() {
         let state = DragDismissController()
         let controller = PhotoInformationScroll<Color, Color>.Controller(page: .black, information: .white, dismisser: state)
@@ -333,8 +365,7 @@ final class PhotoDetailTransitionTests: XCTestCase {
         let grid = try XCTUnwrap(photoGrid(in: root.view))
         grid.layoutIfNeeded()
         let last = IndexPath(item: 119, section: 0)
-        grid.scrollToItem(at: last, at: .bottom, animated: false)
-        grid.layoutIfNeeded()
+        try await waitFor { grid.cellForItem(at: last) != nil }
         let cell = try XCTUnwrap(grid.cellForItem(at: last))
         let bar: UITabBar = try XCTUnwrap(identifiedView("main.tabs", in: root.view))
         XCTAssertLessThanOrEqual(cell.convert(cell.bounds, to: window).maxY, bar.convert(bar.bounds, to: window).minY)
@@ -563,7 +594,7 @@ extension PhotoDetailTransitionTests {
         }
         let photos = (0..<800).map { index in
             let photo = Photo(assetLocalIdentifier: nil, imageData: samples[index % samples.count])
-            photo.timestamp = Date(timeIntervalSince1970: Double(2000 - index))
+            photo.timestamp = Date(timeIntervalSince1970: Double(2000 + index))
             container.mainContext.insert(photo)
             return photo
         }

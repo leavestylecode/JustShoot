@@ -76,6 +76,20 @@ enum PhotoLibrary {
         return s == .authorized || s == .limited
     }
 
+    @concurrent static func favorite(id: String) async -> Bool? {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+              asset.canPerform(.properties) else { return nil }
+        return asset.isFavorite
+    }
+
+    @concurrent static func setFavorite(_ favorite: Bool, id: String) async throws {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+              asset.canPerform(.properties) else { throw PhotoEditError.unavailable }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest(for: asset).isFavorite = favorite
+        }
+    }
+
     private static func imageOptions(data: Data, stem: String?, isProxy: Bool = false) -> PHAssetResourceCreationOptions {
         let options = PHAssetResourceCreationOptions()
         let source = CGImageSourceCreateWithData(data as CFData, nil)
