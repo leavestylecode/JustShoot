@@ -6417,12 +6417,12 @@
         }
       }
     },
-    "Restore the default order and show all curves. Your custom curves will be kept." : {
+    "Restore built-in curves to their default order and show them all. Your custom curves will be hidden. You can show them again at any time." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将恢复默认顺序并显示所有曲线。你创建的曲线会保留。"
+            "value" : "所有内置曲线将按默认顺序显示。你的自定义曲线会移到「已隐藏」，可随时重新显示。"
           }
         }
       }

@@ -268,7 +268,7 @@ The built-in curves appear in the following default order.
 | Faded S | 褪色 S | Keep the faded black and white points and add gentle midtone contrast. |
 | X-Pro | 负冲 | Cross-processed look with cool shadows and warm highlights. |
 
-The curve manager groups curves by camera visibility. Reordering acts on the visible list. Resetting the list restores default order and visibility while retaining custom curves. In the editor, tap the graph to add a point, drag to adjust it, or drag an interior point outside the graph to remove it.
+The curve manager groups curves by camera visibility. Reordering acts on the visible list. Resetting the list shows all built-in curves in their default order and hides all custom curves. Users can show a hidden curve again or delete it individually. In the editor, tap the graph to add a point, drag to adjust it, or drag an interior point outside the graph to remove it.
 
 Custom curve definitions, visibility and order sync through the user's private CloudKit database. Each device keeps its own camera selection. Before shipping the feature through TestFlight or the App Store, deploy the development record type `FilmCurveLibrary` with its `catalogV1` asset field to the production environment of `iCloud.leavestylecode.JustShoot`.
 

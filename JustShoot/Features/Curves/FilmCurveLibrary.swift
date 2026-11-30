@@ -181,18 +181,16 @@ final class FilmCurveLibrary: ObservableObject {
 
     @discardableResult
     func resetList() -> Bool {
-        let curves = customCurves.sorted {
-            ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString)
-        }.map { curve in
-            var updated = curve
-            if !updated.isVisible {
-                updated.isVisible = true
-                updated.updatedAt = Date()
-            }
-            return updated
+        let now = Date()
+        let curves = customCurves.map { curve in
+            guard curve.isVisible else { return curve }
+            var hidden = curve
+            hidden.isVisible = false
+            hidden.updatedAt = now
+            return hidden
         }
-        let order = CurvePreset.allCases.map(\.id) + curves.map { Self.customID($0.id) }
-        return commit(curves: curves, hidden: [], selection: selectedCurveID, order: order)
+        let selection = Self.validSelection(selectedCurveID, curves: curves, hidden: [])
+        return commit(curves: curves, hidden: [], selection: selection, order: CurvePreset.allCases.map(\.id))
     }
 
     @discardableResult

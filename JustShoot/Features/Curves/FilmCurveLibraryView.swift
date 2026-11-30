@@ -69,7 +69,7 @@ struct FilmCurveLibraryView: View {
                 }
             }
             Section {
-                Button(role: .destructive) {
+                Button {
                     confirmsReset = true
                 } label: {
                     Text("Reset")
@@ -79,17 +79,17 @@ struct FilmCurveLibraryView: View {
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
-                .tint(.red)
+                .tint(.primary)
                 .disabled(!library.canEdit)
                 .frame(maxWidth: .infinity)
                 .listRowInsets(EdgeInsets(top: 84, leading: 0, bottom: 16, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .alert("Reset Curve List?", isPresented: $confirmsReset) {
-                    Button("Reset", role: .destructive) { library.resetList() }
+                    Button("Reset") { library.resetList() }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Restore the default order and show all curves. Your custom curves will be kept.")
+                    Text("Restore built-in curves to their default order and show them all. Your custom curves will be hidden. You can show them again at any time.")
                 }
             }
         }
@@ -196,9 +196,11 @@ struct FilmCurveLibraryView: View {
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if library.canEdit, let custom = entry.customCurve {
-                    Button(role: .destructive) { pendingDelete = custom } label: {
-                        Label("Delete", systemImage: "trash")
+                    Button("Delete", systemImage: "trash", role: .destructive) {
+                        pendingDelete = custom
                     }
+                    .labelStyle(.iconOnly)
+                    .tint(.red)
                 }
             }
         }

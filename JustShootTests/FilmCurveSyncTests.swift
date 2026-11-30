@@ -16,11 +16,10 @@ final class FilmCurveSyncTests: XCTestCase {
         try await super.tearDown()
     }
 
-    func testVisibleReorderingKeepsHiddenSlotsAndResetPreservesDefinitions() throws {
+    func testVisibleReorderingKeepsHiddenSlotsAndResetHidesCustomCurves() throws {
         let prefs = try defaults()
         let library = FilmCurveLibrary(defaults: prefs)
         var first = CustomFilmCurve(name: "First")
-        first.createdAt = .distantPast
         first.applyTemplate(.crossProcess)
         let second = CustomFilmCurve(name: "Second")
         XCTAssertTrue(library.add(second))
@@ -39,12 +38,22 @@ final class FilmCurveSyncTests: XCTestCase {
         for id in [second.filmCurve.id, CurvePreset.matte.id] {
             XCTAssertEqual(prior.firstIndex(of: id), library.entries.firstIndex { $0.id == id })
         }
+        let customIDs = library.customCurves.map(\.id)
+        let alreadyHidden = try XCTUnwrap(library.hiddenEntries.compactMap(\.customCurve).first)
         XCTAssertTrue(library.resetList())
         let reloaded = FilmCurveLibrary(defaults: prefs)
-        XCTAssertTrue(reloaded.hiddenEntries.isEmpty)
-        XCTAssertEqual(reloaded.visibleCurves.map(\.id), CurvePreset.allCases.map(\.id) + [first, second].map { $0.filmCurve.id })
-        XCTAssertEqual(reloaded.customCurves.first?.redPoints, first.redPoints)
-        XCTAssertEqual(reloaded.selectedCurveID, first.filmCurve.id)
+        for catalog in [library, reloaded] {
+            XCTAssertEqual(catalog.hiddenEntries.compactMap { $0.customCurve?.id }, customIDs)
+            XCTAssertEqual(catalog.customCurves.first { $0.id == second.id }, alreadyHidden)
+            XCTAssertEqual(catalog.visibleCurves.map(\.id), CurvePreset.allCases.map(\.id))
+            XCTAssertEqual(catalog.selectedCurveID, CurvePreset.none.id)
+        }
+        let hidden = reloaded.customCurves
+        XCTAssertTrue(reloaded.resetList())
+        XCTAssertEqual(reloaded.customCurves, hidden)
+        XCTAssertTrue(reloaded.setCustomVisibility(id: first.id, isVisible: true))
+        XCTAssertTrue(reloaded.select(first.filmCurve))
+        XCTAssertEqual(reloaded.selectedCurve, first.filmCurve)
     }
 
     func testTwoDevicesMergeLegacyCurvesOrderVisibilityAndOfflineDeletionAcrossRestart() async throws {
@@ -83,10 +92,16 @@ final class FilmCurveSyncTests: XCTestCase {
         XCTAssertEqual(a.customCurves.map(\.id), [y.id])
         XCTAssertFalse(a.isBuiltInVisible(.matte))
         XCTAssertEqual(a.selectedCurveID, CurvePreset.none.id)
+        XCTAssertTrue(a.select(y.filmCurve))
+        XCTAssertTrue(b.select(.builtIn(.punch)))
         XCTAssertTrue(b.resetList())
         await b.refreshCloud()?.value
         await a.refreshCloud()?.value
         XCTAssertTrue(a.isBuiltInVisible(.matte))
+        XCTAssertEqual(a.hiddenEntries.map(\.id), [y.filmCurve.id])
+        XCTAssertEqual(a.entries, b.entries)
+        XCTAssertEqual(a.selectedCurveID, CurvePreset.none.id)
+        XCTAssertEqual(b.selectedCurveID, CurvePreset.punch.id)
     }
 
     func testChangeWhileUploadingRebasesVisibilityAndEditedChannels() async throws {
