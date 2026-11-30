@@ -29,7 +29,6 @@ struct CameraView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ShutterFeedbackPreferences.animationKey) private var shutterAnimationEnabled = ShutterFeedbackPreferences.animationEnabledByDefault
     @AppStorage(ShutterFeedbackPreferences.soundKey) private var shutterSound = ShutterSoundMode.automatic
-    @AppStorage(ShutterFeedbackPreferences.levelKey) private var shutterLevel = ShutterSoundLevel.standard
     @State private var shutterExposure: ShutterExposure?
     @StateObject private var coordinator: CameraCoordinator
     @ObservedObject private var capturePipeline = CapturePipeline.shared
@@ -111,12 +110,11 @@ struct CameraView: View {
             cameraManager.setEntrySceneActive(scenePhase == .active)
             cameraManager.updateEntryPipelineReady(capturePipeline.isPrepared)
             cameraManager.updateEntryLUT(expectedKey: previewLUTKey, preparedKey: preparedLUT?.key)
-            cameraManager.setShutterSound(shutterSound, level: shutterLevel)
+            cameraManager.setShutterSound(shutterSound)
             cameraManager.setPhotoCaptureMode(captureMode)
             cameraManager.requestCameraPermission()
         }
-        .onChange(of: shutterSound) { _, mode in cameraManager.setShutterSound(mode, level: shutterLevel) }
-        .onChange(of: shutterLevel) { _, level in cameraManager.setShutterSound(shutterSound, level: level) }
+        .onChange(of: shutterSound) { _, mode in cameraManager.setShutterSound(mode) }
         .onChange(of: shutterAnimationEnabled) { _, enabled in
             if !enabled { shutterExposure = nil }
         }

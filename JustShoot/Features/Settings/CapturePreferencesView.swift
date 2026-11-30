@@ -6,7 +6,6 @@ struct CapturePreferencesView: View {
     @AppStorage(PhotoCaptureMode.hdrPreferenceKey) private var hdrEnabled = PhotoCaptureMode.hdrEnabledByDefault
     @AppStorage(ShutterFeedbackPreferences.animationKey) private var animationEnabled = ShutterFeedbackPreferences.animationEnabledByDefault
     @AppStorage(ShutterFeedbackPreferences.soundKey) private var sound = ShutterSoundMode.automatic
-    @AppStorage(ShutterFeedbackPreferences.levelKey) private var level = ShutterSoundLevel.standard
 
     var body: some View {
         ScrollView {
@@ -32,23 +31,6 @@ struct CapturePreferencesView: View {
                     Text(mode.title)
                 }
                 .accessibilityIdentifier("settings.capture.shutterSound")
-                if sound != .off {
-                    HStack {
-                        Text("Volume")
-                            .accessibilityHidden(true)
-                        Spacer()
-                        Picker("Volume", selection: $level) {
-                            ForEach(ShutterSoundLevel.allCases, id: \.self) { level in
-                                Text(level.title).tag(level)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .tint(.secondary)
-                        .accessibilityIdentifier("settings.shutter.level")
-                    }
-                    .frame(minHeight: 44)
-                }
             }
             .padding(16)
             .settingsGlassCard(cornerRadius: 24)
@@ -64,16 +46,6 @@ struct CapturePreferencesView: View {
         .navigationTitle("Preferences")
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
-    }
-}
-
-private extension ShutterSoundLevel {
-    var title: LocalizedStringKey {
-        switch self {
-        case .soft: "shutter.level.soft"
-        case .standard: "Standard"
-        case .loud: "shutter.level.loud"
-        }
     }
 }
 

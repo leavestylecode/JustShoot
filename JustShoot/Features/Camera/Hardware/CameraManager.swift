@@ -31,9 +31,9 @@ final class CameraManager: NSObject, ObservableObject {
     nonisolated private let shutterAudio = CameraShutterAudio()
     private var shutterSoundMode = ShutterSoundMode.automatic
 
-    func setShutterSound(_ mode: ShutterSoundMode, level: ShutterSoundLevel = .standard) {
+    func setShutterSound(_ mode: ShutterSoundMode) {
         shutterSoundMode = mode
-        sessionQueue.async { [shutterAudio] in shutterAudio.setMode(mode, level: level) }
+        sessionQueue.async { [shutterAudio] in shutterAudio.setMode(mode) }
     }
     /// 当前 session 的虚拟（或物理）设备 input —— 整个生命周期只 add 一次，不 swap。
     private var currentVideoInput: AVCaptureDeviceInput?

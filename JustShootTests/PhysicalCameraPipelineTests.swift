@@ -65,7 +65,6 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         camera.updateEntryPipelineReady(true)
         camera.updateEntryLUT(expectedKey: key, preparedKey: key)
         camera.setPhotoCaptureMode(.quality, sound: false)
-        camera.setShutterSound(.on)
         camera.requestCameraPermission()
         let deadline = ContinuousClock.now + .seconds(30)
         while (!camera.entryPreparation.isRevealed || !camera.isReadyToCapture), ContinuousClock.now < deadline {

@@ -7074,40 +7074,6 @@
         }
       }
     },
-    "shutter.level.loud" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Loud"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "响亮"
-          }
-        }
-      }
-    },
-    "shutter.level.soft" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Soft"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "轻柔"
-          }
-        }
-      }
-    },
     "shutter.sound.off" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8484,23 +8450,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "访问"
-          }
-        }
-      }
-    },
-    "Volume" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Volume"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "音量"
           }
         }
       }

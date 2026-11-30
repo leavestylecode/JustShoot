@@ -11,17 +11,13 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
         let animation = AppStorage(wrappedValue: ShutterFeedbackPreferences.animationEnabledByDefault,
                                    ShutterFeedbackPreferences.animationKey, store: defaults)
         let sound = AppStorage(wrappedValue: ShutterSoundMode.automatic, ShutterFeedbackPreferences.soundKey, store: defaults)
-        let level = AppStorage(wrappedValue: ShutterSoundLevel.standard, ShutterFeedbackPreferences.levelKey, store: defaults)
-        XCTAssertEqual(level.wrappedValue, .standard)
         XCTAssertTrue(animation.wrappedValue)
         XCTAssertEqual(sound.wrappedValue, .automatic)
         animation.wrappedValue = false
-        level.wrappedValue = .soft
         for mode in ShutterSoundMode.allCases {
             sound.wrappedValue = mode
             XCTAssertEqual(defaults.string(forKey: ShutterFeedbackPreferences.soundKey), mode.rawValue)
             XCTAssertFalse(defaults.bool(forKey: ShutterFeedbackPreferences.animationKey))
-            XCTAssertEqual(defaults.string(forKey: ShutterFeedbackPreferences.levelKey), ShutterSoundLevel.soft.rawValue)
         }
     }
 
@@ -38,7 +34,7 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
             audio.configure(recording: false, supportsCustomSound: true)
             audio.setMode(.automatic)
             XCTAssertTrue(audio.canSuppressNativeSound(for: .automatic, supported: true))
-            XCTAssertEqual(session.category, .ambient)
+            XCTAssertEqual(session.category, original)
             XCTAssertTrue(audio.play(.automatic))
             audio.setMode(.on)
             XCTAssertTrue(audio.canSuppressNativeSound(for: .on, supported: true))
@@ -64,12 +60,10 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
             let audio = CameraShutterAudio()
             audio.configure(recording: true, supportsCustomSound: true)
             for mode in ShutterSoundMode.allCases {
-                for level in ShutterSoundLevel.allCases {
-                    audio.setMode(mode, level: level)
-                    XCTAssertTrue(audio.canSuppressNativeSound(for: mode, supported: true))
-                    XCTAssertEqual(session.category, .playAndRecord)
-                    XCTAssertEqual(session.mode, .videoRecording)
-                }
+                audio.setMode(mode)
+                XCTAssertTrue(audio.canSuppressNativeSound(for: mode, supported: true))
+                XCTAssertEqual(session.category, .playAndRecord)
+                XCTAssertEqual(session.mode, .videoRecording)
             }
             audio.stop()
             XCTAssertEqual(session.category, originalCategory)
@@ -77,26 +71,26 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
         }
     }
 
-    func testCameraWindowsShareMediaVolumeWithoutDisplacingTheMicrophone() async {
+    func testAutomaticSystemSoundWorksAcrossWindowsWithoutDisplacingTheMicrophone() async {
         await onCameraHardwareQueue {
             let session = AVAudioSession.sharedInstance()
             let original = session.category
             let camera = CameraShutterAudio()
             let secondCamera = CameraShutterAudio()
             secondCamera.configure(recording: false, supportsCustomSound: true)
-            XCTAssertEqual(session.category, .ambient)
+            XCTAssertEqual(session.category, original)
             camera.setMode(.on)
             camera.configure(recording: true, supportsCustomSound: true)
             XCTAssertEqual(session.category, .playAndRecord)
             XCTAssertTrue(session.allowHapticsAndSystemSoundsDuringRecording)
             XCTAssertTrue(secondCamera.play(.automatic))
-            secondCamera.setMode(.on, level: .loud)
+            secondCamera.setMode(.on)
             XCTAssertTrue(secondCamera.play(.on))
             XCTAssertEqual(session.category, .playAndRecord)
             camera.stop()
             XCTAssertEqual(session.category, .playback)
             secondCamera.setMode(.automatic)
-            XCTAssertEqual(session.category, .ambient)
+            XCTAssertEqual(session.category, original)
             XCTAssertTrue(secondCamera.play(.automatic))
             secondCamera.stop()
             XCTAssertEqual(session.category, original)
@@ -113,46 +107,26 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
         }
     }
 
-    func testAllLevelsUseTheOriginalM240InspiredMasterWithDistinctLoudnessAndHeadroom() throws {
-        func samples(_ level: ShutterSoundLevel) throws -> [Float] {
-            let url = try XCTUnwrap(level.sampleURL)
-            let data = try Data(contentsOf: url)
-            XCTAssertNotNil(data.range(of: Data("Original procedural sound design inspired by the Leica M (Typ 240)".utf8)))
-            let file = try AVAudioFile(forReading: url)
-            XCTAssertEqual(file.processingFormat.sampleRate, 48_000)
-            XCTAssertEqual(file.processingFormat.channelCount, 1)
-            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat,
-                                                         frameCapacity: AVAudioFrameCount(file.length)))
-            try file.read(into: buffer)
-            let channel = try XCTUnwrap(buffer.floatChannelData?.pointee)
-            return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
-        }
-        let soft = try samples(.soft)
-        let standard = try samples(.standard)
-        let loud = try samples(.loud)
-        XCTAssertEqual(standard.count, soft.count)
-        XCTAssertEqual(loud.count, soft.count)
-
-        func rmsDB(_ samples: [Float]) -> Double {
-            let energy = samples.reduce(0.0) { $0 + Double($1) * Double($1) }
-            return 10 * log10(energy / Double(samples.count))
-        }
-        XCTAssertEqual(rmsDB(standard) - rmsDB(soft), 4, accuracy: 0.1)
-        XCTAssertEqual(rmsDB(loud) - rmsDB(standard), 3, accuracy: 0.1)
-        XCTAssertEqual(rmsDB(standard), -13.3, accuracy: 0.3)
-        XCTAssertLessThan(try XCTUnwrap(loud.map(abs).max()), 0.92)
-
-        // A level change must preserve the attack, return timing and timbre.
-        for (clip, gainDB) in [(soft, Float(-4)), (loud, Float(3))] {
-            let gain = pow(Float(10), gainDB / 20)
-            let error = zip(clip, standard).map { abs($0 - $1 * gain) }.max()
-            XCTAssertLessThan(try XCTUnwrap(error), 2 / 32768)
-        }
+    func testShutterUsesTheStandardM240InspiredMaster() throws {
+        let url = try XCTUnwrap(CameraShutterAudio.sampleURL)
+        let data = try Data(contentsOf: url)
+        XCTAssertNotNil(data.range(of: Data("Original procedural sound design inspired by the Leica M (Typ 240)".utf8)))
+        let file = try AVAudioFile(forReading: url)
+        XCTAssertEqual(file.processingFormat.sampleRate, 48_000)
+        XCTAssertEqual(file.processingFormat.channelCount, 1)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                                     frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        let channel = try XCTUnwrap(buffer.floatChannelData?.pointee)
+        let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+        let energy = samples.reduce(0.0) { $0 + Double($1) * Double($1) }
+        XCTAssertEqual(10 * log10(energy / Double(samples.count)), -13.3, accuracy: 0.1)
+        let peak = try XCTUnwrap(samples.map(abs).max())
+        XCTAssertEqual(20 * log10(Double(peak)), -3.86, accuracy: 0.1)
     }
 
     func testShutterContactAndMechanicalReturnFinishDuringBladeClosure() throws {
-        let url = try XCTUnwrap(ShutterSoundLevel.standard.sampleURL)
-        let file = try AVAudioFile(forReading: url)
+        let file = try AVAudioFile(forReading: XCTUnwrap(CameraShutterAudio.sampleURL))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat,
                                                      frameCapacity: AVAudioFrameCount(file.length)))
         try file.read(into: buffer)
