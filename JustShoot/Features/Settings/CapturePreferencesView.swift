@@ -19,6 +19,5 @@ struct CapturePreferencesView: View {
         .navigationTitle("Preferences")
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
-        .toolbar(.hidden, for: .tabBar)
     }
 }

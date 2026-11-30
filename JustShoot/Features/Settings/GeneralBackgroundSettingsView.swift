@@ -50,7 +50,6 @@ struct GeneralBackgroundSettingsView: View {
         .navigationTitle("Page Background")
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
-        .toolbar(.hidden, for: .tabBar)
     }
 
     private var styleCard: some View {

@@ -74,7 +74,6 @@ struct MembershipView: View {
         .navigationTitle("Membership")
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
-        .toolbar(.hidden, for: .tabBar)
         .softScrollEdges()
         .sensoryFeedback(.success, trigger: celebrate) { _, active in active }
         .onChange(of: scenePhase) { _, phase in

@@ -102,7 +102,6 @@ struct FilmCurveLibraryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
         .softScrollEdges()
-        .toolbar(.hidden, for: .tabBar)
         .navigationDestination(item: $destination) { destination in
             switch destination {
             case .builtIn(let preset):
@@ -304,7 +303,6 @@ private struct BuiltInCurveDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
         .softScrollEdges()
-        .toolbar(.hidden, for: .tabBar)
     }
 }
 
@@ -374,7 +372,6 @@ struct FilmCurveEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
         .softScrollEdges()
-        .toolbar(.hidden, for: .tabBar)
         .onChange(of: channel) { _, _ in selectedPointIndex = nil }
         .toolbar {
             if let original {

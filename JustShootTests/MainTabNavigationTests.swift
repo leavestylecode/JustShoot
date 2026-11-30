@@ -43,6 +43,79 @@ final class MainTabNavigationTests: XCTestCase {
         }
     }
 
+    func testTabBarFollowsNavigationOnlyBetweenRootAndFirstDetail() async throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("The capsule travels with its root page") }
+        let route = TestRoute()
+        let host = UIHostingController(rootView: TabNavigationFixture(route: route))
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        let initialDeadline = ContinuousClock.now + .seconds(3)
+        while tabController(in: host) == nil, ContinuousClock.now < initialDeadline {
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        let tabs = try XCTUnwrap(tabController(in: host))
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(tabs.isTabBarHidden)
+        let steps: [(path: [Int], animated: Bool)] = [
+            ([1], true), ([1, 2], true), ([1], true), ([], true), ([1], false), ([], false)
+        ]
+        for (path, animated) in steps {
+            let crossesRoot = route.path.isEmpty != path.isEmpty
+            var sawIntermediateOpacity = false
+            var transaction = Transaction(animation: animated ? .default : nil)
+            transaction.disablesAnimations = !animated
+            withTransaction(transaction) { route.path = path }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                if let opacity = tabs.tabBar.layer.presentation()?.opacity, opacity > 0.02, opacity < 0.98 {
+                    sawIntermediateOpacity = true
+                }
+                if let nav = navigationController(in: tabs),
+                   nav.viewControllers.count == path.count + 1, nav.transitionCoordinator == nil,
+                   tabs.isTabBarHidden == !path.isEmpty { break }
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            if animated && crossesRoot && UIView.areAnimationsEnabled && !UIAccessibility.isReduceMotionEnabled {
+                XCTAssertTrue(sawIntermediateOpacity, "The bar should fade during the navigation transition to \(path)")
+            }
+            XCTAssertEqual(navigationController(in: tabs)?.viewControllers.count, path.count + 1)
+            XCTAssertEqual(tabs.isTabBarHidden, !path.isEmpty, "Unexpected tab bar visibility at \(path)")
+        }
+    }
+
+    private final class TestRoute: ObservableObject {
+        @Published var path: [Int] = []
+    }
+
+    private struct TabNavigationFixture: View {
+        @ObservedObject var route: TestRoute
+
+        var body: some View {
+            TabView {
+                NavigationStack(path: $route.path) {
+                    Color.clear.mainTabRoot(.settings)
+                        .navigationDestination(for: Int.self) { _ in Color.blue }
+                }
+                .mainTabItem(.settings)
+                Color.clear.mainTabItem(.films)
+            }
+        }
+    }
+
+    private func navigationController(in controller: UIViewController) -> UINavigationController? {
+        if let navigation = controller as? UINavigationController { return navigation }
+        return controller.children.lazy.compactMap { self.navigationController(in: $0) }.first
+    }
+
     func testLegacyTabBarFitsAContainerWithoutBottomSafeArea() async throws {
         if #available(iOS 26, *) { throw XCTSkip("The system positions the tab bar on iOS 26 and later") }
         let scene = try await TestWindowScene.foreground()

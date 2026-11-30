@@ -84,7 +84,7 @@ struct FilmCardDetailView: View {
         }
         .environment(\.colorScheme, scheme)
         .navigationTitle(Text(verbatim: preset.coverTitle))
-        .toolbar(.hidden, for: .navigationBar, .tabBar)
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var navigationHeader: some View {

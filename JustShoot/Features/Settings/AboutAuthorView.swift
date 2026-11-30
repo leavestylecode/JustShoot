@@ -31,7 +31,6 @@ struct AboutAuthorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
         .softScrollEdges()
-        .toolbar(.hidden, for: .tabBar)
         .sheet(isPresented: $isShowingMailCompose) {
             MailComposeView(
                 recipients: ["leavestyle101@gmail.com"],

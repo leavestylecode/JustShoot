@@ -32,8 +32,16 @@ extension EnvironmentValues {
 
 extension View {
     func mainTabItem(_ tab: MainTab) -> some View {
-        tabItem { Image(systemName: tab.symbol).accessibilityLabel(Text(tab.title)) }
-            .tag(tab)
+        Group {
+            if #available(iOS 26, *) {
+                self
+            } else {
+                // The capsule belongs to the root page. Keep the system bar hidden at every depth.
+                toolbar(.hidden, for: .tabBar)
+            }
+        }
+        .tabItem { Image(systemName: tab.symbol).accessibilityLabel(Text(tab.title)) }
+        .tag(tab)
     }
 
     func mainTabRoot(_ tab: MainTab, isHidden: Bool = false) -> some View {
@@ -68,8 +76,75 @@ private struct MainTabRoot: ViewModifier {
             .toolbar(.hidden, for: .tabBar)
         } else if tab == .photos {
             content.toolbar(isHidden ? .hidden : .visible, for: .tabBar)
+        } else if #available(iOS 26, *) {
+            content.background(NavigationTabBarTransition())
         } else {
             content
+        }
+    }
+}
+
+/// Let the navigation controller's transition drive the system bar in both directions.
+@available(iOS 26, *)
+private struct NavigationTabBarTransition: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func loadView() {
+            view = UIView()
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            updateBar(returningToRoot: true)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            updateBar(returningToRoot: false)
+        }
+
+        private func updateBar(returningToRoot: Bool) {
+            guard let navigation = navigationController, let tabs = navigation.tabBarController,
+                  let root = navigation.viewControllers.first else { return }
+
+            guard let transition = navigation.transitionCoordinator else {
+                // A nonanimated stack change has no coordinator. Tab switches and sheets keep the root on top.
+                if let firstDetail = navigation.viewControllers.dropFirst().first, !returningToRoot {
+                    firstDetail.hidesBottomBarWhenPushed = true
+                    tabs.setTabBarHidden(true, animated: false)
+                } else if returningToRoot, navigation.topViewController === root {
+                    tabs.setTabBarHidden(false, animated: false)
+                }
+                return
+            }
+            guard transition.viewController(forKey: returningToRoot ? .to : .from) === root,
+                  let detail = transition.viewController(forKey: returningToRoot ? .from : .to),
+                  detail.navigationController === navigation else { return }
+
+            let bar = tabs.tabBar
+            if returningToRoot {
+                tabs.setTabBarHidden(false, animated: false)
+                bar.alpha = 0
+            }
+
+            func finish(rootVisible: Bool) {
+                // Keep the bar hidden across subsequent pushes within this tab.
+                if !rootVisible { detail.hidesBottomBarWhenPushed = true }
+                tabs.setTabBarHidden(!rootVisible, animated: false)
+                bar.alpha = 1
+            }
+
+            // The navigation animator scrubs this opacity in both directions during an edge swipe.
+            // Specify the bar explicitly because it lives outside the transitioning page hierarchy.
+            let coordinated = transition.animateAlongsideTransition(in: bar, animation: { _ in
+                bar.alpha = returningToRoot ? 1 : 0
+            }) { context in
+                finish(rootVisible: context.isCancelled ? !returningToRoot : returningToRoot)
+            }
+            if !coordinated { finish(rootVisible: returningToRoot) }
         }
     }
 }

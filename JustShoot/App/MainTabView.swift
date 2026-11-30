@@ -5,7 +5,6 @@ struct MainTabView: View {
     let customFilters: [HomeCustomFilter]
     let isRevealed: Bool
     @SceneStorage("selectedTab") private var selectedTab = MainTab.films
-    @State private var vaultPath = NavigationPath()
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var capturePipeline = CapturePipeline.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -21,9 +20,7 @@ struct MainTabView: View {
                 .mainTabItem(.films)
             NavigationStack { GalleryView(isRevealed: isRevealed) }
                 .mainTabItem(.photos)
-            NavigationStack(path: $vaultPath) { FilmCardLibraryView() }
-                // Only the vault root shows the native bar. Details and camera are full-screen.
-                .toolbar(capsuleSelection == nil && vaultPath.isEmpty ? .visible : .hidden, for: .tabBar)
+            NavigationStack { FilmCardLibraryView() }
                 .mainTabItem(.library)
             SettingsView()
                 .mainTabItem(.settings)

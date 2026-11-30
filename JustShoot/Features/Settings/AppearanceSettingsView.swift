@@ -19,7 +19,6 @@ struct AppearanceSettingsView: View {
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
         .matchingNavigationBackButton()
-        .toolbar(.hidden, for: .tabBar)
     }
 
     private var settingsCards: some View {
