@@ -73,10 +73,8 @@ private struct StartupMark: UIViewRepresentable {
 
 final class StartupMarkView: UIView, CAAnimationDelegate {
     private let surface = CALayer()
-    private let aperture = CALayer()
-    private let blades = (0..<StartupAperture.bladeCount).map { _ in CAShapeLayer() }
-    private let finishes = (0..<StartupAperture.bladeCount).map { _ in CAGradientLayer() }
-    private let rims = (0..<StartupAperture.bladeCount).map { _ in CAShapeLayer() }
+    private let diaphragm = ApertureDiaphragm(motion: .startup)
+    private var aperture: CALayer { diaphragm.layer }
     private let guide = CAShapeLayer()
     private let ring = CAShapeLayer()
     var startedAt: CFTimeInterval?
@@ -98,24 +96,7 @@ final class StartupMarkView: UIView, CAAnimationDelegate {
         isUserInteractionEnabled = false
         layer.addSublayer(surface)
         aperture.opacity = 0
-        aperture.masksToBounds = true
         layer.addSublayer(aperture)
-        for index in blades.indices {
-            let finish = finishes[index]
-            let angle = CGFloat(index) * .pi / 3 - .pi / 4
-            let dx = 0.5 * cos(angle)
-            let dy = 0.5 * sin(angle)
-            finish.startPoint = CGPoint(x: 0.5 - dx, y: 0.5 - dy)
-            finish.endPoint = CGPoint(x: 0.5 + dx, y: 0.5 + dy)
-            finish.locations = [0, 0.41, 0.66, 1]
-            finish.mask = blades[index]
-            aperture.addSublayer(finish)
-        }
-        for rim in rims {
-            rim.fillColor = nil
-            rim.lineWidth = 0.7
-            aperture.addSublayer(rim)
-        }
         let diameter: CGFloat = 72
         let lineWidth = diameter * AppBrand.ringStrokeFraction
         let center = CGPoint(x: diameter / 2, y: diameter / 2)
@@ -182,19 +163,7 @@ final class StartupMarkView: UIView, CAAnimationDelegate {
         apply(.systemBackground, to: surface, key: "backgroundColor")
         apply(ink.withAlphaComponent(0.16), to: guide, key: "strokeColor")
         apply(ink, to: ring, key: "strokeColor")
-        for index in blades.indices {
-            // A single raking light picks out the lips of the six satin-finished blades.
-            let light = (1 + cos(CGFloat(index) * .pi / 3 - 0.5)) / 2
-            let dark = style == .dark
-            let base = dark ? 0.09 + 0.10 * light : 0.79 + 0.08 * light
-            let highlights: [CGFloat] = dark ? [0, 0.085, 0.018, -0.025] : [0.025, 0.125, 0.045, -0.015]
-            finishes[index].colors = highlights.map { offset in
-                let v = base + offset
-                return UIColor(red: dark ? v * 0.98 : v * 1.01, green: v,
-                               blue: dark ? v * 1.07 : v * 0.97, alpha: 1).cgColor
-            }
-            apply(.white.withAlphaComponent(0.16 + 0.32 * light), to: rims[index], key: "strokeColor")
-        }
+        diaphragm.setStyle(style) { apply($0, to: $1, key: "strokeColor") }
         CATransaction.commit()
     }
 
@@ -239,26 +208,8 @@ final class StartupMarkView: UIView, CAAnimationDelegate {
             return
         }
         let duration = StartupIntroTiming.revealDuration
-        let poses = StartupAperture.poses(in: bounds.size)
-        let keyTimes = poses.map { NSNumber(value: $0.time) }
-        func animatePath(_ shape: CAShapeLayer, through paths: [CGPath]) {
-            let motion = CAKeyframeAnimation(keyPath: "path")
-            motion.values = paths
-            motion.keyTimes = keyTimes
-            motion.duration = duration
-            motion.beginTime = shape.convertTime(revealAt, from: nil)
-            motion.fillMode = .backwards
-            if shape === blades[0], onFinished != nil { motion.delegate = self }
-            shape.path = paths.last
-            shape.add(motion, forKey: "path")
-        }
-        for index in blades.indices {
-            finishes[index].frame = aperture.bounds
-            blades[index].frame = finishes[index].bounds
-            let outlines = poses.map { $0.outline(for: index, in: aperture.bounds.size) }
-            animatePath(blades[index], through: outlines.map(\.face))
-            animatePath(rims[index], through: outlines.map(\.rim))
-        }
+        diaphragm.animate(at: revealAt, duration: duration,
+                          delegate: onFinished == nil ? nil : self)
         animate(aperture, "opacity", from: 0, to: 1, at: revealAt, duration: 0.13)
         animate(ring, "lineWidth", from: guide.lineWidth, to: 1.5, at: revealAt, duration: 0.14)
         animate(ring, "opacity", from: 1, to: 0, at: revealAt + 0.035, duration: 0.13)

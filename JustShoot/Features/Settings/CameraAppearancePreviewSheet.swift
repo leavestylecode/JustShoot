@@ -1,59 +1,30 @@
 import SwiftUI
 
 struct CameraAppearancePreviewSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var scheme: ColorScheme
     let canvasSize: CGSize
 
-    init(scheme: ColorScheme, canvasSize: CGSize) {
-        _scheme = State(initialValue: scheme)
-        self.canvasSize = canvasSize
-    }
-
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                CameraAppearanceSample(canvas: canvasSize)
-                    .environment(\.colorScheme, scheme)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isImage)
-                    .accessibilityLabel("Camera Preview")
-                    .accessibilityValue(scheme == .light ? Text("Light") : Text("Dark"))
-
-                VStack(spacing: 8) {
-                    AppSegmentedPicker(title: "Camera Appearance", selection: $scheme, options: [.light, .dark]) {
-                        $0 == .light ? Text("Light") : Text("Dark")
-                    }
-                    .frame(maxWidth: 320)
-
-                    if UIDevice.current.userInterfaceIdiom == .phone {
-                        viewfinderDescription
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .padding(16)
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("Camera Preview")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").toolbarControlSurface()
-                    }
-                    .accessibilityLabel("Close")
-                }
+        SettingsHelpSheet(title: "Camera Appearance") {
+            HStack(alignment: .top, spacing: 12) {
+                swatch(.light)
+                swatch(.dark)
             }
         }
     }
 
-    private var viewfinderDescription: Text {
-        scheme == .light
-            ? Text("In Light mode, the viewfinder has a white margin on each side.")
-            : Text("In Dark mode, the viewfinder can extend to both edges of the screen.")
+    private func swatch(_ appearance: ColorScheme) -> some View {
+        let title: LocalizedStringKey = appearance == .light ? "Light" : "Dark"
+        let canvas = UIDevice.current.userInterfaceIdiom == .pad ? canvasSize : CGSize(width: 390, height: 550)
+        return VStack(spacing: 10) {
+            CameraAppearanceSample(canvas: canvas)
+                .aspectRatio(canvas.width / max(1, canvas.height), contentMode: .fit)
+                .environment(\.colorScheme, appearance)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .accessibilityAddTraits(.isImage)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -66,10 +37,8 @@ private struct CameraAppearanceSample: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // A short sheet should scale the phone illustration without squeezing both viewfinders to the same width.
-            let height = isPad ? canvas.height : max(canvas.height, canvas.width * 2)
-            let scale = min(geometry.size.width / max(canvas.width, 1), geometry.size.height / max(height, 1))
-            let outline = RoundedRectangle(cornerRadius: 22, style: .continuous)
+            let scale = min(geometry.size.width / max(canvas.width, 1), geometry.size.height / max(canvas.height, 1))
+            let outline = RoundedRectangle(cornerRadius: 24)
 
             Group {
                 if isPad {
@@ -79,7 +48,7 @@ private struct CameraAppearanceSample: View {
                 }
             }
             .dynamicTypeSize(.large)
-            .frame(width: canvas.width, height: height)
+            .frame(width: canvas.width, height: canvas.height)
             .foregroundStyle(CameraPalette.foreground(for: scheme))
             .background(scheme == .light ? Color.white : .black)
             .clipShape(outline)
@@ -92,33 +61,20 @@ private struct CameraAppearanceSample: View {
     }
 
     private var phone: some View {
-        IPhoneCameraPage(showsPicker: false, reduceMotion: true) {
-            if LivePhotoEncoderConfiguration.isSupported {
-                Image(systemName: "livephoto.slash").cameraTool(compact: true)
-            }
-            Image(systemName: "bolt.slash.fill").cameraTool(compact: true)
-            Image(systemName: "drop.halffull").cameraTool(compact: true)
-        } content: {
-            VStack(spacing: 0) {
-                IPhoneCameraLayout(showsPicker: false) {
-                    viewfinder
-                        .aspectRatio(3.0 / 4, contentMode: .fit)
-                        .clipShape(.rect(cornerRadius: 12))
-                } focalLengths: {
-                    zoom(.horizontal)
-                } pickerRows: {
-                    EmptyView()
-                }
-                IPhoneCameraCaptureBar {
-                    thumbnail
-                } shutter: {
-                    shutter
-                } filmPicker: {
-                    filmCover(size: 46)
-                }
+        VStack(spacing: 0) {
+            viewfinder
+                .clipShape(.rect(cornerRadius: 14))
+                .padding([.horizontal, .top], 14)
+            zoom(.horizontal)
+                .padding(.top, 8)
+            IPhoneCameraCaptureBar {
+                thumbnail
+            } shutter: {
+                shutter
+            } filmPicker: {
+                filmCover(size: 46)
             }
         }
-        .padding(.top, 16)
     }
 
     private func tablet(aspect: CGFloat) -> some View {
@@ -149,7 +105,7 @@ private struct CameraAppearanceSample: View {
     }
 
     private var viewfinder: some View {
-        VaultImage(filename: FilmSampleScene.fuji.filename, maxPixel: 1200)
+        VaultImage(filename: FilmSampleScene.seaSunset.filename, maxPixel: 880)
     }
 
     private var thumbnail: some View {

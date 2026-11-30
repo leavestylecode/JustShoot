@@ -67,7 +67,7 @@ final class StartupIntroFrameTests: XCTestCase {
 
     func testDiaphragmClosesBeforeItOpensAndClearsTheWholeWindow() throws {
         for size in [CGSize(width: 393, height: 852), CGSize(width: 1024, height: 768)] {
-            let poses = StartupAperture.poses(in: size)
+            let poses = AperturePose.poses(in: size, motion: .startup)
             let closed = try XCTUnwrap(poses.first { $0.radius == 0 })
             let last = try XCTUnwrap(poses.last)
             XCTAssertGreaterThan(try XCTUnwrap(poses.first).radius, closed.radius)

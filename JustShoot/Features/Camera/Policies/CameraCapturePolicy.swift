@@ -28,6 +28,13 @@ enum CameraCapturePolicy {
         }, allowsDeferredDelivery: false)
     }
 
+    /// A device-level preference is independent of the current Live Photo and Photos permission state.
+    static func supportsHDRCapture(dimensions: [CMVideoDimensions], deferredDeliverySupported: Bool,
+                                   proRAWSupported: Bool) -> Bool {
+        (deferredDeliverySupported && dimensions.contains(where: requiresDeferredDelivery))
+            || (proRAWSupported && hdrPhotoDimensions(from: dimensions) != nil)
+    }
+
     static func photoDelivery(from dimensions: [CMVideoDimensions], deferredDeliverySupported: Bool,
                               photosAuthorized: Bool, mode: PhotoCaptureMode) -> (dimensions: CMVideoDimensions?, deferred: Bool) {
         let canDefer = deferredDeliverySupported && photosAuthorized

@@ -28,6 +28,13 @@ final class CameraManager: NSObject, ObservableObject {
     /// 按 zoom 做硬件级 constituent crossfade（能切长焦就切、近物/暗光裁主摄），预览不黑屏，无需 bridgeImage。
     let session = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
+    nonisolated private let shutterAudio = CameraShutterAudio()
+    private var shutterSoundMode = ShutterSoundMode.automatic
+
+    func setShutterSound(_ mode: ShutterSoundMode, level: ShutterSoundLevel = .standard) {
+        shutterSoundMode = mode
+        sessionQueue.async { [shutterAudio] in shutterAudio.setMode(mode, level: level) }
+    }
     /// 当前 session 的虚拟（或物理）设备 input —— 整个生命周期只 add 一次，不 swap。
     private var currentVideoInput: AVCaptureDeviceInput?
     /// 当前 video 设备（虚拟或物理）。focus / exposure / zoom 都打在它身上；
@@ -39,7 +46,7 @@ final class CameraManager: NSObject, ObservableObject {
     private var usesPreviewProxyBuffers = true
     private let previewQueue = DispatchQueue(label: "preview.lut.queue")
     /// 专用会话队列（AVCaptureSession 操作必须在同一串行队列）
-    nonisolated private static let hardwareQueue = DispatchQueue(label: "camera.hardware.queue", qos: .userInitiated)
+    nonisolated static let hardwareQueue = DispatchQueue(label: "camera.hardware.queue", qos: .userInitiated)
     private let sessionQueue = CameraManager.hardwareQueue
     private let sessionIntent = OSAllocatedUnfairLock(initialState: CameraSessionIntent())
     private let captureAdmission = OSAllocatedUnfairLock(initialState: CameraCaptureAdmission())
@@ -84,7 +91,7 @@ final class CameraManager: NSObject, ObservableObject {
     ///   - onShutterReady  : 静态图已持久化时回调恰好一次——CameraView 据此放开
     ///                       快门让用户拍下一张。**与 onData 解耦**：live 时静态图 ~300ms 就到，而
     ///                       配对视频要等 ~1.5s 环形缓冲；快门只需等前者，视频交给后台后处理。
-    ///   - onWillCapture   : 主曝光起始帧——屏幕白屏挂载点（与氙气主脉冲同帧）。
+    ///   - onWillCapture   : 主曝光起始帧，触发取景器快门动效。
     ///   - onExposureComplete: 曝光完成后发布本次胶片预览。
     ///   - onFinalStill    : deferred 交付的晚到 24MP 成片——request 已在代理图时交付移除，
     ///                       成片经期望表转发给持久层竞速，替代 PhotoKit 全尺寸回读。
@@ -95,6 +102,8 @@ final class CameraManager: NSObject, ObservableObject {
         let onShutterReady: () -> Void
         let onStillCaptured: (@MainActor (CaptureStill) async -> Void)?
         let onFinalStill: ((Data) -> Void)?
+        let soundMode: ShutterSoundMode
+        var nativeSettings: AVCapturePhotoSettings?
         let onWillCapture: (() -> Void)?
         let onExposureComplete: (() -> Void)?
         /// 本次拍照是否要求 Live Photo。true 时 onData 要等
@@ -126,6 +135,7 @@ final class CameraManager: NSObject, ObservableObject {
     private struct NativeCaptureInvocation: @unchecked Sendable {
         let output: AVCapturePhotoOutput
         let settings: AVCapturePhotoSettings
+        let soundMode: ShutterSoundMode
         let admission: CameraCaptureAdmission.Token
         let trace: DiagnosticTrace
         let rotationAngle: CGFloat?
@@ -331,6 +341,50 @@ final class CameraManager: NSObject, ObservableObject {
         return discovery.devices.first
     }
 
+    private(set) static var cachedHDRCaptureSupport: Bool?
+
+    /// Inspect the same back camera used by the viewfinder, without starting a session.
+    static func deviceSupportsHDRCapture() async -> Bool {
+        guard PhotoCaptureMode.supportsHDR else { return false }
+        if let cachedHDRCaptureSupport { return cachedHDRCaptureSupport }
+        let supported: Bool? = await withCheckedContinuation { continuation in
+            hardwareQueue.async {
+                continuation.resume(returning: probeHDRCaptureSupport())
+            }
+        }
+        // A live capture configuration may have confirmed support while the probe was queued.
+        if cachedHDRCaptureSupport != true { cachedHDRCaptureSupport = supported }
+        return cachedHDRCaptureSupport ?? false
+    }
+
+    nonisolated private static func probeHDRCaptureSupport() -> Bool? {
+        guard let device = discoverBestCaptureDevice() else { return nil }
+        // The native 24 MP size is delivered only through the deferred-photo pipeline.
+        // Look across formats; the camera may currently be configured for Live Photo.
+        if device.formats.contains(where: {
+            $0.supportedMaxPhotoDimensions.contains(where: CameraCapturePolicy.requiresDeferredDelivery)
+        }) { return true }
+
+        // ProRAW is reported by a connected photo output. Creating an input before
+        // authorization would show a permission prompt just for visiting Settings.
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+              let input = try? AVCaptureDeviceInput(device: device) else { return nil }
+        let session = AVCaptureSession()
+        let output = AVCapturePhotoOutput()
+        session.sessionPreset = .photo
+        guard session.canAddInput(input) else { return nil }
+        session.addInput(input)
+        guard session.canAddOutput(output) else { return nil }
+        session.addOutput(output)
+        return supportsHDRCapture(on: device, output: output)
+    }
+
+    nonisolated private static func supportsHDRCapture(on device: AVCaptureDevice, output: AVCapturePhotoOutput) -> Bool {
+        CameraCapturePolicy.supportsHDRCapture(dimensions: device.activeFormat.supportedMaxPhotoDimensions,
+            deferredDeliverySupported: output.isAutoDeferredPhotoDeliverySupported,
+            proRAWSupported: output.isAppleProRAWSupported)
+    }
+
     deinit {
         diagnostics.event("camera_manager_deinit")
         livePhotoBuffer.setEnabled(false)
@@ -341,10 +395,11 @@ final class CameraManager: NSObject, ObservableObject {
         // SwiftUI 释放 @StateObject 时 deinit 通常运行在主线程，若同步调用会阻塞导航返回动画。
         // 因此这里只做异步兜底；真正的停止已由 onDisappear → stopSession() 在 sessionQueue 处理。
         let captureSession = session
-        sessionQueue.async {
+        sessionQueue.async { [shutterAudio] in
             if captureSession.isRunning {
                 captureSession.stopRunning()
             }
+            shutterAudio.stop()
         }
     }
 
@@ -1017,6 +1072,7 @@ final class CameraManager: NSObject, ObservableObject {
         let generation = diagnosticGeneration
         let intent = sessionIntent
         let captureSession = session
+        let output = photoOutput
         let trace = diagnostics
         let queuedAt = ProcessInfo.processInfo.systemUptime
         // 设备解析放在主线程（与现有 video input 一致），再带进 sessionQueue。
@@ -1031,6 +1087,7 @@ final class CameraManager: NSObject, ObservableObject {
             let applying = trace.span("audio_input_apply", "enabled=\(enabled) queue_wait_ms=\(Diagnostics.milliseconds(since: queuedAt))")
             defer {
                 let attached = Self.audioInput(in: captureSession) != nil
+                if enabled && !attached { manager.shutterAudio.configure(recording: false, output: output) }
                 applying.end("finished", "attached=\(attached)")
                 Task { @MainActor in
                     manager.entryAudioConfigurationFinished(generation: generation, requested: enabled, attached: attached)
@@ -1039,9 +1096,8 @@ final class CameraManager: NSObject, ObservableObject {
             let existing = Self.audioInput(in: captureSession)
             if enabled {
                 guard let mic else { return }
-                // 已挂则只确保音频会话激活，不重复加。
-                guard existing == nil else { Self.configureMixAudioSession(active: true); return }
-                Self.configureMixAudioSession(active: true)
+                manager.shutterAudio.configure(recording: true, output: output)
+                guard existing == nil else { return }
                 guard let input = try? AVCaptureDeviceInput(device: mic) else {
                     trace.event("audio_input_failed", "reason=create_input")
                     Log.session.error("audio_input_create_failed")
@@ -1057,7 +1113,7 @@ final class CameraManager: NSObject, ObservableObject {
                 captureSession.beginConfiguration()
                 captureSession.removeInput(existing)
                 captureSession.commitConfiguration()
-                Self.configureMixAudioSession(active: false)
+                manager.shutterAudio.configure(recording: false, output: output)
                 Log.session.info("audio_input_removed inputs=\(captureSession.inputs.count)")
             }
         }
@@ -1079,28 +1135,6 @@ final class CameraManager: NSObject, ObservableObject {
         session.inputs
             .compactMap { $0 as? AVCaptureDeviceInput }
             .first { $0.device.hasMediaType(.audio) }
-    }
-
-    /// 配置/停用 app 的 AVAudioSession。`.playAndRecord` + `.mixWithOthers` 让用户的背景音乐
-    /// 继续播放（用户选定行为）；`.defaultToSpeaker` 防止录音类目把音乐路由到听筒；`.allowBluetoothHFP`
-    /// 让蓝牙耳麦也能录。停用时 `.notifyOthersOnDeactivation` 让被压低音量的其它 app 恢复。
-    /// nonisolated static：只碰全局 AVAudioSession 单例，可在 sessionQueue 上安全调用。
-    nonisolated private static func configureMixAudioSession(active: Bool) {
-        let audioSession = AVAudioSession.sharedInstance()
-        do {
-            if active {
-                try audioSession.setCategory(
-                    .playAndRecord,
-                    mode: .videoRecording,
-                    options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP]
-                )
-                try audioSession.setActive(true)
-            } else {
-                try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-            }
-        } catch {
-            Log.session.error("audio_session_config_failed active=\(active) error=\(error.localizedDescription, privacy: .public)")
-        }
     }
 
     // MARK: - 7. Session 配置
@@ -1177,7 +1211,7 @@ final class CameraManager: NSObject, ObservableObject {
                 trace.measure("session_begin_configuration") { captureSession.beginConfiguration() }
                 trace.measure("session_preset") { captureSession.sessionPreset = .photo }
                 // 自管 AVAudioSession（混音保活背景音乐）——不让 AVCapture 在加麦克风时独占式抢占音频。
-                // 无麦克风输入时本设置无副作用：我们压根不激活任何音频会话，背景音乐照常播放。
+                // 麦克风与强制开启快门声共用同一音频会话。
                 captureSession.automaticallyConfiguresApplicationAudioSession = false
 
                 do {
@@ -1195,7 +1229,7 @@ final class CameraManager: NSObject, ObservableObject {
                            let audioInput = try? AVCaptureDeviceInput(device: microphone),
                            captureSession.canAddInput(audioInput) {
                             trace.measure("session_audio_input_add") { captureSession.addInput(audioInput) }
-                            Self.configureMixAudioSession(active: true)
+                            self.shutterAudio.configure(recording: true, output: output)
                             trace.event("audio_input_builtin", "inputs=\(captureSession.inputs.count)")
                         } else {
                             trace.event("audio_input_builtin_failed", "reason=create_or_add")
@@ -1259,6 +1293,7 @@ final class CameraManager: NSObject, ObservableObject {
                 trace.measure("session_commit_configuration") { captureSession.commitConfiguration() }
                 Log.session.info("session_configuration_done ms=\(Log.ms(since: configurationStarted)) preview_proxy=\(videoOutput.deliversPreviewSizedOutputBuffers)")
                 guard intent.withLock({ $0.permitsStart(token) }) else { return }
+                self.shutterAudio.configure(recording: Self.audioInput(in: captureSession) != nil, output: output)
                 let startTimer = Log.perf("session_start_running", logger: Log.session)
                 trace.measure("session_start_running") { captureSession.startRunning() }
                 startTimer.end()
@@ -1316,6 +1351,9 @@ final class CameraManager: NSObject, ObservableObject {
 
         updateLivePhotoCaptureState(reason: "session_ready")
         updateRAWCaptureState()
+        if Self.supportsHDRCapture(on: device, output: photoOutput) {
+            Self.cachedHDRCaptureSupport = true
+        }
         usesDeferredPhotoDelivery = photoOutput.isAutoDeferredPhotoDeliveryEnabled
         rawFormatsObservation = photoOutput.observe(\.isAppleProRAWEnabled, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.updateRAWCaptureState() }
@@ -1401,6 +1439,7 @@ final class CameraManager: NSObject, ObservableObject {
                 }
                 self.diagnostics.event("session_interrupted", "reason=\(reason) waiting_for_end=\(shouldWait)")
                 guard shouldWait else { return }
+                self.sessionQueue.async { [shutterAudio = self.shutterAudio] in shutterAudio.stop() }
                 self.finishLivePhotoRecording()
                 self.cancelEntryPreparation()
                 self.cancelUnexposedCapture()
@@ -2526,6 +2565,7 @@ final class CameraManager: NSObject, ObservableObject {
             onShutterReady: onShutterReady,
             onStillCaptured: onStillCaptured,
             onFinalStill: onFinalStill,
+            soundMode: shutterSoundMode,
             onWillCapture: onWillCapture,
             onExposureComplete: onExposureComplete,
             expectsLiveMovie: wantsLive,
@@ -2680,6 +2720,7 @@ final class CameraManager: NSObject, ObservableObject {
         // 登记进 inFlightCaptures：以 settings.uniqueID 为键，delegate 回调按 resolvedSettings.uniqueID
         // 找回本 request。必须在 dispatch capturePhoto **之前**登记，否则 willCapture/didFinishProcessing
         // 可能先于登记到达而丢失。
+        request.nativeSettings = settings
         inFlightCaptures[settings.uniqueID] = request
         let nativeTraceID = settings.uniqueID
         let nativeTrace = request.trace
@@ -2724,7 +2765,7 @@ final class CameraManager: NSObject, ObservableObject {
             Log.capture.info("capture_focal equiv_set=\(equivSet)mm equiv_live=\(String(format: "%.1f", equivLive))mm lens=\(lensName, privacy: .public)/\(String(format: "%.0f", lensNativeMm))mm zoom=\(String(format: "%.2f", liveZoom))x digi_crop=\(String(format: "%.2f", digiCrop))x")
         }
         let enqueuedAt = ProcessInfo.processInfo.systemUptime
-        let invocation = NativeCaptureInvocation(output: output, settings: settings,
+        let invocation = NativeCaptureInvocation(output: output, settings: settings, soundMode: request.soundMode,
             admission: request.admission, trace: request.trace, rotationAngle: rotationAngle,
             expectsLiveMovie: wantsLive, rawFormat: request.rawFormat, hdr: request.hdr,
             previewSourceRevision: request.previewSourceRevision, enqueuedAt: enqueuedAt)
@@ -2819,6 +2860,12 @@ final class CameraManager: NSObject, ObservableObject {
             return
         }
         invocation.trace.event("capture_invoke", "av_id=\(id) hardware_wait_ms=\(Diagnostics.milliseconds(since: invocation.enqueuedAt))")
+        if #available(iOS 18.0, *) {
+            let supported = invocation.output.isShutterSoundSuppressionSupported
+            if shutterAudio.canSuppressNativeSound(for: invocation.soundMode, supported: supported) {
+                invocation.settings.isShutterSoundSuppressionEnabled = true
+            }
+        }
         invocation.output.capturePhoto(with: invocation.settings, delegate: self)
     }
 
@@ -2843,12 +2890,13 @@ final class CameraManager: NSObject, ObservableObject {
         stopLocationServices()
         beginCameraPreparation()
         let captureSession = session
+        let shutterAudio = self.shutterAudio
         let pause = diagnostics.span("session_pause")
         sessionQueue.async {
             defer { pause.end() }
             let timer = Log.perf("session_pause", logger: Log.session)
             if captureSession.isRunning { captureSession.stopRunning() }
-            if Self.audioInput(in: captureSession) != nil { Self.configureMixAudioSession(active: false) }
+            shutterAudio.stop()
             timer.end()
         }
     }
@@ -2866,12 +2914,14 @@ final class CameraManager: NSObject, ObservableObject {
         let intent = sessionIntent
         beginCameraPreparation()
         let captureSession = session
+        let output = photoOutput
+        let shutterAudio = self.shutterAudio
         let resume = diagnostics.span("session_resume")
         sessionQueue.async { [weak self] in
             defer { resume.end() }
             guard intent.withLock({ $0.permitsStart(token) }) else { return }
             let timer = Log.perf("session_resume", logger: Log.session)
-            if Self.audioInput(in: captureSession) != nil { Self.configureMixAudioSession(active: true) }
+            shutterAudio.configure(recording: Self.audioInput(in: captureSession) != nil, output: output)
             if !captureSession.isRunning { captureSession.startRunning() }
             let running = captureSession.isRunning
             timer.end()
@@ -2993,6 +3043,7 @@ final class CameraManager: NSObject, ObservableObject {
         let videoOutput = videoDataOutput
         let audioOutput = audioDataOutput
         let trace = diagnostics
+        let shutterAudio = self.shutterAudio
         let stopQueuedAt = ProcessInfo.processInfo.systemUptime
         sessionQueue.async {
             trace.event("session_stop_dequeued", "wait_ms=\(Diagnostics.milliseconds(since: stopQueuedAt))")
@@ -3008,7 +3059,7 @@ final class CameraManager: NSObject, ObservableObject {
                 audioOutput.setSampleBufferDelegate(nil, queue: nil)
             }
             if captureSession.isRunning { trace.measure("session_stop_running") { captureSession.stopRunning() } }
-            if Self.audioInput(in: captureSession) != nil { Self.configureMixAudioSession(active: false) }
+            shutterAudio.stop()
             let release = trace.span("session_release_io")
             captureSession.beginConfiguration()
             for input in captureSession.inputs { captureSession.removeInput(input) }
@@ -3100,14 +3151,26 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         }
     }
 
-    /// AVF 主曝光即将开始——开闪光灯时这一刻就是氙气主脉冲发射的瞬间。
-    /// Apple 文档明确指引这里做 shutter visual feedback（屏幕白屏 / 快门音）。
-    /// UI 白屏挂在这里 → 与真实闪光灯物理同帧，告别"先白屏后亮灯"的脱钩感。
+    /// 从原生曝光回调触发叶片和快门音，让两者跟随实际拍摄时刻。
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
         Log.capture.info("delegate_will_capture")
         let id = resolvedSettings.uniqueID
         captureTraces.withLock { $0[id] }?.event("exposure_begin_native", "av_id=\(id)")
-        DispatchQueue.main.async { self.inFlightCaptures[id]?.onWillCapture?() }
+        DispatchQueue.main.async {
+            guard let request = self.inFlightCaptures[id] else { return }
+            if #available(iOS 18.0, *), request.nativeSettings?.isShutterSoundSuppressionEnabled == true,
+               request.soundMode != .off {
+                let mode = request.soundMode
+                let generation = request.admission.sessionGeneration
+                self.sessionQueue.async { [shutterAudio = self.shutterAudio, intent = self.sessionIntent, trace = request.trace] in
+                    guard intent.withLock({ $0.permitsStart(generation) }) else { return }
+                    let playback = trace.span("shutter_audio_feedback", "mode=\(mode.rawValue)")
+                    let submitted = shutterAudio.play(mode)
+                    playback.end(submitted ? "submitted" : "unavailable")
+                }
+            }
+            request.onWillCapture?()
+        }
     }
 
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {

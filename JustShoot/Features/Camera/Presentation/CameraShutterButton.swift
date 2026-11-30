@@ -29,14 +29,8 @@ struct CameraShutterButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                Circle()
-                    .stroke(shutterColor, lineWidth: 4)
-                    .frame(width: 72, height: 72)
-                Circle()
-                    .fill(shutterColor)
-                    .frame(width: 60, height: 60)
-                    .scaleEffect(isPressed ? 0.85 : 1)
-                    .animation(.easeInOut(duration: 0.1), value: isPressed)
+                CameraShutterFace(diameter: 72, isPressed: isPressed)
+                    .foregroundStyle(shutterColor)
                 if showsProgress {
                     ProgressView()
                         .tint(CameraPalette.foreground(for: colorScheme))
@@ -59,8 +53,24 @@ struct CameraShutterButton: View {
     }
 }
 
+struct CameraShutterFace: View {
+    let diameter: CGFloat
+    var isPressed = false
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(lineWidth: diameter / 18)
+            Circle()
+                .padding(diameter / 12)
+                .scaleEffect(isPressed ? 0.85 : 1)
+                .animation(.easeInOut(duration: 0.1), value: isPressed)
+        }
+        .frame(width: diameter, height: diameter)
+    }
+}
+
 /// Touch-down responds independently of storage and native capture callbacks.
-private struct CaptureShutterButtonStyle: ButtonStyle {
+struct CaptureShutterButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.94 : 1)

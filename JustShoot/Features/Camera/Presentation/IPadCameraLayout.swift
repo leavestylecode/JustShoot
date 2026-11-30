@@ -90,6 +90,7 @@ struct IPadCameraLayout<Preview: View, Tools: View, Shutter: View, RecentPhoto: 
     var toolCount = 4
     var zoomCount = 4
     var permissionCount = 0
+    var shutterTransition: CameraShutterTransition?
     @ViewBuilder var preview: Preview
     @ViewBuilder var tools: (Axis) -> Tools
     @ViewBuilder var shutter: Shutter
@@ -108,21 +109,27 @@ struct IPadCameraLayout<Preview: View, Tools: View, Shutter: View, RecentPhoto: 
                     .frame(width: layout.preview.width, height: layout.preview.height)
                     .position(x: layout.preview.midX, y: layout.preview.midY)
 
-                tools(layout.toolsAxis)
-                    .frame(width: layout.tools.width, height: layout.tools.height)
-                    .position(x: layout.tools.midX, y: layout.tools.midY)
+                ZStack {
+                    tools(layout.toolsAxis)
+                        .frame(width: layout.tools.width, height: layout.tools.height)
+                        .position(x: layout.tools.midX, y: layout.tools.midY)
 
-                shutter.position(layout.shutter)
-                recentPhoto.position(layout.recentPhoto)
-                zoom.position(layout.zoom)
-                overlays(layout)
+                    shutter.position(layout.shutter)
+                    recentPhoto.position(layout.recentPhoto)
+                    zoom.position(layout.zoom)
+                    overlays(layout)
 
-                if showsPicker {
-                    picker
-                        .frame(width: layout.picker.width, height: layout.picker.height)
-                        .position(x: layout.picker.midX, y: layout.picker.midY)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .zIndex(1)
+                    if showsPicker {
+                        picker
+                            .frame(width: layout.picker.width, height: layout.picker.height)
+                            .position(x: layout.picker.midX, y: layout.picker.midY)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .zIndex(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .backgroundPreferenceValue(ShutterAnchors.self) { anchors in
+                    shutterTransition?.overlay(anchors: anchors, viewport: layout.preview)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)

@@ -26,7 +26,11 @@ struct CameraView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var cameraManager: CameraManager
-    @State private var showFlash = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ShutterFeedbackPreferences.animationKey) private var shutterAnimationEnabled = ShutterFeedbackPreferences.animationEnabledByDefault
+    @AppStorage(ShutterFeedbackPreferences.soundKey) private var shutterSound = ShutterSoundMode.automatic
+    @AppStorage(ShutterFeedbackPreferences.levelKey) private var shutterLevel = ShutterSoundLevel.standard
+    @State private var shutterExposure: ShutterExposure?
     @StateObject private var coordinator: CameraCoordinator
     @ObservedObject private var capturePipeline = CapturePipeline.shared
     @State private var preparedLUT: (key: String, lut: CubeLUT, texture: PreviewLUTTexture,
@@ -107,8 +111,14 @@ struct CameraView: View {
             cameraManager.setEntrySceneActive(scenePhase == .active)
             cameraManager.updateEntryPipelineReady(capturePipeline.isPrepared)
             cameraManager.updateEntryLUT(expectedKey: previewLUTKey, preparedKey: preparedLUT?.key)
+            cameraManager.setShutterSound(shutterSound, level: shutterLevel)
             cameraManager.setPhotoCaptureMode(captureMode)
             cameraManager.requestCameraPermission()
+        }
+        .onChange(of: shutterSound) { _, mode in cameraManager.setShutterSound(mode, level: shutterLevel) }
+        .onChange(of: shutterLevel) { _, level in cameraManager.setShutterSound(shutterSound, level: level) }
+        .onChange(of: shutterAnimationEnabled) { _, enabled in
+            if !enabled { shutterExposure = nil }
         }
         .onChange(of: captureMode) { _, mode in
             cameraManager.setPhotoCaptureMode(mode)
@@ -119,8 +129,11 @@ struct CameraView: View {
         .onChange(of: coordinator.isShutterBusy) { _, busy in
             cameraManager.diagnostics.event("camera_controls_changed", "shutter_busy=\(busy) readiness=\(cameraManager.readiness.logValue)")
         }
-        .onChange(of: showFlash) { _, visible in
-            cameraManager.diagnostics.event("shutter_overlay_changed", "visible=\(visible)")
+        .task(id: shutterExposure?.id) {
+            guard let exposure = shutterExposure else { return }
+            do { try await Task.sleep(for: .seconds(ShutterExposure.lifetime)) }
+            catch { return }
+            if shutterExposure?.id == exposure.id { shutterExposure = nil }
         }
         .onChange(of: previewGestureActive) { _, active in
             if !active { resetPreviewGesture() }
@@ -220,6 +233,7 @@ struct CameraView: View {
                 image: completion.thumbnail, captureDate: completion.captureDate)
         }
         .onDisappear {
+            shutterExposure = nil
             cameraManager.diagnostics.event("camera_view_disappear")
             DiagnosticWatchdog.shared.removeCamera(id: cameraManager.diagnostics.id)
             cameraManager.stopSession()
@@ -229,6 +243,7 @@ struct CameraView: View {
         // 只调 pauseSessionForBackground 释放摄像头硬件，配置/observers 全部保留。
         // 没有这条监听，回前台只看到黑屏（pixelBuffer 是 stale 的）+ session 不再产帧。
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase != .active { shutterExposure = nil }
             cameraManager.setEntrySceneActive(newPhase == .active)
             switch newPhase {
             case .background:
@@ -288,41 +303,6 @@ struct CameraView: View {
             .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
             .allowsHitTesting(cameraManager.readiness == .ready && !coordinator.isShutterBusy)
             .accessibilityHidden(cameraManager.readiness != .ready)
-
-            // 快门闪光效果——模拟柯达 / 富士即时相机的氙气闪光膜质感：
-            // 1) 主层 0.78 不到纯白，给暖色 gradient 留出对比空间
-            // 2) 中心暖色 radial gradient (~3200K 钨丝色温)，模拟氙气 + 琥珀色滤光的真实闪光
-            // 3) 边缘暗角，模拟反射板边缘衰减——只在角落，避免减弱主反馈
-            // 三层用 ZStack 组合，blendMode(.screen) 保证暖光叠加更亮而非覆盖
-            if showFlash {
-                ZStack {
-                    Color.white
-                        .ignoresSafeArea()
-                        .opacity(0.78)
-                    RadialGradient(
-                        gradient: Gradient(colors: [
-                            Color(red: 1.0, green: 0.94, blue: 0.82).opacity(0.35),
-                            Color.clear
-                        ]),
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: 500
-                    )
-                    .ignoresSafeArea()
-                    .blendMode(.screen)
-                    RadialGradient(
-                        gradient: Gradient(colors: [
-                            Color.clear,
-                            Color.black.opacity(0.18)
-                        ]),
-                        center: .center,
-                        startRadius: 280,
-                        endRadius: 720
-                    )
-                    .ignoresSafeArea()
-                }
-                .allowsHitTesting(false)
-            }
         }
         .animation(.easeOut(duration: 0.22), value: cameraManager.readiness)
         .navigationBarTitleDisplayMode(.inline)
@@ -341,6 +321,15 @@ struct CameraView: View {
                 .animation(.easeOut(duration: 0.2), value: cameraManager.readiness)
             }
         }
+        .modifier(CameraShutterTransition(exposure: isIPad ? nil : shutterExposure, image: shutterImage,
+            viewfinderCorner: 12, badgeRotation: controlRotationAngle, reduceMotion: reduceMotion))
+    }
+
+    private var shutterImage: UIImage? {
+        guard let id = shutterExposure?.id else { return nil }
+        if let preview = capturePipeline.lastPreview, preview.id == id { return preview.image }
+        if let completion = capturePipeline.lastCompletion, completion.captureID == id { return completion.thumbnail }
+        return nil
     }
 
     private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -374,7 +363,9 @@ struct CameraView: View {
         IPadCameraLayout(aspect: cameraManager.previewAspectRatio, showsPicker: showFilmPicker,
             toolCount: iPadToolCount,
             zoomCount: cameraManager.focalInfo.options.count,
-            permissionCount: permissionControlCount) {
+            permissionCount: permissionControlCount,
+            shutterTransition: CameraShutterTransition(exposure: shutterExposure, image: shutterImage,
+                viewfinderCorner: 0, badgeRotation: controlRotationAngle, reduceMotion: reduceMotion)) {
             viewfinder
         } tools: { axis in
             IPadCameraTools(axis: axis) {
@@ -501,6 +492,7 @@ struct CameraView: View {
         }
         // Keep the preview aligned with the still's aspect at every display size.
         .aspectRatio(cameraManager.previewAspectRatio, contentMode: .fit)
+        .anchorPreference(key: ShutterAnchors.self, value: .bounds) { [.viewfinder: $0] }
     }
 
     private var focalLengthControl: some View {
@@ -561,7 +553,10 @@ struct CameraView: View {
             isProcessing: capturePipeline.lastPreview.map { capturePipeline.isProcessing($0.id) } ?? false,
             controlRotationAngle: controlRotationAngle,
             orientation: cameraManager.controlsOrientation,
-            onPresentationChanged: { isReviewingPhotos = $0 }
+            onPresentationChanged: { reviewing in
+                isReviewingPhotos = reviewing
+                if reviewing { shutterExposure = nil }
+            }
         )
     }
 
@@ -853,6 +848,7 @@ struct CameraView: View {
                 hdrFormat: hdrFormat)
         }
         await coordinator.capture(selection: selection, currentLookKey: { previewLUTKey },
+            previewMaxPixel: !shutterAnimationEnabled || reduceMotion ? CapturePreviewRenderer.badgePixel : CapturePreviewRenderer.maximumPixel,
             isSceneActive: { scenePhase == .active }, onAccepted: {
                 shutterPressed = true
                 cameraManager.hapticMedium.impactOccurred()
@@ -860,12 +856,9 @@ struct CameraView: View {
                     try? await Task.sleep(for: .milliseconds(100))
                     shutterPressed = false
                 }
-            }, onWillCapture: {
-                Task { @MainActor in
-                    withAnimation(.easeOut(duration: 0.04)) { showFlash = true }
-                    try? await Task.sleep(for: .milliseconds(150))
-                    withAnimation(.easeOut(duration: 0.20)) { showFlash = false }
-                }
+            }, onWillCapture: { id in
+                guard shutterAnimationEnabled, !isReviewingPhotos else { return }
+                shutterExposure = ShutterExposure(id: id)
             })
     }
 

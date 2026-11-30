@@ -77,6 +77,17 @@ final class CameraCapturePolicyTests: XCTestCase {
         XCTAssertNil(CameraCapturePolicy.hdrPhotoDimensions(from: [deferred, full], outputMaximum: full))
     }
 
+    func testHDRPreferenceRequiresAUsableStillPhotoRoute() {
+        let direct = CMVideoDimensions(width: 4032, height: 3024)
+        let fusion = CMVideoDimensions(width: 5712, height: 4284)
+        let full = CMVideoDimensions(width: 8064, height: 6048)
+        XCTAssertTrue(CameraCapturePolicy.supportsHDRCapture(dimensions: [fusion], deferredDeliverySupported: true, proRAWSupported: false))
+        XCTAssertTrue(CameraCapturePolicy.supportsHDRCapture(dimensions: [direct], deferredDeliverySupported: false, proRAWSupported: true))
+        XCTAssertFalse(CameraCapturePolicy.supportsHDRCapture(dimensions: [direct, fusion], deferredDeliverySupported: false, proRAWSupported: false))
+        XCTAssertFalse(CameraCapturePolicy.supportsHDRCapture(dimensions: [full], deferredDeliverySupported: true, proRAWSupported: true))
+        XCTAssertFalse(CameraCapturePolicy.supportsHDRCapture(dimensions: [], deferredDeliverySupported: true, proRAWSupported: true))
+    }
+
     func testPhotoSizeSelectionRejectsInvalidAndNonPhotoAspectRatios() {
         XCTAssertNil(CameraCapturePolicy.automaticPhotoDimensions(from: [
             CMVideoDimensions(width: 0, height: 0), CMVideoDimensions(width: -1, height: 3024),

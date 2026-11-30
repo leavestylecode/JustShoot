@@ -36,7 +36,7 @@ protocol CaptureProcessing: AnyObject {
     var pendingCount: Int { get }
     func reserve(lutBytes: Int, id: UUID) async -> UUID?
     func cancelReservation(_ id: UUID)
-    func preparePreview(_ frame: CameraPreviewFrame, recipe: CaptureRecipe, lut: CubeLUT)
+    func preparePreview(_ frame: CameraPreviewFrame, recipe: CaptureRecipe, lut: CubeLUT, maxPixel: Int)
     func checkpointStill(_ still: CaptureStill, recipe: CaptureRecipe, lut: CubeLUT, rawLUT: RawFilmLUT?) async
     func enqueue(_ result: CaptureResult, recipe: CaptureRecipe, lut: CubeLUT, rawLUT: RawFilmLUT?)
     /// Native-delivered 24 MP final for a deferred capture; races the PhotoKit re-read.
@@ -85,8 +85,9 @@ final class CameraCoordinator: ObservableObject {
     }
 
     func capture(selection: CameraCaptureSelection?, currentLookKey: () -> String,
+                 previewMaxPixel: Int = CapturePreviewRenderer.badgePixel,
                  isSceneActive: @escaping () -> Bool, onAccepted: () -> Void,
-                 onWillCapture: @escaping () -> Void) async {
+                 onWillCapture: @escaping (UUID) -> Void) async {
         guard camera.entryPreparation.isRevealed, camera.readiness == .ready else {
             camera.diagnostics.event("shutter_ignored", "reason=camera_preparing")
             Log.capture.debug("shutter_ignored reason=camera_preparing")
@@ -219,9 +220,12 @@ final class CameraCoordinator: ObservableObject {
             onWillCapture: {
                 trace.event("shutter_feedback")
                 Log.capture.info("will_capture dt_from_tap=\(Log.ms(since: tapTime))ms")
-                onWillCapture()
+                if self.activeShutterID == captureID,
+                   self.camera.captureFeedbackGeneration == attempt.feedbackGeneration, isSceneActive() {
+                    onWillCapture(captureID)
+                }
             }, onExposureComplete: {
-                pipeline.preparePreview(frame, recipe: recipe, lut: selection.lut)
+                pipeline.preparePreview(frame, recipe: recipe, lut: selection.lut, maxPixel: previewMaxPixel)
                 trace.event("exposure_complete_main")
                 Log.capture.info("exposure_complete dt_from_tap=\(Log.ms(since: tapTime))ms")
             }, onShutterReady: {

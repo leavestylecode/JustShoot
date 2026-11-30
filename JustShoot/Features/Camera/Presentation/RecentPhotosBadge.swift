@@ -52,6 +52,7 @@ struct RecentPhotoPresentation: Identifiable {
 /// Hint carries the committed photo ID as well as its thumbnail. @Query drives refreshes;
 /// tapping fetches a committed snapshot so a just-finished capture opens before @Query catches up.
 struct RecentPhotosBadge: View {
+    static let cornerRadius: CGFloat = 8
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Binding var lastThumbnailHint: RecentPhotoThumbnail?
     let pendingPreview: CapturePreview?
@@ -108,9 +109,9 @@ struct RecentPhotosBadge: View {
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(width: badgeSize, height: badgeSize)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
                 } else {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                         .fill(AppSurfaceMaterial.ultraThin)
                         .frame(width: badgeSize, height: badgeSize)
                         .overlay {
@@ -129,6 +130,8 @@ struct RecentPhotosBadge: View {
             }
             .rotationEffect(controlRotationAngle)
             .animation(.spring(duration: 0.35, bounce: 0.15), value: orientation)
+            .frame(width: badgeSize, height: badgeSize)
+            .anchorPreference(key: ShutterAnchors.self, value: .bounds) { [.recentPhoto: $0] }
         }
         .onChange(of: pendingPreview?.id) { _, id in
             if let id { DiagnosticTrace(id: id.uuidString).event("capture_badge_displayed") }

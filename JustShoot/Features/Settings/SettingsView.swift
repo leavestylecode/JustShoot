@@ -114,12 +114,10 @@ struct SettingsView: View {
                            chevron: .forward)
             }
             .accessibilityHint("Opens the language options in iOS Settings")
-            if PhotoCaptureMode.supportsHDR {
-                NavigationLink {
-                    CapturePreferencesView()
-                } label: {
-                    SettingRow(icon: .preferences, title: "Preferences", chevron: .forward)
-                }
+            NavigationLink {
+                CapturePreferencesView()
+            } label: {
+                SettingRow(icon: .preferences, title: "Preferences", chevron: .forward)
             }
             NavigationLink {
                 FilmCurveLibraryView()
@@ -149,21 +147,11 @@ struct SettingsView: View {
 
             Divider().overlay(Color.primary.opacity(0.08))
 
-            // 逐阶段对照图：原片 + LUT 后 + 光学后 + 成片，同一拍摄的四张图放进同一个
-            // 查看器对比，即可直接定位"细节在哪一步消失"（对照本 app 的画质排查）。
             Toggle(isOn: $processingStageDiagnostics) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Label {
-                        Text("Keep Processing Stages").foregroundStyle(.primary)
-                    } icon: {
-                        SettingsIcon("rectangle.on.rectangle.circle.fill", color: .gray)
-                    }
-                    Text("Save the original plus each processing stage (LUT, optics, grain) for every shot. Find them in Files → On My iPhone → \(AppBrand.displayName) → ProcessingDiagnostics. Only the last 6 shots are kept.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                SettingRow(icon: SettingsIcon("rectangle.on.rectangle.circle.fill", color: .gray), title: "Keep Processing Stages")
             }
             .tint(.green)
+            .accessibilityIdentifier("settings.diagnostics.stages")
 
             Text("After reproducing a problem, export the recent diagnostic log. It contains no photos or precise location.")
                 .font(.footnote)

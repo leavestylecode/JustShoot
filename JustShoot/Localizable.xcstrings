@@ -269,6 +269,17 @@
         }
       }
     },
+    "About %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "了解%@"
+          }
+        }
+      }
+    },
     "About curve editing" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1207,6 +1218,7 @@
       }
     },
     "Camera Preview" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3481,26 +3493,6 @@
         }
       }
     },
-    "In Dark mode, the viewfinder can extend to both edges of the screen." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "深色模式下，取景框可延伸至屏幕两侧。"
-          }
-        }
-      }
-    },
-    "In Light mode, the viewfinder has a white margin on each side." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "浅色模式下，取景框两侧留白。"
-          }
-        }
-      }
-    },
     "In-app purchases are disabled on this device." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5672,6 +5664,17 @@
         }
       }
     },
+    "Preview Appearance" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览外观"
+          }
+        }
+      }
+    },
     "Preview unavailable" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6668,23 +6671,6 @@
         }
       }
     },
-    "Save the original plus each processing stage (LUT, optics, grain) for every shot. Find them in Files → On My iPhone → %@ → ProcessingDiagnostics. Only the last 6 shots are kept." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save the original plus each processing stage (LUT, optics, grain) for every shot. Find them in Files → On My iPhone → %@ → ProcessingDiagnostics. Only the last 6 shots are kept."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "每次拍摄额外保留原片与各处理阶段（LUT、光学、颗粒）的对照图。可在文件 App → 我的 iPhone → %@ → ProcessingDiagnostics 找到。仅保留最近 6 次拍摄。"
-          }
-        }
-      }
-    },
     "Save to Photos" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7062,6 +7048,96 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快门"
+          }
+        }
+      }
+    },
+    "Shutter Animation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍摄动画"
+          }
+        }
+      }
+    },
+    "Shutter Sound" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快门声音"
+          }
+        }
+      }
+    },
+    "shutter.level.loud" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "响亮"
+          }
+        }
+      }
+    },
+    "shutter.level.soft" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Soft"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻柔"
+          }
+        }
+      }
+    },
+    "shutter.sound.off" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        }
+      }
+    },
+    "shutter.sound.on" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开"
           }
         }
       }
@@ -7515,6 +7591,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "谢谢你支持 OOO Cam。"
+          }
+        }
+      }
+    },
+    "The blades close, then the photo moves into the thumbnail." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The blades close, then the photo moves into the thumbnail."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "叶片闭合后，照片缩入缩略图。"
           }
         }
       }
@@ -8184,6 +8277,17 @@
         }
       }
     },
+    "Try Shutter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "试拍一次"
+          }
+        }
+      }
+    },
     "Unable to load Live Photo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8380,6 +8484,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "访问"
+          }
+        }
+      }
+    },
+    "Volume" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volume"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音量"
           }
         }
       }

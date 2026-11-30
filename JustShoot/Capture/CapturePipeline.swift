@@ -180,7 +180,8 @@ final class CapturePipeline: ObservableObject {
         }
     }
 
-    func preparePreview(_ frame: CameraPreviewFrame, recipe: CaptureRecipe, lut: CubeLUT) {
+    func preparePreview(_ frame: CameraPreviewFrame, recipe: CaptureRecipe, lut: CubeLUT,
+                        maxPixel: Int = CapturePreviewRenderer.badgePixel) {
         guard isProcessing(recipe.id),
               recipe.captureDate >= latestPreviewDate else { return }
         latestPreviewDate = recipe.captureDate
@@ -189,7 +190,7 @@ final class CapturePipeline: ObservableObject {
         previewTask = Task(priority: .userInitiated) { [weak self] in
             let trace = DiagnosticTrace(id: recipe.id.uuidString)
             let preview = trace.span("capture_quick_preview")
-            let image = await CapturePreviewRenderer.image(frame: frame, lut: lut, recipe: recipe, maxPixel: CapturePreviewRenderer.badgePixel)
+            let image = await CapturePreviewRenderer.image(frame: frame, lut: lut, recipe: recipe, maxPixel: maxPixel, recordsDiagnostics: false)
             preview.end(Task.isCancelled ? "cancelled" : image == nil ? "missing" : "ok")
             guard !Task.isCancelled, let self, self.previewSource?.recipe.id == recipe.id else { return }
             guard self.isProcessing(recipe.id) || self.pendingJobIDs.contains(recipe.id), let image else { return }

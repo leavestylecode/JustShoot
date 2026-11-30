@@ -55,6 +55,12 @@ final class CaptureAsyncFlowTests: XCTestCase {
         let nextID = UUID()
         let next = await pipeline.reserve(lutBytes: lut.data.count, id: nextID)
         XCTAssertEqual(next, nextID)
+        pipeline.preparePreview(try frame(data: image(width: 1600, height: 1200)),
+            recipe: recipe(id: nextID, lut: lut), lut: lut, maxPixel: CapturePreviewRenderer.maximumPixel)
+        let flightDeadline = Date().addingTimeInterval(3)
+        while pipeline.lastPreview == nil, Date() < flightDeadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(pipeline.lastPreview?.id, nextID)
+        XCTAssertEqual(pipeline.lastPreview?.image.cgImage?.width, CapturePreviewRenderer.maximumPixel)
         pipeline.preparePreview(try frame(data: image()), recipe: recipe(id: nextID, lut: lut), lut: lut)
         pipeline.cancelReservation(nextID)
         try await Task.sleep(for: .milliseconds(100))

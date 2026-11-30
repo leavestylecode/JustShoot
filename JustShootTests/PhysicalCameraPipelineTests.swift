@@ -14,6 +14,117 @@ import AVFoundation
 /// Ordinary test runs never capture. Use a stationary, textured subject for framing.
 final class PhysicalCameraPipelineTests: XCTestCase {
     @MainActor
+    func testHDRPreferenceCapabilityOnDevice() async throws {
+        #if targetEnvironment(simulator)
+        let expected = false
+        #else
+        let expectation = ProcessInfo.processInfo.environment["JUSTSHOOT_EXPECT_HDR_CAPTURE"]
+        try XCTSkipUnless(expectation == "1" || expectation == "0", "Set the expected still-photo capability for the test device")
+        let expected = expectation == "1"
+        #endif
+        let authorization = AVCaptureDevice.authorizationStatus(for: .video)
+        let supported = await CameraManager.deviceSupportsHDRCapture()
+        XCTAssertEqual(supported, expected)
+        XCTAssertEqual(AVCaptureDevice.authorizationStatus(for: .video), authorization)
+    }
+
+    @MainActor
+    func testShutterTransitionDuringOneExposureWithoutSavingToPhotos() async throws {
+        guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_SHUTTER_TRANSITION"] == "1" else {
+            throw XCTSkip("Opt in to one physical exposure without a Photos import")
+        }
+        #if targetEnvironment(simulator)
+        throw XCTSkip("A physical camera is required")
+        #else
+        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+        }
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pipeline = CapturePipeline(journal: CaptureJournal(root: root))
+        let container = try ModelContainer(for: Photo.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        await pipeline.configure(container: container)
+        let camera = CameraManager()
+        defer { camera.stopSession() }
+        let source = FilmSource.preset(.fujiProvia100F)
+        let key = "shutter-transition-validation"
+        let lut = try await FilmCapturePreparation.shared.displayLUT(source: source, curve: .builtIn(.none))
+        try await PreviewMetalResources.warmUpForRenderer()
+        let texture = try await PreviewLUTTextureCache.shared.prepare(key: key, lut: lut)
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: ValidationViewfinder(camera: camera, key: key,
+            texture: texture, profile: source.captureRenderProfile, pipeline: pipeline, container: container))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        camera.setEntrySceneActive(true)
+        camera.updateEntryPipelineReady(true)
+        camera.updateEntryLUT(expectedKey: key, preparedKey: key)
+        camera.setPhotoCaptureMode(.quality, sound: false)
+        camera.setShutterSound(.on)
+        camera.requestCameraPermission()
+        let deadline = ContinuousClock.now + .seconds(30)
+        while (!camera.entryPreparation.isRevealed || !camera.isReadyToCapture), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let token = try XCTUnwrap(camera.beginCaptureAdmission())
+        defer { camera.cancelCaptureAdmission(token) }
+        let reserved = await pipeline.reserve(lutBytes: lut.byteCount, id: token.id)
+        XCTAssertEqual(try XCTUnwrap(reserved), token.id)
+        defer { pipeline.cancelReservation(token.id) }
+        let preview = await camera.waitForCapturePreview(lutKey: key, admission: token)
+        let frame = try XCTUnwrap(preview)
+        let recipe = CaptureRecipe(id: token.id, captureDate: .now, filterName: source.photoFilterName,
+            displayLabel: nil, focalLength: token.focalLength, outputQuality: nil, profile: source.captureRenderProfile,
+            grainSeed: frame.grainSeed, location: nil, lutDimension: lut.dimension, chromaticSceneCCT: nil)
+        let overlay = ShutterTransitionView(frame: window.bounds)
+        window.addSubview(overlay)
+        let viewport = CameraFraming.centeredCrop(in: overlay.bounds, aspect: camera.previewAspectRatio)
+        let badge = CGRect(x: viewport.minX, y: viewport.maxY - 46, width: 46, height: 46)
+        var exposure: ShutterExposure?
+        var nativeFinished = false
+        var previewDelay: TimeInterval?
+        let observation = pipeline.$lastPreview.compactMap { $0 }.sink { preview in
+            guard let exposure, preview.id == exposure.id else { return }
+            previewDelay = CACurrentMediaTime() - exposure.startedAt
+            overlay.present(exposure, image: preview.image, viewport: viewport, badge: badge,
+                corner: 12, rotation: 0, reduceMotion: false, style: overlay.traitCollection.userInterfaceStyle)
+        }
+        defer { observation.cancel() }
+        camera.capturePhoto(admission: token, previewFrame: frame, onWillCapture: {
+            let moment = ShutterExposure(id: token.id)
+            exposure = moment
+            overlay.present(moment, image: nil, viewport: viewport, badge: badge,
+                corner: 12, rotation: 0, reduceMotion: false, style: overlay.traitCollection.userInterfaceStyle)
+        }, onExposureComplete: {
+            pipeline.preparePreview(frame, recipe: recipe, lut: lut, maxPixel: CapturePreviewRenderer.maximumPixel)
+        }) { result in
+            if case let .failure(error) = result { XCTFail("Native shutter failed: \(error)") }
+            nativeFinished = true
+        }
+        // Sample the presentation layer while the native delivery completes independently.
+        let timeout = ContinuousClock.now + .seconds(15)
+        var observedFlight = false
+        while ContinuousClock.now < timeout {
+            if let photo = overlay.layer.sublayers?.first?.presentation(),
+               photo.opacity > 0.8, photo.bounds.width > badge.width + 1,
+               photo.bounds.width < viewport.width - 1 { observedFlight = true }
+            if nativeFinished, let exposure, CACurrentMediaTime() - exposure.startedAt > ShutterExposure.lifetime { break }
+            try await Task.sleep(for: .milliseconds(12))
+        }
+        XCTAssertTrue(nativeFinished)
+        XCTAssertTrue(observedFlight)
+        let delay = try XCTUnwrap(previewDelay)
+        XCTAssertLessThan(delay, ShutterExposure.latestPreviewDelay)
+        print("physical_shutter_transition preview_after_exposure_ms=\(Int(delay * 1_000)) flight_observed=\(observedFlight)")
+        #endif
+    }
+
+    @MainActor
     func testHDRShutterRendersProRAWWithoutSavingToPhotos() async throws {
         guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_HDR_CAPTURE"] == "1" else {
             throw XCTSkip("Enable HDR capture validation on a physical device")
@@ -933,7 +1044,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(20))
             }
             await coordinator.capture(selection: selection, currentLookKey: { key }, isSceneActive: { true },
-                onAccepted: { if let id = coordinator.activeShutterID { accepted.append(id) } }, onWillCapture: {})
+                onAccepted: { if let id = coordinator.activeShutterID { accepted.append(id) } }, onWillCapture: { _ in })
             XCTAssertNil(coordinator.error)
             guard accepted.count == index + 1 else { return XCTFail("Shutter was not admitted at index \(index)") }
             peakPending = max(peakPending, pipeline.pendingCount)
