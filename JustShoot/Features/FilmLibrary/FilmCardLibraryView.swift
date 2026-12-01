@@ -4,6 +4,7 @@ struct FilmCardLibraryView: View {
     @StateObject private var settings: FilmPageSettings
     private let library: FilmCardLibrary
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var gridScale = 1.0
     @Namespace private var zoomNamespace
 
@@ -53,8 +54,12 @@ struct FilmCardLibraryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .softScrollEdges()
         .navigationDestination(for: FilmPreset.self) { preset in
-            FilmCardDetailView(preset: preset, settings: settings)
-                .filmZoomTransition(id: preset.id, in: zoomNamespace)
+            let detail = FilmCardDetailView(preset: preset, settings: settings)
+            if reduceMotion {
+                detail.standardCameraTransition()
+            } else {
+                detail.filmZoomTransition(id: preset.id, in: zoomNamespace)
+            }
         }
         .navigationDestination(for: FilmSource.self) { source in
             CameraView(source: source, filmSettings: settings)
@@ -81,6 +86,7 @@ struct FilmCardLibraryView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
+                .filmTransitionSource(id: preset.id, in: zoomNamespace)
                 Text(verbatim: preset.tileTitle)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary)
@@ -90,11 +96,10 @@ struct FilmCardLibraryView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ThumbnailButtonStyle())
         .accessibilityLabel(Text(verbatim: preset.displayName))
         .accessibilityValue(added ? Text("Added") : Text("Not added"))
         .accessibilityIdentifier("filmLibrary.film.\(preset.id)")
-        .filmTransitionSource(id: preset.id, in: zoomNamespace)
     }
 
     private func badge(added: Bool) -> some View {

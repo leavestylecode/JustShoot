@@ -1,7 +1,7 @@
 import Foundation
 
-/// An entry is revealed once per running session generation. Later filter/focal changes
-/// update their normal capture gates without bringing the full-screen entry cover back.
+/// Preview and capture become available once per running session generation. Later
+/// film and focal changes use their normal capture gates.
 struct CameraEntryPreparation: Equatable, Sendable {
     enum Failure: String, Equatable, Sendable {
         case permissionDenied = "permission_denied"
@@ -20,11 +20,13 @@ struct CameraEntryPreparation: Equatable, Sendable {
 
     private enum Requirement: String, CaseIterable, Hashable, Sendable {
         case session, preview, capture, pipeline, resources, device
+        case captureResources = "capture_resources"
         case photoTemplate = "photo_template"
         case audio, lut, gpu
     }
 
     private(set) var phase: Phase = .inactive
+    private(set) var isPreviewRevealed = false
     private(set) var generation: UInt64?
     private(set) var expectedLUTKey: String?
     private(set) var deviceWarmupCompletedAt: TimeInterval?
@@ -39,7 +41,7 @@ struct CameraEntryPreparation: Equatable, Sendable {
     var isCurrentLookRendered: Bool {
         isRevealed && expectedLUTKey != nil && expectedLUTKey == preparedLUTKey && expectedLUTKey == renderedLUTKey
     }
-    var coversContent: Bool { !isRevealed }
+    var coversContent: Bool { !isPreviewRevealed }
     var failure: Failure? {
         guard case .failed(let failure) = phase else { return nil }
         return failure
@@ -51,6 +53,7 @@ struct CameraEntryPreparation: Equatable, Sendable {
     mutating func begin(generation: UInt64) {
         self.generation = generation
         phase = .preparing
+        isPreviewRevealed = false
         renderedLUTKey = nil
         deviceWarmupCompletedAt = nil
         satisfied = []
@@ -98,6 +101,12 @@ struct CameraEntryPreparation: Equatable, Sendable {
         revealIfReady()
     }
 
+    mutating func preparedCaptureResources(generation: UInt64) {
+        guard isPreparing, self.generation == generation else { return }
+        satisfied.insert(.captureResources)
+        revealIfReady()
+    }
+
     mutating func preparedPhotoTemplate(generation: UInt64) {
         guard isPreparing, self.generation == generation else { return }
         satisfied.insert(.photoTemplate)
@@ -124,11 +133,13 @@ struct CameraEntryPreparation: Equatable, Sendable {
     mutating func fail(_ failure: Failure, generation: UInt64) {
         guard (isPreparing || (isRevealed && failure == .previewUnavailable)), self.generation == generation else { return }
         phase = .failed(failure)
+        if failure != .timedOut { isPreviewRevealed = false }
     }
 
     mutating func cancel() {
         generation = nil
         phase = .inactive
+        isPreviewRevealed = false
         renderedLUTKey = nil
         deviceWarmupCompletedAt = nil
         satisfied = []
@@ -143,6 +154,10 @@ struct CameraEntryPreparation: Equatable, Sendable {
     }
 
     private mutating func revealIfReady() {
+        if !isPreviewRevealed,
+           satisfied.isSuperset(of: [.session, .preview, .resources, .device, .lut, .gpu]) {
+            isPreviewRevealed = true
+        }
         if satisfied.count == Requirement.allCases.count { phase = .revealed }
     }
 

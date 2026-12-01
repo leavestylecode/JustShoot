@@ -5,11 +5,12 @@ extension View {
     /// Zoom transitions install their own interactive dismissal gestures, beyond
     /// UINavigationController's edge/content pans. Use the standard transition
     /// and block those pans together so only the camera's Back button exits.
-    func cameraButtonOnlyNavigation() -> some View {
+    func cameraButtonOnlyNavigation(onInterfaceOrientation: ((UIInterfaceOrientation) -> Void)? = nil) -> some View {
         standardCameraTransition()
             .navigationBarBackButtonHidden(true)
             .toolbar(.hidden, for: .navigationBar)
-            .background(CameraNavigationGestureBlocker())
+            .toolbar(.hidden, for: .tabBar)
+            .background(CameraNavigationGestureBlocker(onInterfaceOrientation: onInterfaceOrientation))
     }
 }
 
@@ -21,7 +22,7 @@ struct CameraBackButton: View {
 
     var body: some View {
         Button { dismiss() } label: {
-            NavigationBackLabel()
+            NavigationBackLabel(interactive: true)
                 .frame(width: hitSize, height: hitSize)
                 .contentShape(Circle())
         }
@@ -36,9 +37,16 @@ struct CameraBackButton: View {
 /// The camera's explicit Back action still pops normally; other pages regain
 /// the recognizers' original state when this controller disappears.
 struct CameraNavigationGestureBlocker: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Controller { Controller() }
+    var onInterfaceOrientation: ((UIInterfaceOrientation) -> Void)?
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.onInterfaceOrientation = onInterfaceOrientation
+        return controller
+    }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.onInterfaceOrientation = onInterfaceOrientation
         controller.disableIfVisible()
     }
 
@@ -47,6 +55,8 @@ struct CameraNavigationGestureBlocker: UIViewControllerRepresentable {
     }
 
     final class Controller: UIViewController {
+        var onInterfaceOrientation: ((UIInterfaceOrientation) -> Void)?
+        private var lastReportedOrientation: UIInterfaceOrientation = .unknown
         private var isVisible = false
         private var savedStates: [(recognizer: UIGestureRecognizer, isEnabled: Bool)] = []
 
@@ -64,6 +74,23 @@ struct CameraNavigationGestureBlocker: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             disableIfVisible()
+            reportInterfaceOrientation()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            reportInterfaceOrientation()
+        }
+
+        private func reportInterfaceOrientation() {
+            guard let orientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation,
+                  orientation != .unknown, lastReportedOrientation != orientation else { return }
+            lastReportedOrientation = orientation
+            // Layout can run inside a SwiftUI update.
+            Task { @MainActor [weak self] in
+                guard let self, self.lastReportedOrientation == orientation, self.view.window != nil else { return }
+                self.onInterfaceOrientation?(orientation)
+            }
         }
 
         override func viewWillDisappear(_ animated: Bool) {

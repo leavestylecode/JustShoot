@@ -53,6 +53,7 @@ private struct CameraPickerRow<Content: View>: View {
 /// 当前选中胶片用黄色描边标识；点击后通过 onSelect 更新预览，面板保持展开以便连续比较。
 /// 展开瞬间 ScrollViewReader 自动滚到当前胶片，便于看到"我现在在哪一张"。
 struct FilmSourcePickerStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let current: FilmSource
     let sources: [FilmSource]
     let contentRotation: Angle
@@ -88,7 +89,7 @@ struct FilmSourcePickerStrip: View {
             }
             .onChange(of: current.id) { _, newId in
                 // 预览区左右滑动切胶片时 picker 条同步把新选中胶片滚到中心。
-                withAnimation(.easeOut(duration: 0.22)) {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) {
                     proxy.scrollTo(newId, anchor: .center)
                 }
             }
@@ -111,6 +112,7 @@ struct FilmCurvePickerStrip: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let curves: [FilmCurve]
     let current: FilmCurve
     let contentRotation: Angle
@@ -160,7 +162,7 @@ struct FilmCurvePickerStrip: View {
             }
             .onChange(of: current.id) { _, newID in
                 guard presentation == .camera else { return }
-                withAnimation(.easeOut(duration: 0.22)) {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) {
                     proxy.scrollTo(newID, anchor: .center)
                 }
             }
@@ -182,28 +184,31 @@ private struct CameraPickerCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: style == .iPadOverlay ? 12 : 10, style: .continuous)
         let highlightsBorder = isSelected && showsSelectionBorder
-        let enlargesSelection = style == .standard && onTap != nil
+        let enlargesSelection = style == .standard && onTap != nil && !reduceMotion
         let card = content
             .frame(width: size, height: size)
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder(highlightsBorder ? CameraPalette.accent(for: colorScheme) : .primary.opacity(0.10),
-                    lineWidth: highlightsBorder ? (style == .iPadOverlay ? 1.5 : 2) : 0.5)
+                shape.strokeBorder(.primary.opacity(0.10), lineWidth: 0.5)
+                shape.strokeBorder(CameraPalette.accent(for: colorScheme), lineWidth: style == .iPadOverlay ? 1.5 : 2)
+                    .opacity(highlightsBorder ? 1 : 0)
+                    .animation(.easeOut(duration: 0.18), value: highlightsBorder)
             }
             .rotationEffect(contentRotation)
-            .animation(.spring(duration: 0.35, bounce: 0.15), value: orientation)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: orientation)
             .scaleEffect(enlargesSelection && isSelected ? 1.06 : 1)
-            .animation(enlargesSelection ? .spring(duration: 0.28, bounce: 0.25) : nil, value: isSelected)
+            .animation(enlargesSelection ? .smooth(duration: 0.26) : nil, value: isSelected)
             .contentShape(shape)
 
         Group {
             if let onTap {
                 Button(action: onTap) { card }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ThumbnailButtonStyle())
             } else {
                 card.accessibilityElement(children: .ignore)
             }
@@ -229,9 +234,9 @@ private struct FilmCurvePickerCell: View {
             contentRotation: contentRotation, orientation: orientation, onTap: onTap) {
             VStack(spacing: 3) {
                 Text(curve.displayName)
-                    .font(.system(size: size >= 68 ? 11 : 10, weight: isSelected ? .bold : .semibold,
-                        design: .rounded))
+                    .font(.system(size: size >= 68 ? 11 : 10, weight: .semibold, design: .rounded))
                     .foregroundStyle(isSelected ? CameraPalette.accent(for: colorScheme) : foreground.opacity(0.82))
+                    .animation(.easeOut(duration: 0.18), value: isSelected)
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
 
@@ -340,6 +345,7 @@ private struct FilmSourcePickerCell: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
+                        .transition(.opacity)
                 } else {
                     Image(systemName: "film").foregroundStyle(.secondary)
                 }
@@ -350,5 +356,6 @@ private struct FilmSourcePickerCell: View {
                     .foregroundColor(Self.customAccent)
             }
         }
+        .animation(.easeOut(duration: 0.18), value: (preparedImage ?? image) != nil)
     }
 }

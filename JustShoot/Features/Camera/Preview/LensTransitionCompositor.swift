@@ -39,7 +39,8 @@ import CoreGraphics
 /// 主源（Metal 胶片渲染视图）与底衬源（系统预览层）之间的透明度混合状态机。
 ///
 /// 镜头切换期间，帧龄 > 150ms 淡出、< 50ms 淡回，中间带保持当前值。
-/// 底衬不可用或没有镜头切换时，主源恒为 1；拍照/后处理引起的停帧不得露出未调色画面。
+/// 切换结束时，有新鲜主帧就完成淡回；底衬丢失或帧再次停滞时立即恢复主源。
+/// 普通拍照/后处理引起的停帧不会触发底衬。
 /// 150ms 阈值高于压力节流到 15fps 的 66ms 帧距，避免在切换窗口内按帧率反复脉动。
 struct PreviewUnderlayBlender: Sendable, Equatable {
     /// 主源当前透明度 [0,1]。1 = 纯主源（稳态），0 = 纯底衬（停顿窗口中段）。
@@ -64,13 +65,15 @@ struct PreviewUnderlayBlender: Sendable, Equatable {
     /// - Returns: 主源应使用的透明度。
     mutating func update(mainFrameAge: TimeInterval, underlayAvailable: Bool,
                          lensTransitionActive: Bool, now: CFTimeInterval) -> CGFloat {
-        guard underlayAvailable, lensTransitionActive else {
+        guard underlayAvailable, lensTransitionActive || mainFrameAge < Self.staleThreshold else {
             metalOpacity = 1
             lastUpdate = now
             return 1
         }
         let target: CGFloat
-        if mainFrameAge > Self.staleThreshold {
+        if !lensTransitionActive {
+            target = 1
+        } else if mainFrameAge > Self.staleThreshold {
             target = transitionFloor
         } else if mainFrameAge < Self.resumeThreshold {
             target = 1

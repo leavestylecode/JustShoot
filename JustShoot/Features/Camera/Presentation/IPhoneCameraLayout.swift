@@ -23,15 +23,17 @@ struct IPhoneCameraPage<Controls: View, Content: View>: View {
                     controls
                 }
                 .buttonStyle(.plain)
+                .cameraGlassGroup(spacing: 6)
                 .padding(.horizontal, cameraHorizontalInset)
                 .frame(height: 52)
-                .offset(y: showsTopBar ? 0 : -10)
+                .offset(y: showsTopBar || reduceMotion ? 0 : -10)
                 .opacity(showsTopBar ? 1 : 0)
                 .allowsHitTesting(showsTopBar)
                 .accessibilityHidden(!showsTopBar)
             }
             .background(colorScheme == .light ? Color.white : .black)
             .animation(reduceMotion ? nil : .smooth(duration: 0.34), value: showsPicker)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.34), value: showsTopBar)
     }
 }
 

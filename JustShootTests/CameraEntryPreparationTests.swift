@@ -12,6 +12,7 @@ final class CameraEntryPreparationTests: XCTestCase {
     private func finishSessionWork(_ entry: inout CameraEntryPreparation, generation: UInt64 = 1) {
         entry.preparedDevice(generation: generation, completedAt: 10)
         entry.preparedResources(generation: generation)
+        entry.preparedCaptureResources(generation: generation)
         entry.preparedPhotoTemplate(generation: generation)
         entry.preparedAudio(generation: generation)
         entry.updateReadiness(generation: generation, session: true, preview: true, capture: true, pipeline: true)
@@ -24,6 +25,7 @@ final class CameraEntryPreparationTests: XCTestCase {
         entry.rendered(generation: 0, lutKey: "film", capturedAt: 11)
         entry.rendered(generation: 1, lutKey: "another-film", capturedAt: 11)
         XCTAssertTrue(entry.isPreparing)
+        XCTAssertTrue(entry.coversContent)
         entry.rendered(generation: 1, lutKey: "film", capturedAt: 11)
         XCTAssertTrue(entry.isRevealed)
         XCTAssertFalse(entry.coversContent)
@@ -44,6 +46,7 @@ final class CameraEntryPreparationTests: XCTestCase {
     func testDeviceWarmupCannotUseAnOlderGPUFrameToUnlockEntry() {
         var entry = preparing()
         entry.preparedResources(generation: 1)
+        entry.preparedCaptureResources(generation: 1)
         entry.preparedPhotoTemplate(generation: 1)
         entry.preparedAudio(generation: 1)
         entry.updateReadiness(generation: 1, session: true, preview: true, capture: true, pipeline: true)
@@ -54,6 +57,7 @@ final class CameraEntryPreparationTests: XCTestCase {
         XCTAssertFalse(entry.needsRender(generation: 1, lutKey: "film", capturedAt: 11))
         entry.rendered(generation: 1, lutKey: "film", capturedAt: 11)
         XCTAssertTrue(entry.isPreparing)
+        XCTAssertTrue(entry.coversContent)
         XCTAssertTrue(entry.needsRender(generation: 1, lutKey: "film", capturedAt: 12.01))
         entry.rendered(generation: 1, lutKey: "film", capturedAt: 12.01)
         XCTAssertTrue(entry.isRevealed)
@@ -94,9 +98,13 @@ final class CameraEntryPreparationTests: XCTestCase {
         entry.rendered(generation: 1, lutKey: "film", capturedAt: 11)
         entry.updateReadiness(generation: 1, session: true, preview: true, capture: true, pipeline: true)
         XCTAssertTrue(entry.isPreparing)
+        XCTAssertTrue(entry.isPreviewRevealed)
+        XCTAssertFalse(entry.isCurrentLookRendered)
         entry.preparedPhotoTemplate(generation: 1)
         XCTAssertTrue(entry.isPreparing)
         entry.preparedAudio(generation: 1)
+        XCTAssertTrue(entry.isPreparing)
+        entry.preparedCaptureResources(generation: 1)
         XCTAssertTrue(entry.isRevealed)
     }
 
@@ -109,6 +117,7 @@ final class CameraEntryPreparationTests: XCTestCase {
         entry.updateReadiness(generation: 1, session: true, preview: true, capture: true, pipeline: false)
         XCTAssertTrue(entry.isPreparing)
         entry.preparedResources(generation: 1)
+        entry.preparedCaptureResources(generation: 1)
         XCTAssertTrue(entry.isPreparing)
         entry.updateReadiness(generation: 1, session: true, preview: true, capture: true, pipeline: true)
         XCTAssertTrue(entry.isRevealed)

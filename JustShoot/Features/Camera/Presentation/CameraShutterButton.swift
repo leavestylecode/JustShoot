@@ -31,12 +31,15 @@ struct CameraShutterButton: View {
             ZStack {
                 CameraShutterFace(diameter: 72, isPressed: isPressed)
                     .foregroundStyle(shutterColor)
+                    .animation(.easeOut(duration: 0.16), value: shutterColor)
                 if showsProgress {
                     ProgressView()
                         .tint(CameraPalette.foreground(for: colorScheme))
                         .accessibilityHidden(true)
+                        .transition(.opacity)
                 }
             }
+            .animation(.easeOut(duration: 0.16), value: showsProgress)
             .background {
                 if colorScheme == .light {
                     // Keep the dark ring legible over the iPad viewfinder.
@@ -54,6 +57,7 @@ struct CameraShutterButton: View {
 }
 
 struct CameraShutterFace: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let diameter: CGFloat
     var isPressed = false
 
@@ -62,8 +66,9 @@ struct CameraShutterFace: View {
             Circle().stroke(lineWidth: diameter / 18)
             Circle()
                 .padding(diameter / 12)
-                .scaleEffect(isPressed ? 0.85 : 1)
-                .animation(.easeInOut(duration: 0.1), value: isPressed)
+                .scaleEffect(isPressed && !reduceMotion ? 0.88 : 1)
+                .opacity(isPressed && reduceMotion ? 0.82 : 1)
+                .animation(.smooth(duration: 0.16), value: isPressed)
         }
         .frame(width: diameter, height: diameter)
     }
@@ -71,10 +76,12 @@ struct CameraShutterFace: View {
 
 /// Touch-down responds independently of storage and native capture callbacks.
 struct CaptureShutterButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .opacity(configuration.isPressed && reduceMotion ? 0.82 : 1)
+            .animation(.smooth(duration: configuration.isPressed ? 0.10 : 0.18), value: configuration.isPressed)
     }
 }
 

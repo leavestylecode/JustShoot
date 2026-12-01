@@ -85,6 +85,7 @@ struct IPadCameraLayoutGeometry {
 
 struct IPadCameraLayout<Preview: View, Tools: View, Shutter: View, RecentPhoto: View, Zoom: View, Picker: View, Overlays: View>: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let aspect: CGFloat
     let showsPicker: Bool
     var toolCount = 4
@@ -101,6 +102,7 @@ struct IPadCameraLayout<Preview: View, Tools: View, Shutter: View, RecentPhoto: 
 
     var body: some View {
         GeometryReader { geometry in
+            let pickerAnimation = Animation.easeInOut(duration: 0.32)
             let layout = IPadCameraLayoutGeometry(size: geometry.size, aspect: aspect,
                 pickerHeight: IPadCameraLayoutGeometry.pickerHeight(for: sizeClass),
                 toolCount: toolCount, zoomCount: zoomCount, permissionCount: permissionCount)
@@ -117,17 +119,20 @@ struct IPadCameraLayout<Preview: View, Tools: View, Shutter: View, RecentPhoto: 
                     shutter.position(layout.shutter)
                     recentPhoto.position(layout.recentPhoto)
                     zoom.position(layout.zoom)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: zoomCount)
                     overlays(layout)
+                        .animation(reduceMotion ? nil : pickerAnimation, value: showsPicker)
 
                     if showsPicker {
                         picker
                             .frame(width: layout.picker.width, height: layout.picker.height)
                             .position(x: layout.picker.midX, y: layout.picker.midY)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: layout.picker.height)))
                             .zIndex(1)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(reduceMotion ? .easeOut(duration: 0.16) : pickerAnimation, value: showsPicker)
                 .backgroundPreferenceValue(ShutterAnchors.self) { anchors in
                     shutterTransition?.overlay(anchors: anchors, viewport: layout.preview)
                 }
@@ -144,7 +149,7 @@ struct IPadCameraTools<Content: View>: View {
     var body: some View {
         let layout = axis == .vertical
             ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(spacing: 8))
-        layout { content }
+        layout { content }.cameraGlassGroup(spacing: axis == .vertical ? 16 : 8)
     }
 }
 

@@ -98,7 +98,7 @@ final class IPadCameraLayoutTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(focalLengths.height, CGFloat(size.width >= 700 ? 6 : 4) * 44)
             try assertControlsRemainAccessible(state: state, host: host, bounds: bounds)
             state.showsPicker = true
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(450))
             host.view.layoutIfNeeded()
             XCTAssertEqual(state.frames["preview"], preview)
             XCTAssertEqual(state.frames["shutter"], shutter)

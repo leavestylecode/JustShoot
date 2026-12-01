@@ -26,8 +26,25 @@ final class CameraManager: NSObject, ObservableObject {
     /// 虚拟设备 AVCaptureSession（iOS 26 推荐架构）：以 .builtInTripleCamera 等虚拟设备作为
     /// 单一 input；切焦距 = 把 videoZoomFactor ramp 到目标 + `.restricted` 切换策略 — 系统在内部
     /// 按 zoom 做硬件级 constituent crossfade（能切长焦就切、近物/暗光裁主摄），预览不黑屏，无需 bridgeImage。
-    let session = AVCaptureSession()
-    private let photoOutput = AVCapturePhotoOutput()
+    // Create the graph on the hardware queue after permission and device discovery.
+    // The same queue owns graph mutation, including the preview layer's connection.
+    private struct CaptureGraph: @unchecked Sendable {
+        let session = AVCaptureSession()
+        let photo = AVCapturePhotoOutput()
+        let video = AVCaptureVideoDataOutput()
+        let audio = AVCaptureAudioDataOutput()
+    }
+    private let captureGraph = OSAllocatedUnfairLock<CaptureGraph?>(initialState: nil)
+    private var graph: CaptureGraph? { captureGraph.withLock { $0 } }
+    var session: AVCaptureSession? { graph?.session }
+
+    nonisolated private func takeCaptureGraph() -> CaptureGraph? {
+        captureGraph.withLock {
+            let previous = $0
+            $0 = nil
+            return previous
+        }
+    }
     nonisolated private let shutterAudio = CameraShutterAudio()
     private var shutterSoundMode = ShutterSoundMode.automatic
 
@@ -40,8 +57,6 @@ final class CameraManager: NSObject, ObservableObject {
     /// 当前 video 设备（虚拟或物理）。focus / exposure / zoom 都打在它身上；
     /// constituent 切换由系统在内部完成，对外仍是同一个 device 实例。
     private var videoCaptureDevice: AVCaptureDevice? { currentVideoInput?.device }
-    private let videoDataOutput = AVCaptureVideoDataOutput()
-    private let audioDataOutput = AVCaptureAudioDataOutput()
     nonisolated private let livePhotoBuffer = LivePhotoRollingBuffer()
     private var usesPreviewProxyBuffers = true
     private let previewQueue = DispatchQueue(label: "preview.lut.queue")
@@ -228,9 +243,17 @@ final class CameraManager: NSObject, ObservableObject {
     /// 边界打日志，避免 ramp 期间按 KVO 步进刷屏。
     private var lastUnderlayAlignmentCrop: CGFloat = 1
     private var underlayAlignmentActive = false
-    /// 系统预览层底衬（AVCaptureVideoPreviewLayer）。由 CameraPreviewUnderlayView 挂载，
-    /// weak——生命周期归视图，视图释放后引用自动置 nil。
-    weak var previewUnderlayLayer: AVCaptureVideoPreviewLayer?
+    /// The layer is shared across queues. UIKit owns layout and compositing;
+    /// the hardware queue exclusively owns session binding and rotation.
+    private struct PreviewUnderlay: @unchecked Sendable {
+        let layer: AVCaptureVideoPreviewLayer
+
+        init() {
+            layer = AVCaptureVideoPreviewLayer()
+            layer.videoGravity = .resizeAspectFill
+        }
+    }
+    private let previewUnderlay = PreviewUnderlay()
     /// 设备真值 zoom（KVO 每次写入）——扩展裁切的分子。不复用 currentZoomFactor：
     /// UI 可能乐观写目标值，ramp 跨越钳制点的瞬间会把裁切瞬间拉满。
     private var lastObservedDeviceZoom: CGFloat = 1.0
@@ -253,7 +276,7 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var currentDeviceOrientation: UIDeviceOrientation = .portrait
     /// 直接读重力向量做方向判定。系统旋转锁开启时 UIDevice.orientationDidChange 会被节流甚至不发出，
     /// CMMotionManager 不受锁影响，与 iPhone Camera 保持一致——永远响应物理方向。
-    private let motionManager = CMMotionManager()
+    private var motionManager: CMMotionManager?
     private var subjectAreaObserver: (any NSObjectProtocol)?
     private var sessionInterruptionObserver: (any NSObjectProtocol)?
     private var sessionInterruptionEndedObserver: (any NSObjectProtocol)?
@@ -273,7 +296,8 @@ final class CameraManager: NSObject, ObservableObject {
             return self.isCameraVisible && self.sessionIntent.withLock { $0.permitsStart(generation) }
         }, readinessSnapshot: { [weak self] in
             guard let self else { return .init() }
-            return .init(session: self.readiness == .ready, preview: self.hasReceivedPreviewFrame,
+            return .init(session: self.readiness == .ready && !self.photoDeliveryConfigurationPending
+                    && !self.photoDeliveryReconciliationPending, preview: self.hasReceivedPreviewFrame,
                 capture: self.isReadyToCapture, countsTime: UIApplication.shared.applicationState == .active
                     && self.readiness != .requestingPermission && !self.audioPermissionRequestPending)
         }, stateChanged: { [weak self] next in
@@ -319,7 +343,6 @@ final class CameraManager: NSObject, ObservableObject {
         }
         DiagnosticWatchdog.shared.addCamera(id: diagnostics.id, flow: flowDiagnostics) { [weak self] in self?.previewHealth() }
         diagnostics.event("camera_manager_init")
-        diagnostics.measure("orientation_setup") { setupOrientationMonitoring() }
     }
 
     /// 按 iOS 26 推荐顺序选取后置 capture device。优先虚拟设备：让系统按 videoZoomFactor
@@ -394,12 +417,13 @@ final class CameraManager: NSObject, ObservableObject {
         // 注意：stopRunning() 虽然线程安全，但是**阻塞调用**（Apple 文档：don't call on main thread）。
         // SwiftUI 释放 @StateObject 时 deinit 通常运行在主线程，若同步调用会阻塞导航返回动画。
         // 因此这里只做异步兜底；真正的停止已由 onDisappear → stopSession() 在 sessionQueue 处理。
-        let captureSession = session
-        sessionQueue.async { [shutterAudio] in
-            if captureSession.isRunning {
-                captureSession.stopRunning()
+        let graph = takeCaptureGraph()
+        sessionQueue.async { [previewUnderlay, shutterAudio, diagnostics] in
+            if let graph {
+                Self.releaseSession(graph, underlay: previewUnderlay, shutterAudio: shutterAudio, trace: diagnostics)
+            } else {
+                shutterAudio.stop()
             }
-            shutterAudio.stop()
         }
     }
 
@@ -563,6 +587,8 @@ final class CameraManager: NSObject, ObservableObject {
     /// upsideDown ≈ +1；landscapeLeft（home 在右、设备 +x 朝天）重力沿 -x → accel.x ≈ -1；
     /// landscapeRight（home 在左、设备 +x 朝地）重力沿 +x → accel.x ≈ +1。
     private func startAccelerometerOrientationUpdates() {
+        let motionManager = motionManager ?? CMMotionManager()
+        self.motionManager = motionManager
         guard motionManager.isAccelerometerAvailable, !motionManager.isAccelerometerActive else { return }
         motionManager.accelerometerUpdateInterval = 0.2
         motionManager.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
@@ -597,7 +623,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// 停止加速度计（页面退出时调用）
     private func stopAccelerometerOrientationUpdates() {
-        if motionManager.isAccelerometerActive {
+        if let motionManager, motionManager.isAccelerometerActive {
             motionManager.stopAccelerometerUpdates()
         }
     }
@@ -641,28 +667,34 @@ final class CameraManager: NSObject, ObservableObject {
     func updatePreviewInterfaceOrientation(_ orientation: UIInterfaceOrientation) {
         guard orientation != .unknown, orientation != previewInterfaceOrientation else { return }
         previewInterfaceOrientation = orientation
-        applyPreviewUnderlayOrientation()
+        applyVideoOrientationToOutputs()
         diagnostics.event("preview_interface_rotation", "interface=\(orientation.rawValue) preview_deg=\(Int(previewRotationAngle))")
     }
 
-    private func applyPreviewUnderlayOrientation() {
-        guard let connection = previewUnderlayLayer?.connection,
-              connection.isVideoRotationAngleSupported(previewRotationAngle) else { return }
-        connection.videoRotationAngle = previewRotationAngle
-        connection.preferredVideoStabilizationMode = .off
+    nonisolated private static func applyRotation(_ angle: CGFloat, to connection: AVCaptureConnection?) {
+        guard let connection, connection.videoRotationAngle != angle,
+              connection.isVideoRotationAngleSupported(angle) else { return }
+        connection.videoRotationAngle = angle
     }
 
     private func applyVideoOrientationToOutputs() {
         // The window determines preview geometry; gravity determines the native still
         // and buffered movie's frozen capture orientation. A locked phone stays portrait.
-        applyPreviewUnderlayOrientation()
-        guard let coordinator = rotationCoordinator else { return }
-        let captureAngle = coordinator.videoRotationAngleForHorizonLevelCapture
-        if let pconn = photoOutput.connection(with: .video),
-           pconn.isVideoRotationAngleSupported(captureAngle) {
-            pconn.videoRotationAngle = captureAngle
+        guard sessionConfigured, let graph else { return }
+        let previewAngle = previewRotationAngle
+        let captureAngle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
+        let intent = sessionIntent
+        let generation = diagnosticGeneration
+        sessionQueue.async { [previewUnderlay] in
+            guard intent.withLock({ $0.permitsStart(generation) }) else { return }
+            Self.applyRotation(previewAngle, to: previewUnderlay.layer.connection)
+            if let captureAngle {
+                Self.applyRotation(captureAngle, to: graph.photo.connection(with: .video))
+            }
         }
-        Log.orientation.info("rotation_applied preview=\(Int(self.previewRotationAngle))° capture=\(Int(captureAngle))° device=\(self.currentDeviceOrientation.rawValue)")
+        if let captureAngle {
+            Log.orientation.info("rotation_requested preview=\(Int(previewAngle))° capture=\(Int(captureAngle))° device=\(self.currentDeviceOrientation.rawValue)")
+        }
     }
 
     // MARK: - 4. 对焦 / 曝光补偿
@@ -962,7 +994,7 @@ final class CameraManager: NSObject, ObservableObject {
     /// Deferred delivery is an output-wide option. Apply changes between captures
     /// so the output can serve 24 MP stills, direct ProRAW HDR, and Live Photo.
     private func reconcilePhotoDelivery() {
-        guard isCameraVisible, sessionConfigured, let device = videoCaptureDevice,
+        guard isCameraVisible, sessionConfigured, let device = videoCaptureDevice, let graph,
               sessionIntent.withLock({ $0.wantsRunning }) else { return }
         guard inFlightCaptures.isEmpty, !photoDeliveryConfigurationPending else {
             photoDeliveryReconciliationPending = true
@@ -972,6 +1004,7 @@ final class CameraManager: NSObject, ObservableObject {
         let mode = photoCaptureModeDesired
         let authorized = PhotoLibrary.isAuthorized
         let dimensions = device.activeFormat.supportedMaxPhotoDimensions
+        let photoOutput = graph.photo
         let deferredSupported = photoOutput.isAutoDeferredPhotoDeliverySupported
         let (selected, enabled) = CameraCapturePolicy.photoDelivery(from: dimensions,
             deferredDeliverySupported: deferredSupported,
@@ -993,8 +1026,8 @@ final class CameraManager: NSObject, ObservableObject {
         }
         let generation = diagnosticGeneration
         let output = photoOutput
-        let videoOutput = videoDataOutput
-        let captureSession = session
+        let videoOutput = graph.video
+        let captureSession = graph.session
         let trace = diagnostics
         sessionQueue.async { [weak self] in
             guard let self else { return }
@@ -1069,10 +1102,11 @@ final class CameraManager: NSObject, ObservableObject {
     /// 把麦克风输入增删收敛到 `enabled`，全程串行在 sessionQueue 上、以 session 当前 inputs 为**真值**
     /// 判断（不依赖可能滞后的主线程 flag），所以快速连按开关也不会出现「该关没关 / 重复挂」的竞态。
     private func applyAudioInput(enabled: Bool) {
+        guard let graph else { return }
         let generation = diagnosticGeneration
         let intent = sessionIntent
-        let captureSession = session
-        let output = photoOutput
+        let captureSession = graph.session
+        let output = graph.photo
         let trace = diagnostics
         let queuedAt = ProcessInfo.processInfo.systemUptime
         // 设备解析放在主线程（与现有 video input 一致），再带进 sessionQueue。
@@ -1174,22 +1208,52 @@ final class CameraManager: NSObject, ObservableObject {
             if supports24MP { try? await PhotoLibrary.ensureAuthorized(trace: trace) }
         }
         guard !Task.isCancelled, sessionIntent.withLock({ $0.permitsStart(token) }) else { return }
+        let underlay = previewUnderlay
+        let intent = sessionIntent
+        // A cold start after cancelling configuration needs a new graph. A fully
+        // configured session is retained by the separate background-resume path.
+        let previousGraph = takeCaptureGraph()
+        systemControls?.invalidate()
+        systemControls = nil
+        let shutterAudio = self.shutterAudio
+        let graph = await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                if let previousGraph {
+                    Self.releaseSession(previousGraph, underlay: underlay, shutterAudio: shutterAudio, trace: trace)
+                }
+                let graph = trace.measure("camera_capture_graph_create") { CaptureGraph() }
+                continuation.resume(returning: graph)
+            }
+        }
+        guard !Task.isCancelled, intent.withLock({ $0.permitsStart(token) }) else { return }
+        captureGraph.withLock { $0 = graph }
         setupOrientationMonitoring()
         beginCameraPreparation()
+        if #available(iOS 18.0, *) {
+            systemControls = CameraSystemControlsAdapter(trace: trace, hardwareQueue: sessionQueue,
+                onFocalLength: { [weak self] option in self?.setFocalLength(option) },
+                onExposure: { [weak self] bias in
+                    guard let self, self.videoCaptureDevice === device, !self.isExposing else { return }
+                    self.exposureApplication.withLock { $0.acceptSystemChange() }
+                    self.exposureBias = bias
+                })
+        }
         let configTimer = Log.perf("session_configure", logger: Log.session)
         Log.session.info("session_config_begin device=\(device.localizedName, privacy: .public)")
 
-        let captureSession = session
-        let output = photoOutput
-        let videoOutput = videoDataOutput
-        let audioOutput = audioDataOutput
+        let captureSession = graph.session
+        let output = graph.photo
+        let videoOutput = graph.video
+        let audioOutput = graph.audio
+        let previewAngle = previewRotationAngle
+        let previewQueue = self.previewQueue
+        let controls = systemControls
         // 把 MainActor 上的 currentFocalLength 抓到 closure 里——sessionQueue 上不能跨回主 actor 读
         let initialFocal = currentFocalLength
         // 建图期挂麦克风的期望状态同样在 MainActor 上快照；快照后的变化由 reconcile 收敛。
         let audioDesired = livePhotoAudioDesired
         let modeDesired = photoCaptureModeDesired
         let photosAuthorized = PhotoLibrary.isAuthorized
-        let intent = sessionIntent
         let queuedAt = Log.now()
         let hardwareCompletedAt = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
 
@@ -1218,6 +1282,7 @@ final class CameraManager: NSObject, ObservableObject {
                     let videoInput = try trace.measure("session_input_create") { try AVCaptureDeviceInput(device: device) }
                     if captureSession.canAddInput(videoInput) {
                         trace.measure("session_input_add") { captureSession.addInput(videoInput) }
+                        trace.measure("session_preview_underlay_connect") { underlay.layer.session = captureSession }
                     }
 
                     // 麦克风在**初始建图期**一并挂上（Live+声音开且已授权）：此刻 session 尚未
@@ -1256,14 +1321,14 @@ final class CameraManager: NSObject, ObservableObject {
                         // 预热与每次拍摄使用同一策略；具体计算摄影算法仍由系统按场景选择。
                         output.isLivePhotoCaptureEnabled = false
                         output.maxPhotoQualityPrioritization = CameraCapturePolicy.qualityPrioritization
+                        if output.isZeroShutterLagSupported {
+                            output.isZeroShutterLagEnabled = true
+                        }
                         if output.isResponsiveCaptureSupported {
                             output.isResponsiveCaptureEnabled = true
                         }
                         if output.isFastCapturePrioritizationSupported {
                             output.isFastCapturePrioritizationEnabled = false
-                        }
-                        if output.isZeroShutterLagSupported {
-                            output.isZeroShutterLagEnabled = true
                         }
 
                         // Still-photo dimensions remain independent of preview proxy size.
@@ -1282,9 +1347,19 @@ final class CameraManager: NSObject, ObservableObject {
                         self.applyPreviewStabilization(output: videoOutput, device: device)
                     }
                     if captureSession.canAddOutput(audioOutput) { captureSession.addOutput(audioOutput) }
+                    trace.measure("session_preview_delegates") {
+                        videoOutput.setSampleBufferDelegate(self, queue: previewQueue)
+                        audioOutput.setSampleBufferDelegate(self, queue: previewQueue)
+                    }
                     previewSetup.end()
                     if output.isAppleProRAWSupported { output.isAppleProRAWEnabled = true }
                     self.configurePhotoDelivery(output: output, device: device, mode: modeDesired, photosAuthorized: photosAuthorized)
+                    // Register optional controls with a stopped graph. Adding the
+                    // first control to a running session can interrupt frame delivery.
+                    if let info, captureSession.inputs.contains(where: { $0 === videoInput }),
+                       intent.withLock({ $0.permitsStart(token) }) {
+                        controls?.install(in: captureSession, device: device, focalInfo: info, initialFocal: initialFocal)
+                    }
                 } catch {
                     trace.event("session_configuration_error", Diagnostics.errorFields(error))
                     Log.session.error("session_setup_error error=\(error.localizedDescription, privacy: .public)")
@@ -1293,6 +1368,10 @@ final class CameraManager: NSObject, ObservableObject {
                 trace.measure("session_commit_configuration") { captureSession.commitConfiguration() }
                 Log.session.info("session_configuration_done ms=\(Log.ms(since: configurationStarted)) preview_proxy=\(videoOutput.deliversPreviewSizedOutputBuffers)")
                 guard intent.withLock({ $0.permitsStart(token) }) else { return }
+                if let connection = underlay.layer.connection {
+                    Self.applyRotation(previewAngle, to: connection)
+                    if connection.isVideoStabilizationSupported { connection.preferredVideoStabilizationMode = .off }
+                }
                 self.shutterAudio.configure(recording: Self.audioInput(in: captureSession) != nil, output: output)
                 let startTimer = Log.perf("session_start_running", logger: Log.session)
                 trace.measure("session_start_running") { captureSession.startRunning() }
@@ -1337,16 +1416,13 @@ final class CameraManager: NSObject, ObservableObject {
         setReadiness(.waitingForFirstFrame)
         usesPreviewProxyBuffers = videoOutput.deliversPreviewSizedOutputBuffers
 
-        // Back on MainActor — set up delegates and properties that need main thread
+        // Back on MainActor — bind presentation state to the configured graph.
         let rotationSetup = trace.span("main_rotation_setup")
+        let photoOutput = graph.photo
         currentVideoInput = captureSession.inputs.first as? AVCaptureDeviceInput
         rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
         observeCaptureRotationAngle()
         rotationSetup.end()
-        trace.measure("main_preview_delegate") {
-            videoDataOutput.setSampleBufferDelegate(self, queue: previewQueue)
-            audioDataOutput.setSampleBufferDelegate(self, queue: previewQueue)
-        }
         updateLivePhotoBuffer()
 
         updateLivePhotoCaptureState(reason: "session_ready")
@@ -1360,14 +1436,13 @@ final class CameraManager: NSObject, ObservableObject {
         }
 
         focalInfo = configuredFocalInfo
-        currentFocalLength = focalInfo.options.first(where: { $0 == currentFocalLength }) ?? focalInfo.defaultOption
+        syncCurrentFocalLength(focalInfo.options.first(where: { $0 == currentFocalLength }) ?? focalInfo.defaultOption)
 
         // 初始 zoom 已在 sessionQueue 配置阶段设好（setInitialFocalLength），这里不再重复
         // applyFocalLength（会多发一次 ramp）。仅同步 MainActor 上的 currentZoomFactor 反映已生效的
         // zoom，让 UI 的焦距条立刻准。
         currentZoomFactor = focalInfo.virtualZoomFactor(for: currentFocalLength)
         lastObservedDeviceZoom = device.videoZoomFactor
-        applyVideoOrientationToOutputs()
         configTimer.end("zoom=\(String(format: "%.2f", currentZoomFactor))x")
 
         #if DEBUG
@@ -1378,7 +1453,7 @@ final class CameraManager: NSObject, ObservableObject {
                 device: device,
                 focalInfo: focalInfo,
                 photoOutput: photoOutput,
-                videoDataOutput: videoDataOutput
+                videoDataOutput: videoOutput
             )
             Task.detached(priority: .background) {
                 CameraDeviceDiagnostics.dump(args)
@@ -1386,26 +1461,8 @@ final class CameraManager: NSObject, ObservableObject {
         }
         #endif
 
-        let controlsSetup = trace.span("main_camera_controls")
         // Screen EV is available independently of the hardware Camera Control.
         exposureRange = CameraExposureRange.resolve(device: device)
-        if #available(iOS 18.0, *), currentVideoInput != nil {
-            systemControls?.invalidate()
-            systemControls = CameraSystemControlsAdapter(session: session, device: device,
-                titles: focalInfo.options.map { "\($0.label)mm" },
-                selectedIndex: focalInfo.options.firstIndex(of: currentFocalLength), trace: diagnostics,
-                onFocalLength: { [weak self] index in
-                    guard let self, self.focalInfo.options.indices.contains(index) else { return }
-                    self.setFocalLength(self.focalInfo.options[index])
-                }, onExposure: { [weak self] bias in
-                    guard let self, self.videoCaptureDevice === device, !self.isExposing else { return }
-                    self.exposureApplication.withLock { $0.acceptSystemChange() }
-                    self.exposureBias = bias
-                })
-            updateCaptureControls()
-        }
-
-        controlsSetup.end()
         let observersSetup = trace.span("main_camera_observers")
         // 一次性绑定 zoom / focus / pressure KVO 到当前设备（swap 后会重绑）
         bindDeviceObservers(to: device)
@@ -1426,7 +1483,7 @@ final class CameraManager: NSObject, ObservableObject {
         // (e.g. camera in use by another client) wait for interruptionEnded.
         sessionInterruptionObserver = NotificationCenter.default.addObserver(
             forName: AVCaptureSession.wasInterruptedNotification,
-            object: session,
+            object: captureSession,
             queue: .main
         ) { [weak self] note in
             // 在 nonisolated 闭包里提取 Sendable 值（Int），不要把 Notification 跨 Task 边界发——
@@ -1451,7 +1508,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
         sessionInterruptionEndedObserver = NotificationCenter.default.addObserver(
             forName: AVCaptureSession.interruptionEndedNotification,
-            object: session,
+            object: captureSession,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
@@ -1463,7 +1520,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
         sessionRuntimeErrorObserver = NotificationCenter.default.addObserver(
             forName: AVCaptureSession.runtimeErrorNotification,
-            object: session,
+            object: captureSession,
             queue: .main
         ) { [weak self] note in
             // 同上：把 AVError 拆成 Sendable 标量再跨 Task。
@@ -1486,25 +1543,13 @@ final class CameraManager: NSObject, ObservableObject {
         // 与 setInitialFocalLength 内的设备侧归零对应：冷启动 UI 状态也回 0
         exposureApplication.withLock { $0.reset() }
         exposureBias = 0
-        // Native control installation can synchronously occupy MainActor for hundreds
-        // of milliseconds. Start the 250 ms grace / 600 ms deadline only after that work,
-        // so the settle task can actually observe the device throughout its budget.
         beginLensSwitch(zoom: currentZoomFactor, zslGraceMs: 250, maxWaitMs: 600)
         sessionConfigured = true
+        applyVideoOrientationToOutputs()
         updateLivePhotoBuffer()
         trace.event("camera_configuration_complete", "generation=\(token)")
 
-        // session 就绪——按 CameraView 入页时记下的期望状态，决定是否挂麦克风（Live+声音默认开）。
-        // 麦克风已在初始建图期随视频输入一并挂上（正常路径），此处 reconcile 幂等：
-        // 已挂则只确认音频会话激活，不做 beginConfiguration 重配。
         reconcilePhotoDelivery()
-        reconcileAudioInput()
-
-        // ZSL / Deep Fusion / Smart HDR / Photonic Engine 第一次 capture 时会同步初始化 pipeline,
-        // 让用户第一张照片 dt_from_tap 出现 1-3 秒延迟（实测 2988ms vs 第二张 186ms）。
-        // setPreparedPhotoSettingsArray 是 Apple 官方解决方案：用与正式 capture 完全一致的 settings
-        // 提前喂给 AVF，系统会预分配 ring buffer + Smart HDR 多帧融合所需缓冲，第一张瞬间走热路径。
-        prepareForFirstCapture()
         // 流式期**首次** device.lockForConfiguration 会阻塞调用线程数百 ms（系统等采集
         // 管线到安全配置点）——用户第一次切焦距/压力调帧率时「点了没反应、随后才动」的
         // 冷启动成本就来自这里。会话刚起跑、用户尚未交互，在 sessionQueue 上预付。
@@ -1558,43 +1603,38 @@ final class CameraManager: NSObject, ObservableObject {
             entryDeviceConfigurationFinished(generation: token,
                 completedAt: ProcessInfo.processInfo.systemUptime, status: "missing_device_fallback")
         }
+        // Queue the lens warmup first. The still template and microphone still
+        // gate capture and can finish after the viewfinder has opened.
+        prepareForFirstCapture()
+        reconcileAudioInput()
         promoteReadinessIfPossible()
     }
 
     /// 用与 `capturePhoto` 完全一致的 codec / dims / quality settings 预热 photo pipeline。
     /// settings 必须与真实拍摄完全匹配，否则系统按"模板未命中"重走冷启动路径。
     private func prepareForFirstCapture() {
-        func makeWarmSettings(flash: AVCaptureDevice.FlashMode) -> AVCapturePhotoSettings {
-            let s: AVCapturePhotoSettings
-            if photoOutput.availablePhotoCodecTypes.contains(.hevc) {
-                s = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
-            } else {
-                s = AVCapturePhotoSettings()
-            }
-            s.maxPhotoDimensions = photoOutput.maxPhotoDimensions
-            s.photoQualityPrioritization = CameraCapturePolicy.qualityPrioritization(supportedMax: photoOutput.maxPhotoQualityPrioritization)
-            if let device = videoCaptureDevice, device.hasFlash {
-                s.flashMode = flash
-            }
-            return s
-        }
+        guard let output = graph?.photo else { return }
         // Entry waits for the current flash mode, rather than allocating every mode. Live
         // capture support and its audio graph are prepared separately with the session.
         let selectedFlash: AVCaptureDevice.FlashMode = flashMode == .on ? .on : .off
-        let templates = [makeWarmSettings(flash: selectedFlash)]
-
-        let output = photoOutput
+        let device = videoCaptureDevice
         let generation = diagnosticGeneration
         let intent = sessionIntent
         let trace = diagnostics
         sessionQueue.async { [weak self] in
             guard intent.withLock({ $0.permitsStart(generation) }) else { return }
-            output.setPreparedPhotoSettingsArray(templates) { prepared, error in
+            let settings = output.availablePhotoCodecTypes.contains(.hevc)
+                ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+                : AVCapturePhotoSettings()
+            settings.maxPhotoDimensions = output.maxPhotoDimensions
+            settings.photoQualityPrioritization = CameraCapturePolicy.qualityPrioritization(supportedMax: output.maxPhotoQualityPrioritization)
+            if device?.hasFlash == true { settings.flashMode = selectedFlash }
+            output.setPreparedPhotoSettingsArray([settings]) { prepared, error in
                 trace.event("camera_entry_photo_template", "generation=\(generation) prepared=\(prepared) fallback_to_system_ready=\(error != nil || !prepared)")
                 if let error {
                     Log.session.error("photo_pipeline_prepare_failed error=\(error.localizedDescription, privacy: .public)")
                 } else {
-                    Log.session.info("photo_pipeline_prepared ready=\(prepared) templates=\(templates.count)")
+                    Log.session.info("photo_pipeline_prepared ready=\(prepared) templates=1")
                 }
                 Task { @MainActor in
                     guard let self, intent.withLock({ $0.permitsStart(generation) }) else { return }
@@ -1983,7 +2023,7 @@ final class CameraManager: NSObject, ObservableObject {
         if CFAbsoluteTimeGetCurrent() < underlayFlipMaskUntil {
             mainFrameAge = .infinity
         }
-        let underlayAvailable = previewUnderlayLayer != nil && sessionConfigured
+        let underlayAvailable = previewUnderlay.layer.superlayer != nil && sessionConfigured
         // An ordinary capture stall must keep the graded frame opaque. The ungraded
         // system stream may cover a lens handoff, but cannot replace the film look
         // whenever disk/system work briefly delays the video delegate.
@@ -2006,7 +2046,8 @@ final class CameraManager: NSObject, ObservableObject {
     /// 窗口淡入时会瞬间跳回 100mm 取景。按同一倍率把底衬层绕中心放大——与渲染器的
     /// 居中裁切语义一致（anchorPoint 默认即中心）。禁用隐式动画：每 vsync 直写 transform。
     private func updateUnderlayFramingAlignment(crop: CGFloat) {
-        guard let layer = previewUnderlayLayer, crop.isFinite, crop >= 1 else { return }
+        let layer = previewUnderlay.layer
+        guard crop.isFinite, crop >= 1 else { return }
         guard abs(crop - lastUnderlayAlignmentCrop) > 0.003 else { return }
         lastUnderlayAlignmentCrop = crop
         let active = crop > 1.0005
@@ -2034,19 +2075,16 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// 挂载系统预览底衬层（CameraPreviewUnderlayView 生命周期内调用一次）。
-    /// 底衬不参与会话连接结构、不影响 sessionPreset 与照片采集链路——它只是 AVFoundation
-    /// 自行合成的显示层，镜头切换时拿到系统 crossfade 而非停帧（LensTransitionCompositor.swift）。
-    func attachPreviewUnderlay(_ layer: AVCaptureVideoPreviewLayer) {
-        layer.session = session
-        layer.videoGravity = .resizeAspectFill
+    /// Mount the display layer without changing its AVFoundation connection.
+    func mountPreviewUnderlay(in host: CALayer) -> AVCaptureVideoPreviewLayer {
+        let layer = previewUnderlay.layer
         // Only the upper Metal view fades. Fading both layers exposes the black background.
         layer.opacity = 1
-        previewUnderlayLayer = layer
-        applyPreviewUnderlayOrientation()
+        host.addSublayer(layer)
         lastUnderlayOpacity = 0
         underlayBlendLogged = false
         diagnostics.event("preview_underlay_attached")
+        return layer
     }
 
     /// 根据系统压力等级动态调整预览帧率，防止过热降频
@@ -2132,13 +2170,15 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func updateRAWCaptureState() {
-        let format = CameraRAWCapturePolicy.format(output: photoOutput, zoom: videoCaptureDevice?.videoZoomFactor ?? 0)
+        let format = graph.flatMap {
+            CameraRAWCapturePolicy.format(output: $0.photo, zoom: videoCaptureDevice?.videoZoomFactor ?? 0)
+        }
         if format != rawCaptureFormat { rawCaptureFormat = format }
     }
 
     var directHDRCaptureFormat: CameraRAWFormat? {
         guard let format = rawCaptureFormat, format.kind == .appleProRAW,
-              let device = videoCaptureDevice,
+              let device = videoCaptureDevice, let photoOutput = graph?.photo,
               CameraCapturePolicy.hdrPhotoDimensions(from: device.activeFormat.supportedMaxPhotoDimensions,
                 outputMaximum: photoOutput.maxPhotoDimensions) != nil else { return nil }
         return format
@@ -2168,12 +2208,12 @@ final class CameraManager: NSObject, ObservableObject {
     /// photoOutput.capturePhoto 会抛 NSException 崩溃（Obj-C 异常无法 catch），用它在入口兜住。
     var isCaptureAvailable: Bool {
         sessionConfigured && !photoDeliveryConfigurationPending && !photoDeliveryReconciliationPending
-            && (photoOutput.connection(with: .video)?.isActive == true)
+            && (graph?.photo.connection(with: .video)?.isActive == true)
     }
 
     /// 完全就绪：根本可用 + 镜头到位 + ZSL grace 走完。capturePhoto 内部 await 它。
     var isReadyToCapture: Bool {
-        guard isCaptureAvailable, photoOutput.captureReadiness == .ready,
+        guard isCaptureAvailable, graph?.photo.captureReadiness == .ready,
               let device = videoCaptureDevice else { return false }
         let stamp = focalRequestStamp()
         guard lensSourceStability.withLock({ $0.remainingGrace(stamp: stamp, at: ProcessInfo.processInfo.systemUptime) == 0 }) else { return false }
@@ -2320,9 +2360,7 @@ final class CameraManager: NSObject, ObservableObject {
         if currentFocalLength != option {
             currentFocalLength = option
         }
-        if let index = focalInfo.options.firstIndex(of: option) {
-            systemControls?.selectFocalLength(at: index)
-        }
+        systemControls?.selectFocalLength(option)
     }
 
     /// Ramp to the selected zoom under the restricted switching policy. Request tokens discard
@@ -2515,7 +2553,9 @@ final class CameraManager: NSObject, ObservableObject {
         completion: @escaping (Result<CaptureResult, CameraCaptureFailure>) -> Void
     ) {
         let captureTrace = trace ?? DiagnosticTrace()
-        let rawFormat = raw ? CameraRAWCapturePolicy.format(output: photoOutput, zoom: videoCaptureDevice?.videoZoomFactor ?? 0) : nil
+        let rawFormat = raw ? graph.flatMap {
+            CameraRAWCapturePolicy.format(output: $0.photo, zoom: videoCaptureDevice?.videoZoomFactor ?? 0)
+        } : nil
         guard (!hdr || (PhotoCaptureMode.supportsHDR && rawFormat?.kind == .appleProRAW)),
               !raw || (rawFormat != nil && !live && (expectedRAWFormat == nil || expectedRAWFormat == rawFormat)) else {
             if let suppliedAdmission { cancelCaptureAdmission(suppliedAdmission) }
@@ -2636,7 +2676,7 @@ final class CameraManager: NSObject, ObservableObject {
         // 防御性兜底：waitForReadyToCapture 返回 ready 到这里之间仍隔着调度边界，其间 session 可能被
         // 切后台 / stopSession 拆掉 connection。无 active connection 时 photoOutput.capturePhoto 会抛
         // NSException 崩溃——这里改为优雅终结：放开快门并报告不可用，释放后处理槽位。
-        guard photoOutput.connection(with: .video)?.isActive == true else {
+        guard let photoOutput = graph?.photo, photoOutput.connection(with: .video)?.isActive == true else {
             Log.capture.error("capture_skip reason=no_active_connection")
             cancelCaptureAdmission(request.admission)
             request.onShutterReady()
@@ -2860,6 +2900,8 @@ final class CameraManager: NSObject, ObservableObject {
             return
         }
         invocation.trace.event("capture_invoke", "av_id=\(id) hardware_wait_ms=\(Diagnostics.milliseconds(since: invocation.enqueuedAt))")
+        invocation.trace.event("capture_native_features",
+            "zsl=\(invocation.output.isZeroShutterLagEnabled) responsive=\(invocation.output.isResponsiveCaptureEnabled) fast=\(invocation.output.isFastCapturePrioritizationEnabled) deferred=\(invocation.output.isAutoDeferredPhotoDeliveryEnabled)")
         if #available(iOS 18.0, *) {
             let supported = invocation.output.isShutterSoundSuppressionSupported
             if shutterAudio.canSuppressNativeSound(for: invocation.soundMode, supported: supported) {
@@ -2895,7 +2937,7 @@ final class CameraManager: NSObject, ObservableObject {
         sessionQueue.async {
             defer { pause.end() }
             let timer = Log.perf("session_pause", logger: Log.session)
-            if captureSession.isRunning { captureSession.stopRunning() }
+            if let captureSession, captureSession.isRunning { captureSession.stopRunning() }
             shutterAudio.stop()
             timer.end()
         }
@@ -2905,7 +2947,7 @@ final class CameraManager: NSObject, ObservableObject {
         diagnostics.event("camera_resume_requested", "visible=\(isCameraVisible) interrupted=\(sessionInterrupted)")
         guard isCameraVisible, !sessionInterrupted,
               UIApplication.shared.applicationState != .background else { return }
-        guard sessionConfigured else { requestCameraPermission(); return }
+        guard sessionConfigured, let graph else { requestCameraPermission(); return }
         let pendingFocal = lensCaptureGate.isTransitioning ? currentFocalLength : nil
         lensSettleTask?.cancel()
         lensSettleTask = nil
@@ -2913,8 +2955,8 @@ final class CameraManager: NSObject, ObservableObject {
         beginEntryPreparation(generation: token)
         let intent = sessionIntent
         beginCameraPreparation()
-        let captureSession = session
-        let output = photoOutput
+        let captureSession = graph.session
+        let output = graph.photo
         let shutterAudio = self.shutterAudio
         let resume = diagnostics.span("session_resume")
         sessionQueue.async { [weak self] in
@@ -2933,6 +2975,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.entryDeviceConfigurationFinished(generation: token,
                     completedAt: completedAt, status: running ? "resumed" : "resume_failed")
                 self.setReadiness(running ? .waitingForFirstFrame : .failed)
+                if running { self.applyVideoOrientationToOutputs() }
                 if running, let pendingFocal {
                     // A hardware callback from the previous generation is deliberately ignored.
                     // Reissue the pending selection instead of leaving its acknowledgement gate closed.
@@ -3039,40 +3082,47 @@ final class CameraManager: NSObject, ObservableObject {
 
         // setSampleBufferDelegate(nil) 与 stopRunning() 都是阻塞调用——主线程同步执行
         // 会让左滑返回动画卡顿。整体下放到 sessionQueue。
-        let captureSession = session
-        let videoOutput = videoDataOutput
-        let audioOutput = audioDataOutput
-        let trace = diagnostics
         let shutterAudio = self.shutterAudio
-        let stopQueuedAt = ProcessInfo.processInfo.systemUptime
-        sessionQueue.async {
-            trace.event("session_stop_dequeued", "wait_ms=\(Diagnostics.milliseconds(since: stopQueuedAt))")
-            let stopping = trace.span("session_stop_release")
-            let timer = Log.perf("session_stop_release", logger: Log.session)
-            if #available(iOS 18.0, *) {
-                trace.measure("session_controls_delegate_detach") {
-                    captureSession.setControlsDelegate(nil, queue: nil)
-                }
-            }
-            trace.measure("session_detach_delegate") {
-                videoOutput.setSampleBufferDelegate(nil, queue: nil)
-                audioOutput.setSampleBufferDelegate(nil, queue: nil)
-            }
-            if captureSession.isRunning { trace.measure("session_stop_running") { captureSession.stopRunning() } }
-            shutterAudio.stop()
-            let release = trace.span("session_release_io")
-            captureSession.beginConfiguration()
-            for input in captureSession.inputs { captureSession.removeInput(input) }
-            for output in captureSession.outputs { captureSession.removeOutput(output) }
-            if #available(iOS 18.0, *) {
-                for control in captureSession.controls { captureSession.removeControl(control) }
-            }
-            captureSession.commitConfiguration()
-            release.end()
-            timer.end()
-            stopping.end()
+        guard let graph = takeCaptureGraph() else {
+            sessionQueue.async { shutterAudio.stop() }
+            return
         }
+        let trace = diagnostics
+        let stopQueuedAt = ProcessInfo.processInfo.systemUptime
+        sessionQueue.async { [previewUnderlay] in
+            trace.event("session_stop_dequeued", "wait_ms=\(Diagnostics.milliseconds(since: stopQueuedAt))")
+            Self.releaseSession(graph, underlay: previewUnderlay, shutterAudio: shutterAudio, trace: trace)
+        }
+    }
 
+    nonisolated private static func releaseSession(_ graph: CaptureGraph, underlay: PreviewUnderlay,
+                                                    shutterAudio: CameraShutterAudio, trace: DiagnosticTrace) {
+        let session = graph.session
+        let stopping = trace.span("session_stop_release")
+        let timer = Log.perf("session_stop_release", logger: Log.session)
+        trace.measure("session_detach_delegate") {
+            graph.video.setSampleBufferDelegate(nil, queue: nil)
+            graph.audio.setSampleBufferDelegate(nil, queue: nil)
+        }
+        if session.isRunning { trace.measure("session_stop_running") { session.stopRunning() } }
+        if underlay.layer.session === session {
+            trace.measure("session_preview_underlay_disconnect") { underlay.layer.session = nil }
+        }
+        if #available(iOS 18.0, *), session.controlsDelegateCallbackQueue != nil {
+            trace.measure("session_controls_delegate_detach") { session.setControlsDelegate(nil, queue: nil) }
+        }
+        shutterAudio.stop()
+        let release = trace.span("session_release_io")
+        session.beginConfiguration()
+        for input in session.inputs { session.removeInput(input) }
+        for output in session.outputs { session.removeOutput(output) }
+        if #available(iOS 18.0, *) {
+            for control in session.controls { session.removeControl(control) }
+        }
+        session.commitConfiguration()
+        release.end()
+        timer.end()
+        stopping.end()
     }
 
     // MARK: - 12. 位置服务

@@ -87,7 +87,8 @@ final class CameraCoordinator: ObservableObject {
     func capture(selection: CameraCaptureSelection?, currentLookKey: () -> String,
                  previewMaxPixel: Int = CapturePreviewRenderer.badgePixel,
                  isSceneActive: @escaping () -> Bool, onAccepted: () -> Void,
-                 onWillCapture: @escaping (UUID) -> Void) async {
+                 onWillCapture: @escaping (UUID) -> Void,
+                 onExposureComplete: @escaping (UUID) -> Void = { _ in }) async {
         guard camera.entryPreparation.isRevealed, camera.readiness == .ready else {
             camera.diagnostics.event("shutter_ignored", "reason=camera_preparing")
             Log.capture.debug("shutter_ignored reason=camera_preparing")
@@ -225,6 +226,7 @@ final class CameraCoordinator: ObservableObject {
                     onWillCapture(captureID)
                 }
             }, onExposureComplete: {
+                onExposureComplete(captureID)
                 pipeline.preparePreview(frame, recipe: recipe, lut: selection.lut, maxPixel: previewMaxPixel)
                 trace.event("exposure_complete_main")
                 Log.capture.info("exposure_complete dt_from_tap=\(Log.ms(since: tapTime))ms")

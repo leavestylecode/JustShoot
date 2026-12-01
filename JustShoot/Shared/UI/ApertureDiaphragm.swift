@@ -1,15 +1,15 @@
 import UIKit
 
 enum ShutterIrisTiming {
-    static let closing: TimeInterval = 0.26
-    static let closed: TimeInterval = 0.12
-    static let opening: TimeInterval = 0.30
+    static let closing: TimeInterval = 0.18
+    static let closed: TimeInterval = 0.05
+    static let opening: TimeInterval = 0.19
     static let duration = closing + closed + opening
 }
 
 /// Adjacent blades share a curved seam. Their inner lips form the six-sided opening.
 struct AperturePose {
-    enum Motion { case startup, shutter }
+    enum Motion { case startup, shutter, shutterClosing, entry }
     static let bladeCount = 6
     static let closed = Self(time: 0, radius: 0, rotation: -0.38)
     let time: Double
@@ -19,12 +19,18 @@ struct AperturePose {
     static func poses(in size: CGSize, motion: Motion) -> [Self] {
         let corner = hypot(size.width, size.height) / 2
         let clearRadius = (corner + 4) / cos(.pi / CGFloat(bladeCount))
-        let isShutter = motion == .shutter
+        let isShutter = motion == .shutter || motion == .shutterClosing
         let initialRadius = isShutter ? clearRadius : 36 * (1 - 2 * AppBrand.ringStrokeFraction)
-        let closedAt = isShutter ? ShutterIrisTiming.closing / ShutterIrisTiming.duration : 0.22
+        let closedAt: Double = switch motion {
+        case .shutterClosing: 1
+        case .shutter: ShutterIrisTiming.closing / ShutterIrisTiming.duration
+        case .startup, .entry: 0.22
+        }
+        if motion == .shutterClosing { return closingPoses(initialRadius: initialRadius, end: closedAt, isShutter: true) }
         let opensAt: Double = switch motion {
         case .shutter: 1 - ShutterIrisTiming.opening / ShutterIrisTiming.duration
         case .startup: 0.28
+        case .entry, .shutterClosing: 0
         }
         let opening = (0...12).map { step in
             let t = CGFloat(step) / 12
@@ -33,17 +39,21 @@ struct AperturePose {
             return Self(time: opensAt + (1 - opensAt) * t, radius: clearRadius * travel,
                         rotation: closed.rotation + 0.92 * t * (2 - t))
         }
+        if motion == .entry { return opening }
+        return closingPoses(initialRadius: initialRadius, end: closedAt, isShutter: isShutter) + opening
+    }
+
+    private static func closingPoses(initialRadius: CGFloat, end: Double, isShutter: Bool) -> [Self] {
         let closingSteps = isShutter ? 8 : 4
-        let closing = (0...closingSteps).map { step in
+        return (0...closingSteps).map { step in
             let t = CGFloat(step) / CGFloat(closingSteps)
             let eased = t * t * (3 - 2 * t)
             // The spring loads at first and drives the last part of the closing stroke.
             let travel = isShutter ? eased * (0.70 + 0.30 * t) : eased
             let turn = isShutter ? 0.92 : 0.60
-            return Self(time: closedAt * t, radius: initialRadius * (1 - travel),
+            return Self(time: end * t, radius: initialRadius * (1 - travel),
                         rotation: closed.rotation + turn * (1 - travel))
         }
-        return closing + opening
     }
 
     func outline(for index: Int, in size: CGSize) -> (face: CGPath, rim: CGPath) {
@@ -87,6 +97,7 @@ final class ApertureDiaphragm {
     private let finishes = (0..<AperturePose.bladeCount).map { _ in CAGradientLayer() }
     private let rims = (0..<AperturePose.bladeCount).map { _ in CAShapeLayer() }
     private var cachedSize = CGSize.zero
+    private var cachedMotion: AperturePose.Motion?
     private var keyTimes: [NSNumber] = []
     private var outlines: [[(face: CGPath, rim: CGPath)]] = []
 
@@ -138,19 +149,32 @@ final class ApertureDiaphragm {
         }
     }
 
+    func showClosed() {
+        for index in blades.indices {
+            let outline = AperturePose.closed.outline(for: index, in: layer.bounds.size)
+            layoutBlade(at: index)
+            blades[index].removeAnimation(forKey: "path")
+            rims[index].removeAnimation(forKey: "path")
+            blades[index].path = outline.face
+            rims[index].path = outline.rim
+        }
+    }
+
     private func layoutBlade(at index: Int) {
         finishes[index].frame = layer.bounds
         blades[index].frame = finishes[index].bounds
     }
 
-    func animate(at start: CFTimeInterval, duration: TimeInterval,
+    func animate(at start: CFTimeInterval, duration: TimeInterval, using motion: AperturePose.Motion? = nil,
                  delegate: (any CAAnimationDelegate)? = nil) {
         let size = layer.bounds.size
-        if size != cachedSize {
+        let motion = motion ?? self.motion
+        if size != cachedSize || motion != cachedMotion {
             let poses = AperturePose.poses(in: size, motion: motion)
             keyTimes = poses.map { NSNumber(value: $0.time) }
             outlines = blades.indices.map { index in poses.map { $0.outline(for: index, in: size) } }
             cachedSize = size
+            cachedMotion = motion
         }
         func animatePath(_ shape: CAShapeLayer, through paths: [CGPath]) {
             let animation = CAKeyframeAnimation(keyPath: "path")

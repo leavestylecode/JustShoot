@@ -73,7 +73,7 @@ struct FilmHomeView: View {
                                                 textVisibility: textVisibility)
                                         }
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(ThumbnailButtonStyle())
                                     .accessibilityIdentifier("films.film.\(source.id)")
                                     .contextMenu {
                                         if case .preset(let preset) = source {

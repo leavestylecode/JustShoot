@@ -124,6 +124,7 @@ private struct CameraAppearanceSample: View {
     }
 
     private func zoom(_ axis: Axis) -> some View {
-        FocalLengthStrip(focalInfo: focalInfo, current: focalInfo.defaultOption, contentRotation: .zero, axis: axis) { _ in }
+        FocalLengthStrip(focalInfo: focalInfo, current: focalInfo.defaultOption, contentRotation: .zero,
+            axis: axis, reduceMotion: true) { _ in }
     }
 }

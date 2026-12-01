@@ -14,13 +14,35 @@ struct ShutterAnchors: PreferenceKey {
 struct ShutterExposure: Identifiable {
     let id: UUID
     var startedAt = CACurrentMediaTime()
+    var waitsForLivePreview = false
+    var nativeExposureEnded = false
+    var previewResumedAt: CFTimeInterval?
 
     static let latestPreviewDelay: TimeInterval = 0.90
-    static let revealFade: TimeInterval = 0.05
-    static let photoHold: TimeInterval = 0.22
-    static let flightDuration: TimeInterval = 0.62
-    // Even a view first mounted at the preview deadline can finish its last visible frame.
-    static let lifetime = latestPreviewDelay + ShutterIrisTiming.duration + photoHold + flightDuration
+    static let maximumPreviewWait: TimeInterval = 0.80
+    static let flightDuration: TimeInterval = 0.42
+    static let lifetime = latestPreviewDelay + ShutterIrisTiming.duration + flightDuration
+
+    @MainActor
+    func waitForLivePreview(from camera: CameraManager,
+                            exposureHasEnded: () -> Bool) async throws -> CFTimeInterval {
+        let earliest = startedAt + ShutterIrisTiming.closing + ShutterIrisTiming.closed
+        try await Task.sleep(for: .seconds(max(0, earliest - CACurrentMediaTime())))
+        let timeout = startedAt + Self.maximumPreviewWait
+        while true {
+            try Task.checkCancellation()
+            let now = CACurrentMediaTime()
+            if now >= timeout { return now }
+            // Use the graded frame that actually reached the display. A sample
+            // buffered before the exposure can arrive late during a native stall.
+            if exposureHasEnded(), let frame = camera.previewFrames.presentedFrame,
+               frame.generation == camera.diagnosticGeneration,
+               frame.capturedAt >= earliest - 0.06, now - frame.capturedAt <= 0.085 {
+                return now
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+    }
 }
 
 /// Resolve both ends in the same overlay, including the iPhone safe-area inset.
@@ -89,7 +111,8 @@ final class ShutterTransitionView: UIView {
     }
 
     private var flightTarget: Destination?
-    private var revealTime: CFTimeInterval?
+    private var openingTime: CFTimeInterval?
+    private var flightStart: CFTimeInterval?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -126,12 +149,17 @@ final class ShutterTransitionView: UIView {
         let resized = viewportMask.frame != viewport
         if newExposure || motionChanged {
             usesReducedMotion = reduceMotion
-            revealTime = nil
+            openingTime = nil
+            flightStart = nil
             flightTarget = nil
             photo.removeAllAnimations()
             photo.contents = nil
         }
-        if newExposure || motionChanged || resized {
+        let opening = exposure.previewResumedAt.map {
+            max($0, irisStart + ShutterIrisTiming.closing + ShutterIrisTiming.closed)
+        }
+        if newExposure || motionChanged || resized || openingTime != opening {
+            openingTime = opening
             viewportMask.removeAllAnimations()
             viewportMask.frame = viewport
             viewportMask.cornerRadius = corner
@@ -152,11 +180,20 @@ final class ShutterTransitionView: UIView {
             } else {
                 viewportMask.opacity = 1
                 viewportMask.backgroundColor = nil
-                let moving = now < irisStart + ShutterIrisTiming.duration
-                diaphragm.layer.isHidden = !moving
-                if moving {
-                    diaphragm.layer.frame = viewportMask.bounds
-                    diaphragm.animate(at: irisStart, duration: ShutterIrisTiming.duration)
+                diaphragm.layer.frame = viewportMask.bounds
+                if let opening, exposure.waitsForLivePreview {
+                    diaphragm.layer.isHidden = now >= opening + ShutterIrisTiming.opening
+                    if !diaphragm.layer.isHidden {
+                        diaphragm.animate(at: opening, duration: ShutterIrisTiming.opening, using: .entry)
+                    }
+                } else if exposure.waitsForLivePreview {
+                    diaphragm.layer.isHidden = false
+                    diaphragm.animate(at: irisStart, duration: ShutterIrisTiming.closing, using: .shutterClosing)
+                } else {
+                    diaphragm.layer.isHidden = now >= irisStart + ShutterIrisTiming.duration
+                    if !diaphragm.layer.isHidden {
+                        diaphragm.animate(at: irisStart, duration: ShutterIrisTiming.duration)
+                    }
                 }
             }
         }
@@ -166,7 +203,9 @@ final class ShutterTransitionView: UIView {
             let foreground = style == .dark ? UIColor.white : UIColor.black
             photo.borderColor = foreground.withAlphaComponent(0.12).cgColor
         }
-        guard !reduceMotion, let badge, !badge.isEmpty else { return }
+        let irisClear = exposure.waitsForLivePreview ? opening.map { $0 + ShutterIrisTiming.opening }
+            : irisStart + ShutterIrisTiming.duration
+        guard !reduceMotion, let irisClear, let badge, !badge.isEmpty else { return }
         let target = Destination(badge: badge, rotation: rotation)
         let retargeting = flightTarget != nil
         guard target != flightTarget || resized else { return }
@@ -175,10 +214,8 @@ final class ShutterTransitionView: UIView {
             photo.contents = pixels
         }
 
-        let reveal = revealTime ?? max(now, irisStart + ShutterIrisTiming.closing)
-        revealTime = reveal
-        let fullyVisible = max(irisStart + ShutterIrisTiming.duration, reveal + ShutterExposure.revealFade)
-        let depart = fullyVisible + ShutterExposure.photoHold
+        let depart = flightStart ?? max(now, irisClear)
+        flightStart = depart
         let arrival = depart + ShutterExposure.flightDuration
         let inFlight = retargeting && now > depart
         let start = inFlight ? now : depart
@@ -186,14 +223,18 @@ final class ShutterTransitionView: UIView {
         fly(from: viewport, corner: corner, presentation: visible, to: target,
             start: start, duration: max(0, arrival - start))
         flightTarget = target
-        if !retargeting { revealPhoto(at: reveal, depart: depart) }
+        if !retargeting { revealPhoto(at: depart) }
     }
 
     private func fly(from source: CGRect, corner: CGFloat, presentation: CALayer?, to target: Destination,
                      start: CFTimeInterval, duration: CFTimeInterval) {
-        let origin = presentation?.position ?? CGPoint(x: source.midX, y: source.midY)
-        let initialBounds = presentation?.bounds ?? CGRect(origin: .zero, size: source.size)
-        let initialCorner = presentation?.cornerRadius ?? corner
+        // The frozen shot travels as a small card below center. Live content
+        // remains visible even when the thumbnail arrives after the iris opens.
+        let scale = min(0.38, 148 / max(source.width, source.height))
+        let card = CGSize(width: source.width * scale, height: source.height * scale)
+        let origin = presentation?.position ?? CGPoint(x: source.midX, y: source.minY + source.height * 0.68)
+        let initialBounds = presentation?.bounds ?? CGRect(origin: .zero, size: card)
+        let initialCorner = presentation?.cornerRadius ?? max(8, corner)
         let transform = presentation?.transform ?? CATransform3DIdentity
         let angle = atan2(transform.m12, transform.m11)
         let turn = atan2(sin(target.rotation - angle), cos(target.rotation - angle))
@@ -251,15 +292,13 @@ final class ShutterTransitionView: UIView {
         photo.add(flight, forKey: "flight")
     }
 
-    private func revealPhoto(at reveal: CFTimeInterval, depart: CFTimeInterval) {
+    private func revealPhoto(at start: CFTimeInterval) {
         let duration = ShutterExposure.flightDuration
-        let visibleDuration = depart - reveal + duration
         let opacity = CAKeyframeAnimation(keyPath: "opacity")
         opacity.values = [0, 1, 1, 0]
-        opacity.keyTimes = [0, NSNumber(value: ShutterExposure.revealFade / visibleDuration),
-                            NSNumber(value: 1 - 0.05 / visibleDuration), 1]
-        opacity.beginTime = photo.convertTime(reveal, from: nil)
-        opacity.duration = visibleDuration
+        opacity.keyTimes = [0, 0.16, 0.86, 1]
+        opacity.beginTime = photo.convertTime(start, from: nil)
+        opacity.duration = duration
         photo.add(opacity, forKey: "reveal")
     }
 }

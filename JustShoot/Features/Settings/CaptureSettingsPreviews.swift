@@ -34,7 +34,7 @@ struct ShutterAnimationPreview: View {
         }
         .task(id: exposure?.id) {
             guard exposure != nil else { return }
-            let arrival = reduceMotion ? 0.36 : ShutterIrisTiming.duration + ShutterExposure.photoHold + ShutterExposure.flightDuration
+            let arrival = reduceMotion ? 0.36 : ShutterIrisTiming.duration + ShutterExposure.flightDuration
             do { try await Task.sleep(for: .seconds(arrival - 0.05)) } catch { return }
             showsThumbnail = true
         }

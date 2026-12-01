@@ -23,16 +23,19 @@ final class CameraEntryCoordinator {
     private let readinessSnapshot: () -> Readiness
     private let stateChanged: (CameraEntryPreparation) -> Void
     private let prepareResources: @Sendable () async throws -> Void
+    private let prepareCaptureResources: @Sendable () async throws -> Void
 
     init(diagnostics: DiagnosticTrace, isCurrentGeneration: @escaping (UInt64) -> Bool,
          readinessSnapshot: @escaping () -> Readiness,
          stateChanged: @escaping (CameraEntryPreparation) -> Void,
-         prepareResources: @escaping @Sendable () async throws -> Void = CameraEntryResources.prepare) {
+         prepareResources: @escaping @Sendable () async throws -> Void = PreviewMetalResources.warmUpForRenderer,
+         prepareCaptureResources: @escaping @Sendable () async throws -> Void = { try await FilmProcessor.shared.warmUpForCapture() }) {
         self.diagnostics = diagnostics
         self.isCurrentGeneration = isCurrentGeneration
         self.readinessSnapshot = readinessSnapshot
         self.stateChanged = stateChanged
         self.prepareResources = prepareResources
+        self.prepareCaptureResources = prepareCaptureResources
     }
 
     // MARK: - Entry preparation
@@ -136,24 +139,33 @@ final class CameraEntryCoordinator {
         // Session ownership keeps SwiftUI navigation/toolbar rebuilds from restarting work.
         let preparation = diagnostics.span("camera_entry_resources", "generation=\(generation)")
         let prepareResources = prepareResources
+        let prepareCaptureResources = prepareCaptureResources
         entryResourcesTask = Task { @MainActor [weak self] in
+            async let captureResources: Void = prepareCaptureResources()
             do {
                 try Task.checkCancellation()
                 try await prepareResources()
                 try Task.checkCancellation()
-                guard let self, self.entryPreparation.generation == generation else {
+                guard self?.entryPreparation.generation == generation else {
                     preparation.end("superseded")
                     return
                 }
-                self.entryResourcesPrepared(generation: generation)
+                self?.entryResourcesPrepared(generation: generation)
                 preparation.end()
             } catch is CancellationError {
                 preparation.end("cancelled")
+                return
             } catch {
                 preparation.end("error", Diagnostics.errorFields(error))
                 guard !Task.isCancelled, let self, self.entryPreparation.generation == generation else { return }
                 self.previewRendererUnavailable()
+                return
             }
+            guard (try? await captureResources) != nil, !Task.isCancelled,
+                  let self, self.isCurrentGeneration(generation) else { return }
+            var next = self.entryPreparation
+            next.preparedCaptureResources(generation: generation)
+            self.publishEntry(next)
         }
         entryPreparationTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -201,6 +213,9 @@ final class CameraEntryCoordinator {
 
     func publishEntry(_ next: CameraEntryPreparation) {
         guard next != entryPreparation else { return }
+        if next.isPreviewRevealed && !entryPreparation.isPreviewRevealed {
+            diagnostics.event("camera_entry_preview_revealed", "generation=\(next.generation.map(String.init) ?? "none") waiting=\(next.pendingRequirements)")
+        }
         entryPreparation = next
         let phase: String
         switch next.phase {

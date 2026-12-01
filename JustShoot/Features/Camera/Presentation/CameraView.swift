@@ -11,21 +11,37 @@ import os
 // CameraManager owns native hardware, and MetalPreview owns renderer/view integration.
 
 struct CameraView: View {
+    let source: FilmSource
+    var filmSettings: FilmPageSettings? = nil
+    @Environment(\.colorScheme) private var appColorScheme
+    @AppStorage(AppAppearance.cameraKey) private var cameraAppearance = AppAppearance.automatic
+    @StateObject private var cameraManager = CameraManager()
+
+    var body: some View {
+        ActiveCameraView(source: source, filmSettings: filmSettings, manager: cameraManager)
+            .cameraButtonOnlyNavigation(onInterfaceOrientation: cameraManager.updatePreviewInterfaceOrientation)
+            .ignoresSafeArea(.container, edges: UIDevice.current.userInterfaceIdiom == .pad ? .all : [])
+            .modifier(CameraColorScheme(scheme: cameraAppearance.scheme ?? appColorScheme))
+            .statusBarHidden()
+            .persistentSystemOverlays(.hidden)
+    }
+}
+
+private struct ActiveCameraView: View {
     /// 当前胶片源；预览 LUT 与胶片封面随选择更新，最近照片独立于胶片选择。
     @State private var source: FilmSource
     @ObservedObject private var filmSettings: FilmPageSettings
     @AppStorage("photoCaptureMode") private var savedCaptureMode = PhotoCaptureMode.quality
     @AppStorage(PhotoCaptureMode.hdrPreferenceKey) private var hdrEnabled = PhotoCaptureMode.hdrEnabledByDefault
-    @AppStorage(AppAppearance.cameraKey) private var cameraAppearance = AppAppearance.automatic
     /// 曲线目录同时提供当前选择、默认曲线显隐及用户自定义曲线。
     @EnvironmentObject private var curveLibrary: FilmCurveLibrary
     /// Picker 候选列表里需要展示用户导入的自定义 LUT；CameraView 自己持有 @Query 直接喂给 strip。
     @Query(sort: \CustomLUT.createdAt, order: .reverse) private var customLUTs: [CustomLUT]
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorScheme) private var appColorScheme
+    @Environment(\.colorScheme) private var cameraColorScheme
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @StateObject private var cameraManager: CameraManager
+    @ObservedObject private var cameraManager: CameraManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ShutterFeedbackPreferences.animationKey) private var shutterAnimationEnabled = ShutterFeedbackPreferences.animationEnabledByDefault
     @AppStorage(ShutterFeedbackPreferences.soundKey) private var shutterSound = ShutterSoundMode.automatic
@@ -45,6 +61,7 @@ struct CameraView: View {
     @State private var isReviewingPhotos = false
     @State private var focusPoint: CGPoint? = nil
     @State private var showFocusIndicator = false
+    @State private var focusReticleRevision = 0
     /// tap+drag 手势状态：值为 nil 表示当前没有进行中的手势——onEnded 时清空。
     @State private var dragStartLocation: CGPoint? = nil
     /// 当前手势是否已进入"上下滑动调 EV"模式。一旦进入，后续移动只调 bias，不再切回对焦。
@@ -67,23 +84,21 @@ struct CameraView: View {
     @State private var gestureOrientation: UIDeviceOrientation = .portrait
     @GestureState private var previewGestureActive = false
 
-    init(source: FilmSource, filmSettings: FilmPageSettings? = nil) {
+    init(source: FilmSource, filmSettings: FilmPageSettings?, manager: CameraManager) {
         _source = State(initialValue: source)
         _filmSettings = ObservedObject(wrappedValue: filmSettings ?? .shared)
-        let manager = CameraManager()
-        _cameraManager = StateObject(wrappedValue: manager)
+        _cameraManager = ObservedObject(wrappedValue: manager)
         _coordinator = StateObject(wrappedValue: CameraCoordinator(camera: manager, pipeline: CapturePipeline.shared))
     }
 
     var body: some View {
         Group {
             if isIPad {
-                preparedCameraContent.overlay { iPadBackButton }
-                    .animation(.easeInOut(duration: 0.22), value: showFilmPicker)
+                cameraContent.overlay { iPadBackButton }
             } else {
-                IPhoneCameraPage(showsPicker: showFilmPicker,
-                    canHideTopBar: cameraManager.entryPreparation.isRevealed && cameraManager.readiness == .ready) {
-                    if !cameraManager.entryPreparation.coversContent {
+                IPhoneCameraPage(showsPicker: showFilmPicker, reduceMotion: reduceMotion,
+                    canHideTopBar: isCaptureInterfaceReady) {
+                    Group {
                         if showsPermissionControls {
                             permissionControls
                             Spacer(minLength: 0)
@@ -92,16 +107,13 @@ struct CameraView: View {
                         flashControl(compact: true)
                         colorControl(compact: true)
                     }
+                    .disabled(!isCaptureInterfaceReady)
+                    .animation(.easeOut(duration: 0.18), value: permissionControlCount)
                 } content: {
-                    preparedCameraContent
+                    cameraContent
                 }
             }
         }
-        .cameraButtonOnlyNavigation()
-        .ignoresSafeArea(.container, edges: isIPad ? .all : [])
-        .modifier(CameraColorScheme(scheme: cameraColorScheme))
-        .statusBarHidden()
-        .persistentSystemOverlays(.hidden)
         .onAppear {
             Diagnostics.start()
             let manager = cameraManager
@@ -129,8 +141,17 @@ struct CameraView: View {
         }
         .task(id: shutterExposure?.id) {
             guard let exposure = shutterExposure else { return }
-            do { try await Task.sleep(for: .seconds(ShutterExposure.lifetime)) }
-            catch { return }
+            do {
+                if exposure.waitsForLivePreview {
+                    let resumedAt = try await exposure.waitForLivePreview(from: cameraManager) {
+                        shutterExposure?.id == exposure.id && shutterExposure?.nativeExposureEnded == true
+                    }
+                    guard shutterExposure?.id == exposure.id else { return }
+                    shutterExposure?.previewResumedAt = resumedAt
+                }
+                let deadline = exposure.startedAt + ShutterExposure.lifetime
+                try await Task.sleep(for: .seconds(max(0, deadline - CACurrentMediaTime())))
+            } catch { return }
             if shutterExposure?.id == exposure.id { shutterExposure = nil }
         }
         .onChange(of: previewGestureActive) { _, active in
@@ -228,7 +249,7 @@ struct CameraView: View {
             guard let completion,
                   (lastPhotoThumbnail?.captureDate ?? .distantPast) <= completion.captureDate else { return }
             lastPhotoThumbnail = RecentPhotoThumbnail(id: completion.id,
-                image: completion.thumbnail, captureDate: completion.captureDate)
+                image: completion.thumbnail, captureDate: completion.captureDate, captureID: completion.captureID)
         }
         .onDisappear {
             shutterExposure = nil
@@ -274,19 +295,6 @@ struct CameraView: View {
         }
     }
 
-    private var preparedCameraContent: some View {
-        cameraContent
-            .allowsHitTesting(!cameraManager.entryPreparation.coversContent)
-            .accessibilityHidden(cameraManager.entryPreparation.coversContent)
-            .overlay {
-                if cameraManager.entryPreparation.coversContent {
-                    cameraPreparationScreen
-                        .ignoresSafeArea()
-                        .zIndex(100)
-                }
-            }
-    }
-
     private var cameraContent: some View {
         ZStack {
             cameraBackground.ignoresSafeArea()
@@ -298,11 +306,9 @@ struct CameraView: View {
                     iPhoneCameraContent
                 }
             }
-            .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
-            .allowsHitTesting(cameraManager.readiness == .ready && !coordinator.isShutterBusy)
-            .accessibilityHidden(cameraManager.readiness != .ready)
+            .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+            .allowsHitTesting(isCaptureInterfaceReady && !coordinator.isShutterBusy)
         }
-        .animation(.easeOut(duration: 0.22), value: cameraManager.readiness)
         .navigationBarTitleDisplayMode(.inline)
         .softScrollEdges()
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -314,13 +320,24 @@ struct CameraView: View {
                 } filmPicker: {
                     filmPickerControl
                 }
-                .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
-                .opacity(cameraManager.readiness == .ready ? 1 : 0.42)
-                .animation(.easeOut(duration: 0.2), value: cameraManager.readiness)
+                .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+                .opacity(isCaptureInterfaceReady ? 1 : 0.42)
+                .animation(.easeOut(duration: 0.2), value: isCaptureInterfaceReady)
             }
         }
         .modifier(CameraShutterTransition(exposure: isIPad ? nil : shutterExposure, image: shutterImage,
             viewfinderCorner: 12, badgeRotation: controlRotationAngle, reduceMotion: reduceMotion))
+        .accessibilityHidden(cameraManager.entryPreparation.failure != nil)
+        .overlay {
+            if let failure = cameraManager.entryPreparation.failure {
+                cameraPreparationError(failure).ignoresSafeArea().transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: cameraManager.entryPreparation.failure)
+    }
+
+    private var isCaptureInterfaceReady: Bool {
+        cameraManager.entryPreparation.isRevealed && cameraManager.readiness == .ready
     }
 
     private var shutterImage: UIImage? {
@@ -331,7 +348,6 @@ struct CameraView: View {
     }
 
     private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-    private var cameraColorScheme: ColorScheme { cameraAppearance.scheme ?? appColorScheme }
     private var cameraBackground: Color { cameraColorScheme == .light ? .white : .black }
     private var controlForeground: Color { CameraPalette.foreground(for: cameraColorScheme) }
     private var controlAccent: Color { CameraPalette.accent(for: cameraColorScheme) }
@@ -353,7 +369,9 @@ struct CameraView: View {
                 pickerHeight: IPadCameraLayoutGeometry.pickerHeight(for: sizeClass),
                 toolCount: iPadToolCount,
                 zoomCount: cameraManager.focalInfo.options.count)
-            CameraBackButton(hitSize: 52).position(layout.back)
+            CameraBackButton(hitSize: 52)
+                .position(layout.back)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: cameraManager.focalInfo.options.count)
         }
     }
 
@@ -388,21 +406,31 @@ struct CameraView: View {
                 filmSourcePicker
             }
         } overlays: { layout in
-            if colorControls.isVisible {
-                let frame = layout.adjustmentFrame(showsPicker: showFilmPicker)
-                whiteBalanceControls
-                    .frame(width: frame.width, height: frame.height)
-                    .position(x: frame.midX, y: frame.midY)
+            Group {
+                if colorControls.isVisible {
+                    let frame = layout.adjustmentFrame(showsPicker: showFilmPicker)
+                    whiteBalanceControls
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
+                        .transition(.opacity)
+                }
+                if showsExposureControl {
+                    exposureControl
+                        .position(layout.exposurePosition(showsColorControls: colorControls.isVisible, showsPicker: showFilmPicker))
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: colorControls.isVisible)
+                        .transition(.opacity)
+                }
             }
-            if abs(cameraManager.exposureBias) > 0.01 || isAdjustingExposure {
-                exposureControl.position(layout.exposurePosition(
-                    showsColorControls: colorControls.isVisible, showsPicker: showFilmPicker))
-            }
+            .animation(.easeOut(duration: 0.16), value: showsExposureControl)
+            .animation(.easeOut(duration: 0.16), value: colorControls.isVisible)
+
             if !layout.permissions.isEmpty {
                 permissionControls
                     .position(x: layout.permissions.midX, y: layout.permissions.midY)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.18), value: permissionControlCount)
     }
 
     private var iPadFocalLengthControl: some View {
@@ -410,7 +438,9 @@ struct CameraView: View {
             focalInfo: cameraManager.focalInfo,
             current: cameraManager.currentFocalLength,
             contentRotation: controlRotationAngle,
-            axis: .vertical
+            axis: .vertical,
+            isConfigured: !cameraManager.focalInfo.constituents.isEmpty,
+            reduceMotion: reduceMotion
         ) { option in
             cameraManager.hapticSoft.impactOccurred()
             cameraManager.setFocalLength(option)
@@ -418,12 +448,11 @@ struct CameraView: View {
     }
 
     private var viewfinder: some View {
-        let profile = preparedLUT?.profile ?? source.captureRenderProfile
         return GeometryReader { geometry in
             ZStack(alignment: .bottom) {
-                // Keep the preview mounted and opaque while the independent entry
-                // cover is visible, so Metal can obtain and render its first drawable.
-                Group {
+                // Mount the preview as soon as it can render a graded frame. Keep
+                // it opaque behind the iris so Metal can present its first drawable.
+                if let preparedLUT {
                     // 镜头切换过渡底衬：系统合成预览层（Apple 官方推荐的预览显示路径），
                     // 切镜头时拿到系统 crossfade 而非停帧。常态完全被上层 Metal 预览盖住
                     //（opacity 0）；镜头切换停顿的窗口内由 PreviewUnderlayBlender 把上层淡出、
@@ -438,13 +467,13 @@ struct CameraView: View {
                     RealtimePreviewView(
                         manager: cameraManager,
                         resourcesReady: cameraManager.entryPreparation.resourcesReady,
-                        lutCacheKey: preparedLUT?.texture.key ?? previewLUTKey,
-                        presentedLookKey: preparedLUT?.key ?? previewLUTKey,
-                        preparedLUT: preparedLUT?.texture,
+                        lutCacheKey: preparedLUT.texture.key,
+                        presentedLookKey: preparedLUT.key,
+                        preparedLUT: preparedLUT.texture,
                         lutIntensity: CameraCapturePolicy.defaultLUTIntensity,
-                        grain: profile.grain,
-                        optics: profile.optics,
-                        chromatic: profile.effectiveChromatic,
+                        grain: preparedLUT.profile.grain,
+                        optics: preparedLUT.profile.optics,
+                        chromatic: preparedLUT.profile.effectiveChromatic,
                         isContentVisible: !isReviewingPhotos
                     )
                         .id(entryRetryRevision)
@@ -455,6 +484,8 @@ struct CameraView: View {
 
                 if showFocusIndicator, let point = focusPoint {
                     FocusIndicatorView()
+                        .id(focusReticleRevision)
+                        .transition(.opacity)
                         .position(point)
                         .allowsHitTesting(false)
 
@@ -469,22 +500,35 @@ struct CameraView: View {
                     // 长轴始终沿用户视角竖直——controlRotationAngle 把内容旋转到用户上方为正。
                     // sunYOffset(bias>0) 在旋转后的局部坐标里 = "用户视角向上"，与上滑变亮的手势同向。
                     .rotationEffect(controlRotationAngle)
-                    .animation(.spring(duration: 0.35, bounce: 0.15), value: cameraManager.controlsOrientation)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
                     .position(sunRailPosition(focus: point, viewport: geometry.size))
                     .allowsHitTesting(false)
                 }
             }
             .overlay {
-                if !isIPad && colorControls.isVisible {
-                    whiteBalanceControls
+                Group {
+                    if !isIPad && colorControls.isVisible {
+                        whiteBalanceControls.transition(.opacity)
+                    }
                 }
+                .animation(.easeOut(duration: 0.16), value: colorControls.isVisible)
             }
             .overlay(alignment: .topLeading) {
-                if !isIPad && (abs(cameraManager.exposureBias) > 0.01 || isAdjustingExposure) {
-                    exposureControl
-                        .padding(.horizontal, 10)
-                        .padding(.top, colorControls.isVisible ? 64 : 10)
+                Group {
+                    if !isIPad && showsExposureControl {
+                        exposureControl
+                            .padding(.horizontal, 10)
+                            .padding(.top, colorControls.isVisible ? 64 : 10)
+                            .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: colorControls.isVisible)
+                            .transition(.opacity)
+                    }
                 }
+                .animation(.easeOut(duration: 0.16), value: showsExposureControl)
+            }
+            .overlay {
+                CameraEntryViewfinderCover(isOpen: cameraManager.entryPreparation.isPreviewRevealed,
+                    shutterAnimationEnabled: shutterAnimationEnabled)
+                    .clipShape(.rect(cornerRadius: isIPad ? 0 : 12))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -497,7 +541,9 @@ struct CameraView: View {
         FocalLengthStrip(
             focalInfo: cameraManager.focalInfo,
             current: cameraManager.currentFocalLength,
-            contentRotation: controlRotationAngle
+            contentRotation: controlRotationAngle,
+            isConfigured: !cameraManager.focalInfo.constituents.isEmpty,
+            reduceMotion: reduceMotion
         ) { option in
             cameraManager.hapticSoft.impactOccurred()
             cameraManager.setFocalLength(option)
@@ -585,15 +631,15 @@ struct CameraView: View {
                 .frame(width: size, height: size)
                 .overlay {
                     // 用描边标记胶片选择面板已展开。
-                    if showFilmPicker {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(controlAccent.opacity(0.85), lineWidth: 1.5)
-                    }
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(controlAccent.opacity(0.85), lineWidth: 1.5)
+                        .opacity(showFilmPicker ? 1 : 0)
+                        .animation(.easeOut(duration: 0.18), value: showFilmPicker)
                 }
                 .rotationEffect(controlRotationAngle)
-                .animation(.spring(duration: 0.35, bounce: 0.15), value: cameraManager.controlsOrientation)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ThumbnailButtonStyle())
         .accessibilityIdentifier("camera.film_picker")
         .accessibilityLabel(Text("Switch film"))
         .accessibilityHint(showFilmPicker ? Text("Tap to close film picker") : Text("Tap to pick another film"))
@@ -605,15 +651,18 @@ struct CameraView: View {
             cameraManager.toggleFlashMode()
         } label: {
             Image(systemName: cameraManager.flashMode == .on ? "bolt.fill" : "bolt.slash.fill")
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                 .foregroundStyle(tint)
+                .animation(.easeOut(duration: 0.18), value: cameraManager.flashMode)
                 .rotationEffect(controlRotationAngle)
-                .animation(.spring(duration: 0.35, bounce: 0.15), value: cameraManager.controlsOrientation)
-                .cameraTool(compact: compact)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
+                .cameraTool(compact: compact, interactive: true)
                 .contentShape(.circle)
         }
         .tint(tint)
         .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
-        .opacity(cameraManager.readiness == .ready ? 1 : 0.45)
+        .opacity(isCaptureInterfaceReady ? 1 : 0.45)
+        .animation(.easeOut(duration: 0.18), value: isCaptureInterfaceReady)
         .accessibilityLabel(cameraManager.flashMode == .on ? Text("Flash on") : Text("Flash off"))
         .accessibilityHint("Toggle flash")
     }
@@ -629,9 +678,10 @@ struct CameraView: View {
         } label: {
             Image(systemName: "drop.halffull")
                 .foregroundStyle(tint)
+                .animation(.easeOut(duration: 0.18), value: colorControls.isVisible)
                 .rotationEffect(controlRotationAngle)
-                .animation(.spring(duration: 0.35, bounce: 0.15), value: cameraManager.controlsOrientation)
-                .cameraTool(compact: compact)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
+                .cameraTool(compact: compact, interactive: true)
                 .contentShape(.circle)
         }
         .buttonBorderShape(.circle)
@@ -642,6 +692,8 @@ struct CameraView: View {
         .accessibilityAddTraits(colorControls.isVisible ? [.isSelected] : [])
         .accessibilityIdentifier("camera.white_balance.toggle")
     }
+
+    private var showsExposureControl: Bool { abs(cameraManager.exposureBias) > 0.01 || isAdjustingExposure }
 
     private var exposureControl: some View {
         ExposureCompensationControl(bias: cameraManager.exposureBias, setBias: cameraManager.setExposureBias)
@@ -706,15 +758,18 @@ struct CameraView: View {
             savedCaptureMode = live ? .livePhoto : .quality
         } label: {
             Image(systemName: wantsLiveCapture ? "livephoto" : "livephoto.slash")
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                 .foregroundStyle(tint)
+                .animation(.easeOut(duration: 0.18), value: wantsLiveCapture)
                 .rotationEffect(controlRotationAngle)
-                .animation(.spring(duration: 0.35, bounce: 0.15), value: cameraManager.controlsOrientation)
-                .cameraTool(compact: compact)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
+                .cameraTool(compact: compact, interactive: true)
                 .contentShape(.circle)
         }
         .tint(tint)
         .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
-        .opacity(cameraManager.readiness == .ready ? 1 : 0.45)
+        .opacity(isCaptureInterfaceReady ? 1 : 0.45)
+        .animation(.easeOut(duration: 0.18), value: isCaptureInterfaceReady)
         .accessibilityIdentifier("camera.live_photo")
         .accessibilityLabel(wantsLiveCapture ? Text("Live Photo on") : Text("Live Photo off"))
         .accessibilityHint("Toggle Live Photo")
@@ -758,7 +813,7 @@ struct CameraView: View {
         .accessibilityLabel(Text(label))
         .accessibilityHint(Text(hint))
 
-        return button.cameraControlSurface()
+        return button.cameraControlSurface(interactive: true)
     }
 
     private var selectedCurve: FilmCurve { curveLibrary.selectedCurve }
@@ -772,38 +827,28 @@ struct CameraView: View {
         LivePhotoEncoderConfiguration.isSupported ? 4 : 3
     }
 
-    @ViewBuilder
-    private var cameraPreparationScreen: some View {
-        if let failure = cameraManager.entryPreparation.failure {
-            PreparationErrorScreen(
-                title: cameraPreparationTitle,
-                systemImage: "camera.viewfinder",
-                message: failure == .permissionDenied
-                    ? String(localized: "Allow camera access in Settings.") : nil,
-                actionTitle: failure == .permissionDenied ? "Open Settings" : "Retry",
-                actionIcon: failure == .permissionDenied ? "arrow.up.forward" : "arrow.clockwise",
-                onAction: {
-                    if failure == .permissionDenied { openAppSettings() }
-                    else { retryCameraEntry() }
-                }
-            )
-        } else {
-            // Keep unprepared controls covered without adding a loading screen to camera entry.
-            cameraBackground
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Preparing camera")
-                .accessibilityIdentifier("preparation_screen")
-        }
+    private func cameraPreparationError(_ failure: CameraEntryPreparation.Failure) -> some View {
+        PreparationErrorScreen(
+            title: cameraPreparationTitle(failure),
+            systemImage: "camera.viewfinder",
+            message: failure == .permissionDenied
+                ? String(localized: "Allow camera access in Settings.") : nil,
+            actionTitle: failure == .permissionDenied ? "Open Settings" : "Retry",
+            actionIcon: failure == .permissionDenied ? "arrow.up.forward" : "arrow.clockwise",
+            onAction: {
+                if failure == .permissionDenied { openAppSettings() }
+                else { retryCameraEntry() }
+            }
+        )
     }
 
-    private var cameraPreparationTitle: LocalizedStringKey {
-        switch cameraManager.entryPreparation.failure {
+    private func cameraPreparationTitle(_ failure: CameraEntryPreparation.Failure) -> LocalizedStringKey {
+        switch failure {
         case .permissionDenied: "Camera access required"
         case .cameraUnavailable: "Camera unavailable"
         case .filmUnavailable: "Film unavailable"
         case .previewUnavailable: "Preview unavailable"
         case .timedOut: "Camera timed out"
-        case nil: "Preparing camera"
         }
     }
 
@@ -846,7 +891,6 @@ struct CameraView: View {
                 hdrFormat: hdrFormat)
         }
         await coordinator.capture(selection: selection, currentLookKey: { previewLUTKey },
-            previewMaxPixel: !shutterAnimationEnabled || reduceMotion ? CapturePreviewRenderer.badgePixel : CapturePreviewRenderer.maximumPixel,
             isSceneActive: { scenePhase == .active }, onAccepted: {
                 shutterPressed = true
                 cameraManager.hapticMedium.impactOccurred()
@@ -856,7 +900,9 @@ struct CameraView: View {
                 }
             }, onWillCapture: { id in
                 guard shutterAnimationEnabled, !isReviewingPhotos else { return }
-                shutterExposure = ShutterExposure(id: id)
+                shutterExposure = ShutterExposure(id: id, waitsForLivePreview: !reduceMotion)
+            }, onExposureComplete: { id in
+                if shutterExposure?.id == id { shutterExposure?.nativeExposureEnded = true }
             })
     }
 
@@ -877,9 +923,8 @@ struct CameraView: View {
     private func showFocusReticle(at location: CGPoint) {
         cameraManager.hapticLight.impactOccurred()
         focusPoint = location
-        withAnimation(.easeOut(duration: 0.15)) {
-            showFocusIndicator = true
-        }
+        focusReticleRevision += 1
+        showFocusIndicator = true
     }
 
     /// Map the visible point through the current preview rotation before focus/AE.
@@ -892,9 +937,10 @@ struct CameraView: View {
     /// 3.5s 后若 focus 已不再 locked（focusHoldTimer 已过期）则淡出 reticle。
     /// 检查 isFocusLocked 是为了让连续多次 tap 期间 reticle 始终可见——只在最后一次过期才消失。
     private func scheduleHideFocusReticle() {
+        let revision = focusReticleRevision
         Task {
             try? await Task.sleep(for: .seconds(3.5))
-            if !cameraManager.isFocusLocked {
+            if focusReticleRevision == revision, !cameraManager.isFocusLocked {
                 withAnimation(.easeOut(duration: 0.3)) {
                     showFocusIndicator = false
                 }

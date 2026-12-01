@@ -60,7 +60,7 @@ final class CameraShutterTransitionTests: XCTestCase {
         }
     }
 
-    func testPreviewHasTimeToReadWhenRenderingOrLayoutIsLate() throws {
+    func testFlightStartsAfterTheIrisClearsEvenWhenTheImageOrLayoutIsLate() throws {
         let image = try sample()
         let shot = ShutterExposure(id: UUID())
         let source = CGRect(x: 0, y: 40, width: 320, height: 426)
@@ -76,7 +76,7 @@ final class CameraShutterTransitionTests: XCTestCase {
             let photo = try XCTUnwrap(view.layer.sublayers?.first)
             let flight = try XCTUnwrap(photo.animation(forKey: "flight"))
             let start = photo.convertTime(shot.startedAt, from: nil)
-            XCTAssertGreaterThanOrEqual(flight.beginTime - start, max(mount + 0.68, delivery + 0.05) + 0.219)
+            XCTAssertEqual(flight.beginTime - start, max(mount + ShutterIrisTiming.duration, delivery), accuracy: 0.001)
             XCTAssertLessThanOrEqual(flight.beginTime - start + flight.duration, ShutterExposure.lifetime)
 
             let next = ShutterExposure(id: UUID(), startedAt: shot.startedAt + delivery + 0.1)
@@ -85,6 +85,36 @@ final class CameraShutterTransitionTests: XCTestCase {
             XCTAssertNil(photo.animation(forKey: "flight"))
             XCTAssertNil(photo.contents)
         }
+    }
+
+    func testShutterWaitsForLivePreviewBeforeOpeningAndStartingTheFlight() throws {
+        let image = try sample()
+        var shot = ShutterExposure(id: UUID(), waitsForLivePreview: true)
+        let source = CGRect(x: 0, y: 40, width: 320, height: 426)
+        let badge = CGRect(x: 16, y: 530, width: 46, height: 46)
+        let view = ShutterTransitionView()
+        func show(at offset: TimeInterval) {
+            view.present(shot, image: image, viewport: source, badge: badge, corner: 12,
+                rotation: 0, reduceMotion: false, style: .dark, at: shot.startedAt + offset)
+        }
+        show(at: 0)
+        let photo = try XCTUnwrap(view.layer.sublayers?.first)
+        let blade = try XCTUnwrap(view.layer.sublayers?.last?.sublayers?.first?.sublayers?.first?.mask as? CAShapeLayer)
+        let closing = try XCTUnwrap(blade.animation(forKey: "path"))
+        XCTAssertEqual(closing.duration, ShutterIrisTiming.closing)
+        show(at: 0.50)
+        XCTAssertNil(photo.animation(forKey: "flight"))
+        let closed = AperturePose.closed.outline(for: 0, in: source.size)
+        XCTAssertEqual(blade.path, closed.face)
+
+        let resumedAt = shot.startedAt + 0.57
+        shot.previewResumedAt = resumedAt
+        show(at: 0.57)
+        let opening = try XCTUnwrap(blade.animation(forKey: "path") as? CAKeyframeAnimation)
+        XCTAssertEqual(blade.convertTime(opening.beginTime, to: nil), resumedAt, accuracy: 0.001)
+        XCTAssertEqual(opening.duration, ShutterIrisTiming.opening)
+        let flight = try XCTUnwrap(photo.animation(forKey: "flight"))
+        XCTAssertEqual(photo.convertTime(flight.beginTime, to: nil), resumedAt + opening.duration, accuracy: 0.001)
     }
 
     func testFlightInDarkCameraWithLightAppAppearance() async throws {
@@ -121,7 +151,7 @@ final class CameraShutterTransitionTests: XCTestCase {
         let center = CGPoint(x: source.width / 2 + 1, y: source.height / 2 + 2)
         var delivered = false
         var closed = [TimeInterval]()
-        var held = [TimeInterval]()
+        var coveredByStill = false
         var travelling = [TimeInterval]()
         var reachedBadge = false
         while CACurrentMediaTime() - shot.startedAt < 1.65 {
@@ -133,13 +163,14 @@ final class CameraShutterTransitionTests: XCTestCase {
             if blades.contains(where: { $0.presentation()?.path?.contains(center) == true }) {
                 closed.append(time)
             }
-            if let frame = photo.presentation(), frame.opacity > 0.5 {
-                if time >= ShutterIrisTiming.duration, abs(frame.bounds.width - source.width) < 1 {
-                    held.append(time)
-                } else if frame.bounds.width < source.width - 1, frame.bounds.width > target.width + 2 {
-                    travelling.append(time)
+            if let frame = photo.presentation(), frame.opacity > 0.05 {
+                if frame.opacity > 0.5 {
+                    coveredByStill = coveredByStill || frame.bounds.width >= source.width - 1
+                    if frame.bounds.width > target.width + 2 {
+                        travelling.append(time)
+                    }
                 }
-                if abs(frame.position.x - target.midX) < 2, abs(frame.position.y - target.midY) < 2 {
+                if target.insetBy(dx: 16, dy: 16).contains(frame.position) {
                     reachedBadge = true
                 }
             }
@@ -148,11 +179,12 @@ final class CameraShutterTransitionTests: XCTestCase {
         func span(_ observations: [TimeInterval]) -> TimeInterval {
             (observations.last ?? 0) - (observations.first ?? 0)
         }
-        XCTAssertGreaterThan(span(closed), 0.08)
-        XCTAssertGreaterThan(span(held), 0.16)
-        XCTAssertGreaterThan(span(travelling), 0.35)
+        XCTAssertGreaterThan(span(closed), 0.02)
+        XCTAssertFalse(coveredByStill)
+        XCTAssertGreaterThan(span(travelling), 0.18)
         XCTAssertTrue(reachedBadge)
-        print("shutter_visible_phases closed_ms=\(Int(span(closed) * 1000)) held_ms=\(Int(span(held) * 1000)) travel_ms=\(Int(span(travelling) * 1000))")
+        XCTAssertEqual(photo.position, CGPoint(x: target.midX, y: target.midY))
+        print("shutter_visible_phases closed_ms=\(Int(span(closed) * 1000)) travel_ms=\(Int(span(travelling) * 1000))")
     }
 
     private func checkPhoneTransition(scheme: ColorScheme) async throws {
@@ -211,14 +243,12 @@ final class CameraShutterTransitionTests: XCTestCase {
             CATransaction.flush()
             try await Task.sleep(for: .milliseconds(45))
             let frame = try XCTUnwrap(photo.presentation())
-            if index == 20 {
-                XCTAssertEqual(frame.opacity, 1, accuracy: 0.01)
-                XCTAssertEqual(frame.bounds.width, viewport.width, accuracy: 1)
+            if frame.opacity > 0.01 {
+                XCTAssertLessThanOrEqual(frame.bounds.width, viewport.width * 0.38 + 1)
             }
-            if index == 29 {
+            if index == 13 {
                 XCTAssertGreaterThan(frame.opacity, 0.9)
                 XCTAssertGreaterThan(frame.bounds.width, photo.bounds.width)
-                XCTAssertLessThan(frame.bounds.width, viewport.width)
                 XCTAssertGreaterThan(frame.position.y, viewport.midY)
             }
             let screenshot = renderer.image { _ in

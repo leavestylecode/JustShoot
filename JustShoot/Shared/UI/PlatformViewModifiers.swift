@@ -28,6 +28,8 @@ enum AppSurfaceMaterial: ShapeStyle {
 
 @available(iOS 26.0, *)
 private struct AppGlassSurface<S: InsettableShape>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
     let shape: S
@@ -35,7 +37,7 @@ private struct AppGlassSurface<S: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .glassEffect(reduceTransparency ? .identity : .regular.interactive(interactive), in: shape)
+            .glassEffect(reduceTransparency ? .identity : .regular.interactive(interactive && isEnabled && !reduceMotion), in: shape)
             .clipShape(shape)
             .background {
                 if reduceTransparency {
@@ -83,11 +85,20 @@ extension View {
     }
 
     @ViewBuilder
-    func cameraControlSurface() -> some View {
+    func cameraControlSurface(interactive: Bool = false) -> some View {
         if #available(iOS 26.0, *) {
-            modifier(AppGlassSurface(shape: Capsule(), interactive: false))
+            modifier(AppGlassSurface(shape: Capsule(), interactive: interactive))
         } else {
             legacyGlassSurface(Capsule(), material: .ultraThin)
+        }
+    }
+
+    @ViewBuilder
+    func cameraGlassGroup(spacing: CGFloat) -> some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { self }
+        } else {
+            self
         }
     }
 

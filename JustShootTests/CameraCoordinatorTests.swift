@@ -36,6 +36,7 @@ private final class CaptureCameraStub: CameraCaptureControlling {
         entryPreparation.begin(generation: 1)
         entryPreparation.preparedDevice(generation: 1, completedAt: 0)
         entryPreparation.preparedResources(generation: 1)
+        entryPreparation.preparedCaptureResources(generation: 1)
         entryPreparation.preparedPhotoTemplate(generation: 1)
         entryPreparation.preparedAudio(generation: 1)
         entryPreparation.updateReadiness(generation: 1, session: true, preview: true, capture: true, pipeline: true)

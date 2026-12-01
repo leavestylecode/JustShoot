@@ -14,6 +14,155 @@ import AVFoundation
 /// Ordinary test runs never capture. Use a stationary, textured subject for framing.
 final class PhysicalCameraPipelineTests: XCTestCase {
     @MainActor
+    func testCameraEntryRevealsThePresentedFilmFrameWithoutTakingAPhoto() async throws {
+        guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_CAMERA_ENTRY"] == "1" else {
+            throw XCTSkip("Enable live viewfinder validation on an authorized physical device")
+        }
+        #if targetEnvironment(simulator)
+        throw XCTSkip("A physical camera is required")
+        #else
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "Camera permission must already be authorized")
+        try XCTSkipUnless(PHPhotoLibrary.authorizationStatus(for: .readWrite) != .notDetermined
+            && CLLocationManager().authorizationStatus != .notDetermined,
+            "Set Photos and location permissions before running without prompts")
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let source = FilmSource.preset(.fujiProvia100F)
+        let key = "camera-entry-validation"
+        let lut = try await FilmCapturePreparation.shared.displayLUT(source: source, curve: .builtIn(.none))
+        let texture = try await PreviewLUTTextureCache.shared.prepare(key: key, lut: lut)
+        defer {
+            window.isHidden = true
+            previous?.makeKey()
+        }
+        for attempt in 1...2 {
+            let camera = CameraManager()
+            window.rootViewController = UIHostingController(rootView: ValidationViewfinder(camera: camera,
+                key: key, texture: texture, profile: source.captureRenderProfile, showsEntryCover: true))
+            window.makeKeyAndVisible()
+            defer {
+                camera.stopSession()
+                window.rootViewController = nil
+            }
+            XCTAssertTrue(camera.entryPreparation.coversContent)
+            camera.setPhotoCaptureMode(.quality, sound: false)
+            camera.updateEntryLUT(expectedKey: key, preparedKey: key)
+            // Leave the capture pipeline pending so this exercises its independent gate.
+            let requestedAt = ProcessInfo.processInfo.systemUptime
+            camera.requestCameraPermission()
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !camera.entryPreparation.isPreviewRevealed, camera.entryPreparation.failure == nil,
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(camera.entryPreparation.isPreviewRevealed, camera.entryPreparation.pendingRequirements)
+            XCTAssertFalse(camera.entryPreparation.isRevealed)
+            XCTAssertNil(camera.beginCaptureAdmission())
+            print("camera_entry_validation attempt=\(attempt) first_presented_frame_ms=\(Diagnostics.milliseconds(since: requestedAt))")
+            if #available(iOS 18.0, *), let session = camera.session, session.supportsControls {
+                while session.controlsDelegate == nil, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertNotNil(session.controlsDelegate)
+                XCTAssertFalse(session.controls.isEmpty)
+            }
+
+            if attempt == 2, let ultraWide = camera.focalInfo.ultraWideConstituent,
+               let wideOption = camera.focalInfo.options.first(where: { $0.mm == ultraWide.nativeMm }) {
+                let original = camera.currentFocalLength
+                camera.updateEntryPipelineReady(true)
+                for target in [wideOption, original] where target != camera.currentFocalLength {
+                    let selectedAt = ProcessInfo.processInfo.systemUptime
+                    camera.setFocalLength(target)
+                    XCTAssertEqual(camera.currentFocalLength, target)
+                    let settledDeadline = ContinuousClock.now + .seconds(8)
+                    while camera.capturePreview(lutKey: key) == nil, ContinuousClock.now < settledDeadline {
+                        try await Task.sleep(for: .milliseconds(20))
+                    }
+                    XCTAssertNotNil(camera.capturePreview(lutKey: key), "A graded frame for \(target.mm)mm must reach the preview")
+                    print("camera_focal_validation focal_mm=\(target.rawValue) capturable_preview_ms=\(Diagnostics.milliseconds(since: selectedAt))")
+                }
+            }
+        }
+        #endif
+    }
+
+    @MainActor
+    func testHDREntryKeepsDeliveringPreviewAcrossRepeatedNavigation() async throws {
+        guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_CAMERA_ENTRY"] == "1" else {
+            throw XCTSkip("Enable live viewfinder validation on an authorized physical device")
+        }
+        #if targetEnvironment(simulator)
+        throw XCTSkip("A physical camera is required")
+        #else
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+            && PHPhotoLibrary.authorizationStatus(for: .readWrite) != .notDetermined
+            && CLLocationManager().authorizationStatus != .notDetermined, "Set permissions before running without prompts")
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        let source = FilmSource.preset(.kodakPortra400)
+        let key = "hdr-camera-entry-regression"
+        let lut = try await FilmCapturePreparation.shared.displayLUT(source: source, curve: .builtIn(.crossProcess))
+        let texture = try await PreviewLUTTextureCache.shared.prepare(key: key, lut: lut)
+
+        for attempt in 1...4 {
+            let camera = CameraManager()
+            let start = ProcessInfo.processInfo.systemUptime
+            window.rootViewController = UIHostingController(rootView: ValidationViewfinder(camera: camera,
+                key: key, texture: texture, profile: source.captureRenderProfile, showsEntryCover: true)
+                .onDisappear { camera.stopSession() })
+            window.makeKeyAndVisible()
+            defer {
+                window.rootViewController = nil
+                if camera.readiness != .idle { camera.stopSession() }
+            }
+            camera.setPhotoCaptureMode(.hdr, sound: false)
+            camera.updateEntryPipelineReady(true)
+            camera.updateEntryLUT(expectedKey: key, preparedKey: key)
+            camera.requestCameraPermission()
+
+            let entryDeadline = ContinuousClock.now + .seconds(8)
+            while !camera.entryPreparation.isRevealed, camera.entryPreparation.failure == nil,
+                  ContinuousClock.now < entryDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(camera.entryPreparation.isRevealed, camera.entryPreparation.pendingRequirements)
+            let entryMS = Diagnostics.milliseconds(since: start)
+            let frameAtEntry = camera.previewHealth().frameID
+            let sampleUntil = ContinuousClock.now + .milliseconds(attempt == 1 ? 2_500 : 600)
+            var maxFrameAge: TimeInterval = 0
+            var maxMainGap: TimeInterval = 0
+            var lastSample = ProcessInfo.processInfo.systemUptime
+            repeat {
+                try await Task.sleep(for: .milliseconds(30))
+                let now = ProcessInfo.processInfo.systemUptime
+                maxMainGap = max(maxMainGap, now - lastSample)
+                lastSample = now
+                if let frameAt = camera.previewHealth().lastFrameAt {
+                    maxFrameAge = max(maxFrameAge, now - frameAt)
+                }
+            } while ContinuousClock.now < sampleUntil
+            XCTAssertGreaterThan(camera.previewHealth().frameID, frameAtEntry + 4)
+            XCTAssertLessThan(maxFrameAge, 0.5)
+            XCTAssertLessThan(maxMainGap, 0.5)
+            let closingAt = ProcessInfo.processInfo.systemUptime
+            window.rootViewController = nil
+            let unmountMS = (ProcessInfo.processInfo.systemUptime - closingAt) * 1_000
+            try await Task.sleep(for: .milliseconds(40))
+            let closeMS = (ProcessInfo.processInfo.systemUptime - closingAt) * 1_000
+            print("hdr_camera_navigation attempt=\(attempt) entry_ms=\(entryMS) max_frame_age_ms=\(maxFrameAge * 1_000) max_main_gap_ms=\(maxMainGap * 1_000) unmount_ms=\(unmountMS) close_probe_ms=\(closeMS)")
+            XCTAssertLessThan(unmountMS, 100)
+            XCTAssertLessThan(closeMS, 200)
+        }
+        #endif
+    }
+
+    @MainActor
     func testHDRPreferenceCapabilityOnDevice() async throws {
         #if targetEnvironment(simulator)
         let expected = false
@@ -85,22 +234,39 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         let viewport = CameraFraming.centeredCrop(in: overlay.bounds, aspect: camera.previewAspectRatio)
         let badge = CGRect(x: viewport.minX, y: viewport.maxY - 46, width: 46, height: 46)
         var exposure: ShutterExposure?
+        var resumeTask: Task<Void, any Error>?
+        defer { resumeTask?.cancel() }
         var nativeFinished = false
         var previewDelay: TimeInterval?
+        var previewImage: UIImage?
+        var reopeningFrameAge: TimeInterval?
+        func present() {
+            guard let exposure else { return }
+            overlay.present(exposure, image: previewImage, viewport: viewport, badge: badge,
+                corner: 12, rotation: 0, reduceMotion: false, style: overlay.traitCollection.userInterfaceStyle)
+        }
         let observation = pipeline.$lastPreview.compactMap { $0 }.sink { preview in
             guard let exposure, preview.id == exposure.id else { return }
             previewDelay = CACurrentMediaTime() - exposure.startedAt
-            overlay.present(exposure, image: preview.image, viewport: viewport, badge: badge,
-                corner: 12, rotation: 0, reduceMotion: false, style: overlay.traitCollection.userInterfaceStyle)
+            previewImage = preview.image
+            present()
         }
         defer { observation.cancel() }
         camera.capturePhoto(admission: token, previewFrame: frame, onWillCapture: {
-            let moment = ShutterExposure(id: token.id)
+            let moment = ShutterExposure(id: token.id, waitsForLivePreview: true)
             exposure = moment
-            overlay.present(moment, image: nil, viewport: viewport, badge: badge,
-                corner: 12, rotation: 0, reduceMotion: false, style: overlay.traitCollection.userInterfaceStyle)
+            present()
+            resumeTask = Task { @MainActor in
+                let resumedAt = try await moment.waitForLivePreview(from: camera) {
+                    exposure?.nativeExposureEnded == true
+                }
+                reopeningFrameAge = camera.previewFrames.presentedFrame.map { resumedAt - $0.capturedAt }
+                exposure?.previewResumedAt = resumedAt
+                present()
+            }
         }, onExposureComplete: {
-            pipeline.preparePreview(frame, recipe: recipe, lut: lut, maxPixel: CapturePreviewRenderer.maximumPixel)
+            exposure?.nativeExposureEnded = true
+            pipeline.preparePreview(frame, recipe: recipe, lut: lut)
         }) { result in
             if case let .failure(error) = result { XCTFail("Native shutter failed: \(error)") }
             nativeFinished = true
@@ -108,18 +274,40 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         // Sample the presentation layer while the native delivery completes independently.
         let timeout = ContinuousClock.now + .seconds(15)
         var observedFlight = false
+        var inputAge: TimeInterval = 0
+        var presentedAge: TimeInterval = 0
+        var mainGap: TimeInterval = 0
+        var finderCovered = false
+        var latestPoll = ProcessInfo.processInfo.systemUptime
         while ContinuousClock.now < timeout {
-            if let photo = overlay.layer.sublayers?.first?.presentation(),
-               photo.opacity > 0.8, photo.bounds.width > badge.width + 1,
-               photo.bounds.width < viewport.width - 1 { observedFlight = true }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let exposure, CACurrentMediaTime() - exposure.startedAt < 2 {
+                mainGap = max(mainGap, now - latestPoll)
+                if let last = camera.previewHealth().lastFrameAt { inputAge = max(inputAge, now - last) }
+                if let last = camera.previewFrames.presentedFrame?.presentedAt { presentedAge = max(presentedAge, now - last) }
+            }
+            latestPoll = now
+            if let photo = overlay.layer.sublayers?.first?.presentation(), photo.opacity > 0.8 {
+                finderCovered = finderCovered || photo.bounds.width >= viewport.width - 1
+                if photo.bounds.width > badge.width + 1, photo.bounds.width < viewport.width - 1 {
+                    observedFlight = true
+                }
+            }
             if nativeFinished, let exposure, CACurrentMediaTime() - exposure.startedAt > ShutterExposure.lifetime { break }
             try await Task.sleep(for: .milliseconds(12))
         }
         XCTAssertTrue(nativeFinished)
         XCTAssertTrue(observedFlight)
+        XCTAssertFalse(finderCovered)
         let delay = try XCTUnwrap(previewDelay)
+        let shot = try XCTUnwrap(exposure)
+        let reopeningDelay = try XCTUnwrap(shot.previewResumedAt) - shot.startedAt
+        let reopeningAge = try XCTUnwrap(reopeningFrameAge)
         XCTAssertLessThan(delay, ShutterExposure.latestPreviewDelay)
+        XCTAssertGreaterThanOrEqual(reopeningDelay, ShutterIrisTiming.closing + ShutterIrisTiming.closed)
+        XCTAssertLessThan(reopeningDelay, ShutterExposure.maximumPreviewWait + 0.1)
         print("physical_shutter_transition preview_after_exposure_ms=\(Int(delay * 1_000)) flight_observed=\(observedFlight)")
+        print("physical_shutter_preview input_age_ms=\(inputAge * 1_000) presented_age_ms=\(presentedAge * 1_000) main_gap_ms=\(mainGap * 1_000) finder_covered_by_still=\(finderCovered) reopen_after_exposure_ms=\(reopeningDelay * 1_000) reopened_frame_age_ms=\(reopeningAge * 1_000)")
         #endif
     }
 
@@ -555,7 +743,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                 var configured = false
                 while Date() < deadline {
                     if camera.isCaptureAvailable,
-                       let video = camera.session.outputs.compactMap({ $0 as? AVCaptureVideoDataOutput }).first,
+                       let video = camera.session?.outputs.compactMap({ $0 as? AVCaptureVideoDataOutput }).first,
                        !video.automaticallyConfiguresOutputBufferDimensions,
                        camera.livePhotoCaptureState.canCapture == expectsLive {
                         configured = true
@@ -564,7 +752,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(50))
                 }
                 XCTAssertTrue(configured, "cold_live=\(startsLive) requested_live=\(live) state=\(camera.livePhotoCaptureState)")
-                let video = try XCTUnwrap(camera.session.outputs.compactMap { $0 as? AVCaptureVideoDataOutput }.first)
+                let video = try XCTUnwrap(camera.session?.outputs.compactMap { $0 as? AVCaptureVideoDataOutput }.first)
                 XCTAssertFalse(video.deliversPreviewSizedOutputBuffers)
                 XCTAssertFalse(expectsLive && camera.usesDeferredPhotoDelivery)
                 XCTAssertEqual(camera.livePhotoCaptureState.canCapture, expectsLive)
@@ -1136,6 +1324,7 @@ private struct ValidationViewfinder: View {
     let profile: FilmRenderProfile
     var pipeline: CapturePipeline?
     var container: ModelContainer?
+    var showsEntryCover = false
 
     var body: some View {
         ZStack {
@@ -1146,6 +1335,11 @@ private struct ValidationViewfinder: View {
         }
             .aspectRatio(camera.previewAspectRatio, contentMode: .fit)
             .background(.black)
+        .overlay {
+            if showsEntryCover {
+                CameraEntryViewfinderCover(isOpen: camera.entryPreparation.isPreviewRevealed, shutterAnimationEnabled: true)
+            }
+        }
             .overlay(alignment: .bottomLeading) {
                 if let pipeline, let container {
                     ValidationBadge(pipeline: pipeline).modelContainer(container)

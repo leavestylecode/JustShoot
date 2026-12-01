@@ -243,6 +243,85 @@ final class CameraPickerLayoutTests: XCTestCase {
         XCTAssertEqual(try displayedFrame(shutter), fixedShutter)
     }
 
+    func testFocalSelectionMovesAcrossFramesAndReservesItsRowWhilePreparing() async throws {
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        let options = [13, 24, 35, 50, 100, 200].map { FocalLengthOption($0) }
+        let focalInfo = DeviceFocalInfo(options: options, constituents: [], primaryNativeMm: 24)
+        let state = FocalMotionState(current: options[0])
+        let context = CIContext()
+
+        func fixture(reduceMotion: Bool, direction: LayoutDirection) -> some View {
+            FocalMotionFixture(state: state, focalInfo: focalInfo, reduceMotion: reduceMotion)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
+                .environment(\.colorScheme, .dark)
+                .environment(\.layoutDirection, direction)
+        }
+
+        let host = UIHostingController(rootView: fixture(reduceMotion: false, direction: .leftToRight))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        try await Task.sleep(for: .milliseconds(100))
+        let initialRow = try XCTUnwrap(state.row)
+        XCTAssertGreaterThan(initialRow.height, 30)
+        state.isConfigured = true
+        try await Task.sleep(for: .milliseconds(300))
+        let row = try XCTUnwrap(state.row)
+        XCTAssertEqual(row.height, initialRow.height)
+        XCTAssertEqual(row.midY, initialRow.midY)
+
+        func indicatorCenter() throws -> CGFloat {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: false)
+            }
+            let raster = try XCTUnwrap(CIImage(image: image))
+            let width = Int(raster.extent.width)
+            var pixels = [UInt8](repeating: 0, count: width * 4)
+            let line = CGRect(x: 0, y: raster.extent.height - floor(row.midY + 9) - 1,
+                width: CGFloat(width), height: 1)
+            context.render(raster, toBitmap: &pixels, rowBytes: pixels.count, bounds: line,
+                format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            let yellow = (0..<width).filter { x in
+                Int(pixels[x * 4]) - Int(pixels[x * 4 + 2]) > 20
+            }
+            XCTAssertGreaterThan(yellow.count, 6)
+            return CGFloat(try XCTUnwrap(yellow.first) + XCTUnwrap(yellow.last)) / 2
+        }
+
+        let leading = try indicatorCenter()
+        let trailing = row.midX * 2 - leading
+        XCTAssertGreaterThan(trailing - leading, 100)
+        state.current = options[5]
+        var intermediate: CGFloat?
+        let deadline = ContinuousClock.now + .seconds(1)
+        repeat {
+            try await Task.sleep(for: .milliseconds(12))
+            let center = try indicatorCenter()
+            if center > leading + 8, center < trailing - 8 {
+                intermediate = center
+                break
+            }
+        } while ContinuousClock.now < deadline
+        let reversingFrom = try XCTUnwrap(intermediate, "The selection skipped its intermediate positions")
+        state.current = options[0]
+        try await Task.sleep(for: .milliseconds(16))
+        XCTAssertLessThan(try indicatorCenter(), reversingFrom + (trailing - leading) / 2)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(try indicatorCenter(), leading, accuracy: 2)
+
+        host.rootView = fixture(reduceMotion: true, direction: .rightToLeft)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try indicatorCenter(), trailing, accuracy: 2)
+        state.current = options[5]
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(try indicatorCenter(), leading, accuracy: 2)
+    }
+
     func testPickerOpensAtCurrentCurveAndFilm() async throws {
         let scene = try await TestWindowScene.foreground()
         let previous = scene.windows.first { $0.isKeyWindow }
@@ -394,4 +473,26 @@ private struct PickerMotionProbe: UIViewRepresentable {
     let view: UIView
     func makeUIView(context: Context) -> UIView { view }
     func updateUIView(_ view: UIView, context: Context) {}
+}
+
+@MainActor
+@Observable
+private final class FocalMotionState {
+    var current: FocalLengthOption
+    var isConfigured = false
+    var row: CGRect?
+
+    init(current: FocalLengthOption) { self.current = current }
+}
+
+private struct FocalMotionFixture: View {
+    let state: FocalMotionState
+    let focalInfo: DeviceFocalInfo
+    let reduceMotion: Bool
+
+    var body: some View {
+        FocalLengthStrip(focalInfo: focalInfo, current: state.current,
+            contentRotation: .zero, isConfigured: state.isConfigured, reduceMotion: reduceMotion) { state.current = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.row = $0 }
+    }
 }

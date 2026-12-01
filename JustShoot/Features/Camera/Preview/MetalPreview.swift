@@ -193,7 +193,7 @@ final class CameraPreviewMetalView: MTKView {
 // 把主源淡出、露出这层实时画面，过渡结束后淡回胶片分级渲染。不参与会话连接结构、
 // 不改 sessionPreset、零采集链路影响（设计记录见 LensTransitionCompositor.swift）。
 
-/// 宿主 UIView：layerClass 直接就是 AVCaptureVideoPreviewLayer。
+/// The host only manages geometry and visibility. The camera owns the capture connection.
 struct CameraPreviewUnderlayView: UIViewRepresentable {
     let manager: CameraManager
 
@@ -201,20 +201,35 @@ struct CameraPreviewUnderlayView: UIViewRepresentable {
         let view = PreviewUnderlayUIView(frame: .zero)
         view.backgroundColor = .black
         view.isUserInteractionEnabled = false
-        manager.attachPreviewUnderlay(view.previewLayer)
+        view.clipsToBounds = true
+        view.previewLayer = manager.mountPreviewUnderlay(in: view.layer)
         return view
     }
 
     func updateUIView(_ uiView: PreviewUnderlayUIView, context: Context) {}
 
     static func dismantleUIView(_ uiView: PreviewUnderlayUIView, coordinator: ()) {
-        uiView.previewLayer.session = nil
+        uiView.removePreviewLayer()
     }
 }
 
 final class PreviewUnderlayUIView: UIView {
-    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-    var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+    weak var previewLayer: CALayer?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let previewLayer, previewLayer.superlayer === layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        previewLayer.bounds = CGRect(origin: .zero, size: bounds.size)
+        previewLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
+    }
+
+    func removePreviewLayer() {
+        if let previewLayer, previewLayer.superlayer === layer { previewLayer.removeFromSuperlayer() }
+        previewLayer = nil
+    }
 }
 
 // MARK: - 实时预览视图（全 Metal 管线：CVPixelBuffer → compute shader → drawable）

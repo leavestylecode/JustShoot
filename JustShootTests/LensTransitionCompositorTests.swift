@@ -7,18 +7,30 @@ import UIKit
 /// 覆盖：底衬不可用退化、停顿淡出、恢复淡回、滞回带保持、正常帧节距不误触发。
 final class LensTransitionCompositorTests: XCTestCase {
     @MainActor
+    func testRemovingAnOldHostKeepsTheUnderlayMountedInTheCurrentHost() {
+        let manager = CameraManager()
+        let first = PreviewUnderlayUIView()
+        let second = PreviewUnderlayUIView()
+        first.previewLayer = manager.mountPreviewUnderlay(in: first.layer)
+        let previewLayer = manager.mountPreviewUnderlay(in: second.layer)
+        second.previewLayer = previewLayer
+
+        first.removePreviewLayer()
+        XCTAssertTrue(previewLayer.superlayer === second.layer)
+        second.removePreviewLayer()
+        XCTAssertNil(previewLayer.superlayer)
+    }
+
+    @MainActor
     func testUnderlayCompositionDoesNotDimIdenticalSourcesDuringFade() throws {
         let manager = CameraManager()
         defer { manager.stopSession() }
         let container = CALayer()
         container.frame = CGRect(x: 0, y: 0, width: 8, height: 8)
         container.backgroundColor = UIColor.black.cgColor
-        let underlay = AVCaptureVideoPreviewLayer()
+        let underlay = manager.mountPreviewUnderlay(in: container)
         underlay.frame = container.bounds
         underlay.backgroundColor = UIColor.white.cgColor
-        underlay.opacity = 0.65
-        manager.attachPreviewUnderlay(underlay)
-        container.addSublayer(underlay)
         let upper = CALayer()
         upper.frame = container.bounds
         upper.backgroundColor = UIColor.white.cgColor
@@ -65,6 +77,23 @@ final class LensTransitionCompositorTests: XCTestCase {
         XCTAssertLessThan(blender.metalOpacity, 1, "Lens handoffs still use the underlay")
         XCTAssertEqual(blender.update(mainFrameAge: 1, underlayAvailable: true,
             lensTransitionActive: false, now: 1.02), 1)
+    }
+
+    func testEndingLensTransitionFinishesConcealmentAcrossFrames() {
+        var blender = PreviewUnderlayBlender()
+        blender.transitionFloor = LensTransitionPremask.tintFloor
+        _ = blender.update(mainFrameAge: 1, underlayAvailable: true,
+            lensTransitionActive: true, now: 1)
+        let start = blender.metalOpacity
+        let middle = blender.update(mainFrameAge: 0.02, underlayAvailable: true,
+            lensTransitionActive: false, now: 1.02)
+        XCTAssertGreaterThan(middle, start)
+        XCTAssertLessThan(middle, 1)
+        var detached = blender
+        XCTAssertEqual(detached.update(mainFrameAge: 0.02, underlayAvailable: false,
+            lensTransitionActive: false, now: 1.04), 1)
+        XCTAssertEqual(blender.update(mainFrameAge: 0.02, underlayAvailable: true,
+            lensTransitionActive: false, now: 1.22), 1)
     }
 
     func testStaleMainStreamRevealsUnderlayAndSaturates() {

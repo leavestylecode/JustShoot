@@ -181,13 +181,12 @@ struct FilmCardDetailView: View {
                     .buttonStyle(.glass)
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
-                    .clipShape(.capsule)
             } else {
                 NavigationLink(value: FilmSource.preset(preset)) {
                     label
                         .padding(.horizontal, 20)
                         .frame(minHeight: 50)
-                        .cameraControlSurface()
+                        .cameraControlSurface(interactive: true)
                         .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)

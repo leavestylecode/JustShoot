@@ -43,8 +43,12 @@ final class CameraEntryCoordinatorTests: XCTestCase {
         let ready = expectation(description: "current generation prepared")
         let probe = EntryResourceProbe(started: firstStarted, secondStarted)
         var generation: UInt64 = 1
+        var observedReady = false
         let coordinator = makeCoordinator(probe: probe, isCurrent: { $0 == generation }) {
-            if $0.generation == 2 && $0.resourcesReady { ready.fulfill() }
+            if $0.generation == 2 && $0.resourcesReady && !observedReady {
+                observedReady = true
+                ready.fulfill()
+            }
         }
         coordinator.beginEntryPreparation(generation: 1)
         await fulfillment(of: [firstStarted], timeout: 1)
@@ -84,6 +88,6 @@ final class CameraEntryCoordinatorTests: XCTestCase {
                                  stateChanged: @escaping (CameraEntryPreparation) -> Void = { _ in }) -> CameraEntryCoordinator {
         CameraEntryCoordinator(diagnostics: DiagnosticTrace(id: "entry-coordinator-test"),
             isCurrentGeneration: isCurrent, readinessSnapshot: { .init() }, stateChanged: stateChanged,
-            prepareResources: { try await probe.prepare() })
+            prepareResources: { try await probe.prepare() }, prepareCaptureResources: {})
     }
 }

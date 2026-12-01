@@ -6,6 +6,7 @@ struct RecentPhotoThumbnail {
     let id: UUID
     let image: UIImage?
     var captureDate: Date = .distantPast
+    var captureID: UUID?
 }
 
 /// A presentation uses one committed snapshot, rather than reading a changing @Query in a sheet.
@@ -53,6 +54,7 @@ struct RecentPhotoPresentation: Identifiable {
 /// tapping fetches a committed snapshot so a just-finished capture opens before @Query catches up.
 struct RecentPhotosBadge: View {
     static let cornerRadius: CGFloat = 8
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Binding var lastThumbnailHint: RecentPhotoThumbnail?
     let pendingPreview: CapturePreview?
@@ -102,14 +104,23 @@ struct RecentPhotosBadge: View {
     }
 
     var body: some View {
-        Button { openRecentPhotos() } label: {
+        let hint = currentHint
+        let thumbnail = pendingPreview?.image ?? hint?.image
+        let thumbnailID = pendingPreview?.id ?? hint?.captureID ?? hint?.id
+        let isSoft = pendingPreview != nil && isProcessing
+        return Button { openRecentPhotos() } label: {
             ZStack {
-                if let thumb = pendingPreview?.image ?? currentHint?.image {
-                    Image(uiImage: thumb)
+                if let thumbnail {
+                    Image(uiImage: thumbnail)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(width: badgeSize, height: badgeSize)
+                        .clipped()
+                        .blur(radius: isSoft ? 3.5 : 0, opaque: true)
                         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: isSoft)
+                        .id(thumbnailID)
+                        .transition(.opacity)
                 } else {
                     RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                         .fill(AppSurfaceMaterial.ultraThin)
@@ -119,20 +130,14 @@ struct RecentPhotosBadge: View {
                                 .foregroundStyle(.secondary)
                         }
                 }
-                if isProcessing {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                        .padding(4)
-                        .background(.black.opacity(0.65), in: Circle())
-                        .accessibilityHidden(true)
-                }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: thumbnailID)
             .rotationEffect(controlRotationAngle)
-            .animation(.spring(duration: 0.35, bounce: 0.15), value: orientation)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: orientation)
             .frame(width: badgeSize, height: badgeSize)
             .anchorPreference(key: ShutterAnchors.self, value: .bounds) { [.recentPhoto: $0] }
         }
+        .buttonStyle(ThumbnailButtonStyle())
         .onChange(of: pendingPreview?.id) { _, id in
             if let id { DiagnosticTrace(id: id.uuidString).event("capture_badge_displayed") }
         }

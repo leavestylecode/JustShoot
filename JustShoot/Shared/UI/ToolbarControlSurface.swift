@@ -42,6 +42,7 @@ enum NavigationBackMetrics {
 
 struct NavigationBackLabel: View {
     var inToolbar = false
+    var interactive = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
@@ -55,7 +56,7 @@ struct NavigationBackLabel: View {
         } else {
             symbol
                 .frame(width: NavigationBackMetrics.diameter, height: NavigationBackMetrics.diameter)
-                .cameraControlSurface()
+                .cameraControlSurface(interactive: interactive)
                 .contentShape(.circle)
         }
     }
@@ -74,5 +75,17 @@ private struct LegacyToolbarControlSurface: ViewModifier {
             .legacyGlassSurface(Capsule(), material: .regular)
             .frame(minWidth: 44)
             .contentShape(.rect)
+    }
+}
+
+/// A restrained press response for buttons whose label is artwork.
+struct ThumbnailButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(.smooth(duration: 0.16), value: configuration.isPressed)
     }
 }

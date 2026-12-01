@@ -59,129 +59,123 @@ extension UIDeviceOrientation {
     }
 }
 
-// MARK: - 焦段切换条
-/// iPhone 使用横向玻璃胶囊，iPad 使用窄竖向胶囊；选中项以黄色标识。
-/// matchedGeometryEffect 让选中标识在选项间平滑移动。
-/// **交互**：tap 单点切换 + 沿排列方向 drag 滑动选档（iPhone 横排，iPad 竖排），
-///          drag 跨选项时通过 onSelect 自然触发逐档切换 + 触感反馈。
-/// **方向**：`contentRotation` 仅旋转每个选项的数字 Text，整条容器/选中胶囊位置不变,
-///          与 iPhone Camera 横屏时"数字转向、容器不动"行为一致。
+// MARK: - Focal lengths
+
 struct FocalLengthStrip: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.layoutDirection) private var layoutDirection
     @ScaledMetric(relativeTo: .subheadline) private var labelScale = 1.0
     let focalInfo: DeviceFocalInfo
     let current: FocalLengthOption
     let contentRotation: Angle
     var axis: Axis = .horizontal
+    var isConfigured = true
+    var reduceMotion = false
     let onSelect: (FocalLengthOption) -> Void
 
-    @Namespace private var selectionNamespace
     @State private var lastDraggedOption: FocalLengthOption?
 
+    private static let spacing: CGFloat = 2
+    private static let coordinateSpace = NamedCoordinateSpace.named("focalStrip")
+    private var isHorizontal: Bool { axis == .horizontal }
     private var isIPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
-    private var buttonWidth: CGFloat { isIPhone ? 36 : (sizeClass == .regular ? 56 * min(labelScale, 1.3) : 44) }
-    private var horizontalLabelSize: CGFloat { isIPhone ? 13 : (sizeClass == .regular ? 17 : 14) * min(labelScale, 1.3) }
-    private var buttonStride: CGFloat { (axis == .horizontal ? buttonWidth : 44) + 2 }
-    /// 沿排列方向的容器 padding，用于把 drag 坐标换算为选项位置。
-    private static let leadingInset: CGFloat = 6
-    /// 视图坐标空间名称
-    private static let coordSpace = NamedCoordinateSpace.named("focalStrip")
-
-    var body: some View {
-        if focalInfo.options.count <= 1 && axis == .horizontal {
-            EmptyView()
-        } else {
-            let layout = axis == .horizontal
-                ? AnyLayout(HStackLayout(spacing: 2)) : AnyLayout(VStackLayout(spacing: 2))
-            layout {
-                ForEach(focalInfo.options) { option in
-                    Button { onSelect(option) } label: {
-                        focalButton(for: option)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(option.isApproximate
-                        ? Text("Approximately \(option.rawValue)mm equivalent focal length")
-                        : Text("\(option.rawValue)mm equivalent focal length"))
-                    .accessibilityAddTraits(option == current ? [.isButton, .isSelected] : .isButton)
-                    .accessibilityIdentifier("camera.focal_length.\(option.rawValue)")
-                }
-            }
-            .modifier(FocalStripSurface(axis: axis))
-            .coordinateSpace(Self.coordSpace)
-            // simultaneousGesture：tap 与 drag 共存——静态点击仍走 Button.action，移动 ≥8pt 时
-            // 进入 drag 路径。两者最终都通过 onSelect 触发同一切档逻辑（haptic + setFocalLength）。
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8, coordinateSpace: Self.coordSpace)
-                    .onChanged { value in
-                        let count = focalInfo.options.count
-                        guard count > 0 else { return }
-                        let location = axis == .horizontal ? value.location.x : value.location.y
-                        let offset = max(0, location - (axis == .horizontal ? Self.leadingInset : 4))
-                        let index = min(count - 1, max(0, Int(offset / buttonStride)))
-                        let option = focalInfo.options[index]
-                        // 仅在跨入新选项时触发；首次进入时如果落点已是当前档则跳过，避免重复 setFocalLength。
-                        guard option != lastDraggedOption else { return }
-                        lastDraggedOption = option
-                        if option != current {
-                            onSelect(option)
-                        }
-                    }
-                    .onEnded { _ in
-                        lastDraggedOption = nil
-                    }
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Focal length selector")
-            .accessibilityIdentifier("camera.focal_length")
-        }
+    private var itemWidth: CGFloat {
+        guard isHorizontal, !isIPhone else { return isHorizontal ? 36 : 44 }
+        return sizeClass == .regular ? 56 * min(labelScale, 1.3) : 44
+    }
+    private var itemHeight: CGFloat { isHorizontal && isIPhone ? 30 : 44 }
+    private var stride: CGFloat { (isHorizontal ? itemWidth : itemHeight) + Self.spacing }
+    private var isReversed: Bool { isHorizontal && layoutDirection == .rightToLeft }
+    private var showsOptions: Bool {
+        isConfigured && focalInfo.options.count > (isHorizontal ? 1 : 0)
     }
 
-    @ViewBuilder
-    private func focalButton(for option: FocalLengthOption) -> some View {
-        let isSelected = option == current
-        let isCrop = focalInfo.isDigitalCrop(option)
-        let foreground = CameraPalette.foreground(for: colorScheme)
-        let accent = CameraPalette.accent(for: colorScheme)
-
-        if axis == .vertical {
-            Text(option.label)
-                .font(.system(size: 16 * min(labelScale, 1.3), weight: isSelected ? .semibold : .medium))
-                .monospacedDigit()
-                .foregroundStyle(isSelected ? accent : foreground.opacity(isCrop ? 0.70 : 0.92))
-                .rotationEffect(contentRotation)
-                .animation(.spring(duration: 0.35, bounce: 0.15), value: contentRotation)
-                .frame(width: 44, height: 44)
-                .background {
-                    if isSelected {
-                        Circle()
-                            .fill(foreground.opacity(0.10))
-                            .padding(4)
-                            .matchedGeometryEffect(id: "focal_selection", in: selectionNamespace)
-                    }
-                }
-                .contentShape(Circle())
-                .animation(.spring(duration: 0.3, bounce: 0.12), value: isSelected)
-        } else {
-            let cropOpacity = colorScheme == .light ? 0.66 : 0.45
-            Text(option.label)
-                .font(.system(size: horizontalLabelSize, weight: isSelected ? .bold : .medium, design: .rounded))
-                .foregroundStyle(isSelected ? accent : foreground.opacity(isCrop ? cropOpacity : 0.78))
-                // 仅旋转数字本身，胶囊背景与容器位置保持不变（横屏时数字立起来给用户看）
-                .rotationEffect(contentRotation)
-                .animation(.spring(duration: 0.35, bounce: 0.15), value: contentRotation)
-                .frame(width: buttonWidth, height: isIPhone ? 30 : 44)
-                .background {
-                    if isSelected {
-                        // matchedGeometryEffect 让选中胶囊在选项间平滑滑动，对齐 iPhone Camera 体验。
-                        Capsule()
-                            .fill(accent.opacity(0.22))
-                            .matchedGeometryEffect(id: "focal_selection", in: selectionNamespace)
-                    }
-                }
-                .contentShape(Capsule())
-                .animation(.spring(duration: 0.32, bounce: 0.18), value: isSelected)
+    var body: some View {
+        ZStack {
+            if showsOptions {
+                options
+                    .transition(.opacity)
+            }
         }
+        // Reserve the phone row before calibration so revealing the camera
+        // controls cannot cause the viewfinder to move.
+        .frame(minHeight: isHorizontal ? itemHeight + 8 : nil)
+        .animation(.easeOut(duration: 0.18), value: showsOptions)
+    }
+
+    private var options: some View {
+        let layout = isHorizontal
+            ? AnyLayout(HStackLayout(spacing: Self.spacing))
+            : AnyLayout(VStackLayout(spacing: Self.spacing))
+        return layout {
+            ForEach(focalInfo.options) { option in
+                Button { onSelect(option) } label: {
+                    focalLabel(for: option)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.isApproximate
+                    ? Text("Approximately \(option.rawValue)mm equivalent focal length")
+                    : Text("\(option.rawValue)mm equivalent focal length"))
+                .accessibilityAddTraits(option == current ? [.isButton, .isSelected] : .isButton)
+                .accessibilityIdentifier("camera.focal_length.\(option.rawValue)")
+            }
+        }
+        .background { selectionIndicator }
+        .modifier(FocalStripSurface(axis: axis))
+        .coordinateSpace(Self.coordinateSpace)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: Self.coordinateSpace)
+                .onChanged { value in
+                    let position = isHorizontal ? value.location.x : value.location.y
+                    let offset = max(0, position - (isHorizontal ? 6 : 4))
+                    let count = focalInfo.options.count
+                    let index = min(count - 1, Int(offset / stride))
+                    let option = focalInfo.options[isReversed ? count - 1 - index : index]
+                    guard option != lastDraggedOption else { return }
+                    lastDraggedOption = option
+                    if option != current { onSelect(option) }
+                }
+                .onEnded { _ in lastDraggedOption = nil }
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Focal length selector")
+        .accessibilityIdentifier("camera.focal_length")
+    }
+
+    private var selectionIndicator: some View {
+        let index = focalInfo.options.firstIndex(of: current)
+        let distance = (CGFloat(index ?? 0) - CGFloat(focalInfo.options.count - 1) / 2) * stride
+        let inset: CGFloat = isHorizontal ? 0 : 8
+        let color = isHorizontal ? CameraPalette.accent(for: colorScheme).opacity(0.22)
+            : CameraPalette.foreground(for: colorScheme).opacity(0.10)
+        return Capsule()
+            .fill(color)
+            .frame(width: itemWidth - inset, height: itemHeight - inset)
+            .offset(x: isHorizontal ? distance : 0, y: isHorizontal ? 0 : distance)
+            .opacity(index == nil ? 0 : 1)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: current)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func focalLabel(for option: FocalLengthOption) -> some View {
+        let regular = sizeClass == .regular
+        let horizontalSize: CGFloat = isIPhone ? 13 : (regular ? 17 : 14) * min(labelScale, 1.3)
+        let size = isHorizontal ? horizontalSize : 16 * min(labelScale, 1.3)
+        let normalOpacity: Double = isHorizontal ? 0.78 : 0.92
+        let cropOpacity: Double = isHorizontal ? (colorScheme == .light ? 0.66 : 0.45) : 0.70
+        let isSelected = option == current
+        return Text(option.label)
+            .font(.system(size: size, weight: .semibold, design: isHorizontal ? .rounded : .default))
+            .monospacedDigit()
+            .foregroundStyle(isSelected ? CameraPalette.accent(for: colorScheme)
+                : CameraPalette.foreground(for: colorScheme).opacity(focalInfo.isDigitalCrop(option) ? cropOpacity : normalOpacity))
+            .animation(.easeOut(duration: 0.18), value: isSelected)
+            .rotationEffect(contentRotation)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: contentRotation)
+            .frame(width: itemWidth, height: itemHeight)
+            .contentShape(.capsule)
     }
 }
 
@@ -211,30 +205,24 @@ private struct FocalStripSurface: ViewModifier {
 
 // MARK: - 对焦框视图（响应对焦完成 KVO）
 struct FocusIndicatorView: View {
-    @State private var scale: CGFloat = 1.4
-    @State private var opacity: Double = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
     @State private var focusLocked = false
 
     var body: some View {
         RoundedRectangle(cornerRadius: 2)
             .stroke(Color.yellow, lineWidth: focusLocked ? 1.5 : 1)
+            .animation(.easeOut(duration: 0.16), value: focusLocked)
             .frame(width: 70, height: 70)
-            .scaleEffect(scale)
-            .opacity(opacity)
+            .scaleEffect(appeared || reduceMotion ? 1 : 1.24)
+            .opacity(appeared ? 1 : 0)
             .onAppear {
-                withAnimation(.spring(response: 0.2, dampingFraction: 0.65)) {
-                    scale = 1.0
-                    opacity = 1.0
+                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22)) {
+                    appeared = true
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .focusDidComplete)) { _ in
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    focusLocked = true
-                    scale = 0.9
-                }
-                withAnimation(.easeOut(duration: 0.1).delay(0.15)) {
-                    scale = 1.0
-                }
+                focusLocked = true
             }
     }
 }
@@ -246,6 +234,7 @@ struct FocusIndicatorView: View {
 /// sun 触到 rail 端点就是真的触底，不存在"还能拖但视觉不动"的脱节。
 /// `isAdjusting` 仅控制 sun 图标缩放反馈，rail 始终显示——避免拖动结束后视觉突然丢失参考。
 struct ExposureSunRail: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let bias: Float
     var range = CameraExposureRange()
     let isAdjusting: Bool
@@ -273,12 +262,12 @@ struct ExposureSunRail: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.yellow)
                 .background(.black.opacity(0.35), in: .circle)
-                .scaleEffect(isAdjusting ? 1.18 : 1.0)
+                .scaleEffect(isAdjusting && !reduceMotion ? 1.18 : 1)
                 .offset(y: sunYOffset)
-                .animation(.spring(response: 0.18, dampingFraction: 0.75), value: isAdjusting)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isAdjusting)
         }
         .frame(width: 22, height: Self.railHeight)
-        .animation(.linear(duration: 0.05), value: bias)
+        .animation(reduceMotion ? nil : .linear(duration: 0.05), value: bias)
         .transition(.opacity)
     }
 }
@@ -637,6 +626,7 @@ final class CameraColorSliderView: UIControl {
 struct FilmSourceCoverThumbnail: View {
     let source: FilmSource
     @State private var image: UIImage?
+    @State private var displayedSourceID: String?
     @Environment(\.displayScale) private var displayScale
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
@@ -650,6 +640,8 @@ struct FilmSourceCoverThumbnail: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
+                        .id(displayedSourceID)
+                        .transition(.opacity)
                 } else {
                     Image(systemName: "film").foregroundStyle(.secondary)
                 }
@@ -657,6 +649,7 @@ struct FilmSourceCoverThumbnail: View {
                 CustomLUTCover()
             }
         }
+        .animation(.easeOut(duration: 0.18), value: displayedSourceID)
         .clipShape(shape)
         // 不用 glassEffect：与左下角照片角标渲染一致——纯封面图裁成圆角方块，整块随设备方向旋转。
         // glass 的高光描边会让旋转中途的方块对角线特别显眼（看起来像突然放大），左角标没有这层描边，
@@ -665,6 +658,7 @@ struct FilmSourceCoverThumbnail: View {
             // Leave headroom for rotation; the shared cache groups nearby display sizes.
             guard case .preset(let preset) = source, let imageName = preset.libraryCardImage else {
                 image = nil
+                displayedSourceID = nil
                 return
             }
             let pixel = max(Int(46.0 * displayScale * 1.5), 100)
@@ -674,17 +668,18 @@ struct FilmSourceCoverThumbnail: View {
             )
             guard !Task.isCancelled else { return }
             image = loaded
+            displayedSourceID = source.id
         }
         .accessibilityLabel(Text("Current film: \(source.displayName)"))
     }
 }
 
 extension View {
-    func cameraTool(compact: Bool = false) -> some View {
+    func cameraTool(compact: Bool = false, interactive: Bool = false) -> some View {
         font(.system(size: compact ? 18 : 20, weight: .medium))
             .buttonStyle(.plain)
             .frame(width: compact ? 44 : 52, height: compact ? 44 : 52)
-            .cameraControlSurface()
+            .cameraControlSurface(interactive: interactive)
             .frame(width: compact ? 44 : 56, height: compact ? 44 : 56)
     }
 }

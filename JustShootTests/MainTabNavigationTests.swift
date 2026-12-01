@@ -92,21 +92,128 @@ final class MainTabNavigationTests: XCTestCase {
         }
     }
 
+    func testCameraLayoutKeepsTheSameVerticalPositionDuringThePush() async throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("The capsule travels with its root page") }
+        let route = TestRoute()
+        let probes = CameraLayoutProbes()
+        let host = UIHostingController(rootView: TabNavigationFixture(route: route, cameraProbes: probes))
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        let initialDeadline = ContinuousClock.now + .seconds(3)
+        while navigationController(in: host)?.topViewController?.viewIfLoaded?.window !== window,
+              ContinuousClock.now < initialDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let navigation = try XCTUnwrap(navigationController(in: host))
+        let tabs = try XCTUnwrap(navigation.tabBarController)
+        // Let the test window finish its own appearance before starting an animated push.
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(tabs.isTabBarHidden)
+        withAnimation { route.path = [1] }
+
+        var samples: [(viewfinder: CGRect, captureBar: CGRect)] = []
+        var sampledDuringPush = false
+        var transitionEndedAt: ContinuousClock.Instant?
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            if let viewfinder = probes.viewfinder, let captureBar = probes.captureBar,
+               viewfinder.window === window, captureBar.window === window,
+               !viewfinder.bounds.isEmpty, !captureBar.bounds.isEmpty {
+                samples.append((viewfinder.convert(viewfinder.bounds, to: window),
+                    captureBar.convert(captureBar.bounds, to: window)))
+                if navigation.transitionCoordinator != nil {
+                    sampledDuringPush = true
+                } else if tabs.isTabBarHidden {
+                    let now = ContinuousClock.now
+                    if let transitionEndedAt, now - transitionEndedAt >= .milliseconds(120) { break }
+                    transitionEndedAt = transitionEndedAt ?? now
+                }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        if UIView.areAnimationsEnabled && !UIAccessibility.isReduceMotionEnabled {
+            XCTAssertTrue(sampledDuringPush, "The destination should lay out during the push")
+        }
+        XCTAssertTrue(tabs.isTabBarHidden)
+        let final = try XCTUnwrap(samples.last)
+        for sample in samples {
+            XCTAssertEqual(sample.viewfinder.minY, final.viewfinder.minY, accuracy: 1)
+            XCTAssertEqual(sample.viewfinder.maxY, final.viewfinder.maxY, accuracy: 1)
+            XCTAssertEqual(sample.captureBar.maxY, final.captureBar.maxY, accuracy: 1)
+        }
+    }
+
     private final class TestRoute: ObservableObject {
         @Published var path: [Int] = []
     }
 
+    private final class CameraLayoutProbes {
+        weak var viewfinder: UIView?
+        weak var captureBar: UIView?
+    }
+
+    private struct LayoutProbe: UIViewRepresentable {
+        var attach: (UIView) -> Void
+
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            attach(view)
+            return view
+        }
+
+        func updateUIView(_ view: UIView, context: Context) {}
+    }
+
     private struct TabNavigationFixture: View {
         @ObservedObject var route: TestRoute
+        var cameraProbes: CameraLayoutProbes?
 
         var body: some View {
             TabView {
                 NavigationStack(path: $route.path) {
-                    Color.clear.mainTabRoot(.settings)
-                        .navigationDestination(for: Int.self) { _ in Color.blue }
+                    Color.clear.mainTabRoot(.films)
+                        .navigationDestination(for: Int.self) { _ in
+                            if let cameraProbes {
+                                IPhoneCameraPage(showsPicker: false) { EmptyView() } content: {
+                                    IPhoneCameraLayout(showsPicker: false) {
+                                        LayoutProbe { cameraProbes.viewfinder = $0 }
+                                            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                                    } focalLengths: {
+                                        Color.clear.frame(height: 24)
+                                    } pickerRows: {
+                                        EmptyView()
+                                    }
+                                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                                        IPhoneCameraCaptureBar {
+                                            Color.clear.frame(width: 44, height: 44)
+                                        } shutter: {
+                                            Color.clear.frame(width: 60, height: 60)
+                                        } filmPicker: {
+                                            Color.clear.frame(width: 44, height: 44)
+                                        }
+                                        .background(LayoutProbe { cameraProbes.captureBar = $0 })
+                                    }
+                                }
+                                .cameraButtonOnlyNavigation()
+                                .statusBarHidden()
+                                .persistentSystemOverlays(.hidden)
+                            } else {
+                                Color.blue
+                            }
+                        }
                 }
-                .mainTabItem(.settings)
-                Color.clear.mainTabItem(.films)
+                .mainTabItem(.films)
+                Color.clear.mainTabItem(.settings)
             }
         }
     }
