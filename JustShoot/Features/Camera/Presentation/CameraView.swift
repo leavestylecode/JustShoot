@@ -20,7 +20,7 @@ struct CameraView: View {
     var body: some View {
         ActiveCameraView(source: source, filmSettings: filmSettings, manager: cameraManager)
             .cameraButtonOnlyNavigation(onInterfaceOrientation: cameraManager.updatePreviewInterfaceOrientation)
-            .ignoresSafeArea(.container, edges: UIDevice.current.userInterfaceIdiom == .pad ? .all : [])
+            .cameraDestinationSafeArea()
             .modifier(CameraColorScheme(scheme: cameraAppearance.scheme ?? appColorScheme))
             .statusBarHidden()
             .persistentSystemOverlays(.hidden)
@@ -96,8 +96,7 @@ private struct ActiveCameraView: View {
             if isIPad {
                 cameraContent.overlay { iPadBackButton }
             } else {
-                IPhoneCameraPage(showsPicker: showFilmPicker, reduceMotion: reduceMotion,
-                    canHideTopBar: isCaptureInterfaceReady) {
+                IPhoneCameraPage(showsPicker: showFilmPicker, reduceMotion: reduceMotion) {
                     Group {
                         if showsPermissionControls {
                             permissionControls
@@ -163,13 +162,9 @@ private struct ActiveCameraView: View {
         .onChange(of: capturePipeline.isPrepared) { _, ready in
             cameraManager.updateEntryPipelineReady(ready)
         }
-        .task(id: cameraManager.entryPreparation.isRevealed ? allFilmSources.map(\.id) : []) {
-            // The hidden picker must not delay first preview or compete with entry preparation.
-            guard cameraManager.entryPreparation.isRevealed else { return }
-            let presets = allFilmSources.compactMap { source -> FilmPreset? in
-                if case .preset(let preset) = source { return preset }
-                return nil
-            }
+        .task(id: pickerCoverPresets) {
+            let presets = pickerCoverPresets
+            guard !presets.isEmpty else { return }
             preparedPickerCovers = preparedPickerCovers.filter { presets.contains($0.key) }
             let missing = presets.filter { preparedPickerCovers[$0] == nil }
             guard !missing.isEmpty else { return }
@@ -337,7 +332,7 @@ private struct ActiveCameraView: View {
     }
 
     private var isCaptureInterfaceReady: Bool {
-        cameraManager.entryPreparation.isRevealed && cameraManager.readiness == .ready
+        cameraManager.entryPreparation.isPreviewRevealed && cameraManager.readiness == .ready
     }
 
     private var shutterImage: UIImage? {
@@ -450,20 +445,9 @@ private struct ActiveCameraView: View {
     private var viewfinder: some View {
         return GeometryReader { geometry in
             ZStack(alignment: .bottom) {
-                // Mount the preview as soon as it can render a graded frame. Keep
-                // it opaque behind the iris so Metal can present its first drawable.
+                // Give the iris a full viewport before the async LUT mounts the renderer.
+                Color.clear
                 if let preparedLUT {
-                    // 镜头切换过渡底衬：系统合成预览层（Apple 官方推荐的预览显示路径），
-                    // 切镜头时拿到系统 crossfade 而非停帧。常态完全被上层 Metal 预览盖住
-                    //（opacity 0）；镜头切换停顿的窗口内由 PreviewUnderlayBlender 把上层淡出、
-                    // 露出这层实时画面。见 MetalPreview.swift 与 LensTransitionCompositor.swift。
-                    CameraPreviewUnderlayView(manager: cameraManager)
-                        .clipShape(RoundedRectangle(cornerRadius: isIPad ? 0 : 12, style: .continuous))
-                        .allowsHitTesting(false)
-
-                    // 虚拟设备架构：constituent 切换由系统在内部完成（硬件级 crossfade,
-                    // 预览不黑屏），不再需要 bridgeImage 帧桥接。
-                    // 手势挂在预览视图上：tap 落点设对焦点，随后 |dy|>8pt 切到曝光补偿。
                     RealtimePreviewView(
                         manager: cameraManager,
                         resourcesReady: cameraManager.entryPreparation.resourcesReady,
@@ -1105,6 +1089,14 @@ private struct ActiveCameraView: View {
     /// **方向**：perceived horizontal < 0（左滑）→ 下一张，> 0（右滑）→ 上一张。
     /// **阈值**：50pt——比单 cell 宽度（52pt）略小，让"瞄准一格距离的快滑"稳定触发。
     private static let filmSwipeThreshold: CGFloat = 50
+
+    private var pickerCoverPresets: [FilmPreset] {
+        guard showFilmPicker else { return [] }
+        return allFilmSources.compactMap { source in
+            if case .preset(let preset) = source { return preset }
+            return nil
+        }
+    }
 
     /// The strip and swipe gesture share the user's library membership and order.
     private var allFilmSources: [FilmSource] {

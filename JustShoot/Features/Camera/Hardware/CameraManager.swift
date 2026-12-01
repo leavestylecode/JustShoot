@@ -2,7 +2,6 @@ import Combine
 @preconcurrency import AVFoundation
 @preconcurrency import CoreVideo
 import CoreLocation
-import CoreMotion
 import UIKit
 import os
 
@@ -27,7 +26,7 @@ final class CameraManager: NSObject, ObservableObject {
     /// 单一 input；切焦距 = 把 videoZoomFactor ramp 到目标 + `.restricted` 切换策略 — 系统在内部
     /// 按 zoom 做硬件级 constituent crossfade（能切长焦就切、近物/暗光裁主摄），预览不黑屏，无需 bridgeImage。
     // Create the graph on the hardware queue after permission and device discovery.
-    // The same queue owns graph mutation, including the preview layer's connection.
+    // The same queue owns graph mutation and session start/stop.
     private struct CaptureGraph: @unchecked Sendable {
         let session = AVCaptureSession()
         let photo = AVCapturePhotoOutput()
@@ -82,19 +81,13 @@ final class CameraManager: NSObject, ObservableObject {
     private let lensSourceStability = OSAllocatedUnfairLock(initialState: CameraLensCaptureGate.SourceStability())
     private var lastTeleLockAttempt: CameraLensCaptureGate.RequestStamp?
 
-    private var previewIsOpaque = false
-
-    func updatePreviewOpacity(_ opacity: CGFloat) { previewIsOpaque = opacity >= 0.999 }
-
-    /// The attached view's window orientation is shared by Metal, the transition
-    /// underlay, layout and focus. Native capture keeps its physical orientation.
+    /// The attached window sets preview and focus geometry. Native capture uses physical orientation.
     @Published private(set) var previewInterfaceOrientation: UIInterfaceOrientation = .portrait
     var previewRotationAngle: CGFloat { CGFloat(CameraOrientationPolicy.previewRotation(for: previewInterfaceOrientation)) * 90 }
     var previewAspectRatio: CGFloat { CameraOrientationPolicy.previewAspect(for: previewInterfaceOrientation) }
     var controlsOrientation: UIDeviceOrientation {
         CameraOrientationPolicy.controlsOrientation(device: currentDeviceOrientation, interface: previewInterfaceOrientation)
     }
-    private var previewDeviceOrientation: UIDeviceOrientation?
 
     /// 一次拍照在途的全部状态打包成单一值对象——取代旧的 photoDataHandler /
     /// exposureCompleteHandler / willCaptureHandler 等分散 optional。
@@ -227,33 +220,6 @@ final class CameraManager: NSObject, ObservableObject {
     /// 上限→裁切的帧对齐状态机：KVO 只登记，帧流断裂（镜头切换停帧）处才换渲染侧上限，
     /// 否则旧镜头帧拿到新上限算出的裁切会取景跳变（预览闪烁）。
     private let cropCeilingSync = OSAllocatedUnfairLock(initialState: PreviewCropCeilingSynchronizer())
-    /// 主源（Metal）↔ 底衬源（系统预览层）混合状态机：主帧流跨镜头切换停顿时把主源淡出、
-    /// 露出持续流动的系统合成流（Apple 官方推荐预览路径，见 LensTransitionCompositor.swift）。
-    private var underlayBlender = PreviewUnderlayBlender()
-    /// 「静止期镜头翻转」的底衬遮罩截止时刻（CFAbsoluteTime）。`.restricted` 的资格评估
-    /// 「等 AF/AE 稳定后再落定」会在 zoom 不变的情况下延迟翻转 constituent（2026-10-08
-    /// 真机实锤：24mm 以超广角 settle 后 125ms 翻到主摄）——同一位置两次换流即用户可见
-    /// 的「来回闪烁」。翻转发生在非 ramp 状态（病理性）时把主源淡出一段，露出系统预览
-    /// 层自带的 crossfade（系统相机同款过渡），再淡回分级画面。ramp 中的翻转是正常
-    /// 过渡，不遮罩。
-    private var underlayFlipMaskUntil: CFTimeInterval = 0
-    private var lastUnderlayOpacity: CGFloat = 0
-    private var underlayBlendLogged = false
-    /// 底衬取景对齐的当前倍率（去抖用）；配套 `underlayAlignmentActive` 只在启用/停用
-    /// 边界打日志，避免 ramp 期间按 KVO 步进刷屏。
-    private var lastUnderlayAlignmentCrop: CGFloat = 1
-    private var underlayAlignmentActive = false
-    /// The layer is shared across queues. UIKit owns layout and compositing;
-    /// the hardware queue exclusively owns session binding and rotation.
-    private struct PreviewUnderlay: @unchecked Sendable {
-        let layer: AVCaptureVideoPreviewLayer
-
-        init() {
-            layer = AVCaptureVideoPreviewLayer()
-            layer.videoGravity = .resizeAspectFill
-        }
-    }
-    private let previewUnderlay = PreviewUnderlay()
     /// 设备真值 zoom（KVO 每次写入）——扩展裁切的分子。不复用 currentZoomFactor：
     /// UI 可能乐观写目标值，ramp 跨越钳制点的瞬间会把裁切瞬间拉满。
     private var lastObservedDeviceZoom: CGFloat = 1.0
@@ -276,7 +242,7 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var currentDeviceOrientation: UIDeviceOrientation = .portrait
     /// 直接读重力向量做方向判定。系统旋转锁开启时 UIDevice.orientationDidChange 会被节流甚至不发出，
     /// CMMotionManager 不受锁影响，与 iPhone Camera 保持一致——永远响应物理方向。
-    private var motionManager: CMMotionManager?
+    private let motionMonitor = CameraMotionMonitor()
     private var subjectAreaObserver: (any NSObjectProtocol)?
     private var sessionInterruptionObserver: (any NSObjectProtocol)?
     private var sessionInterruptionEndedObserver: (any NSObjectProtocol)?
@@ -289,19 +255,21 @@ final class CameraManager: NSObject, ObservableObject {
 
     // 权限状态
     @Published private(set) var readiness: CameraReadiness = .idle
-    @Published private(set) var entryPreparation = CameraEntryPreparation()
+    private(set) var entryPreparation = CameraEntryPreparation()
     private lazy var entryCoordinator = CameraEntryCoordinator(diagnostics: diagnostics,
         isCurrentGeneration: { [weak self] generation in
             guard let self else { return false }
             return self.isCameraVisible && self.sessionIntent.withLock { $0.permitsStart(generation) }
         }, readinessSnapshot: { [weak self] in
             guard let self else { return .init() }
-            return .init(session: self.readiness == .ready && !self.photoDeliveryConfigurationPending
-                    && !self.photoDeliveryReconciliationPending, preview: self.hasReceivedPreviewFrame,
+            return .init(session: self.readiness == .ready, preview: self.hasReceivedPreviewFrame,
                 capture: self.isReadyToCapture, countsTime: UIApplication.shared.applicationState == .active
                     && self.readiness != .requestingPermission && !self.audioPermissionRequestPending)
         }, stateChanged: { [weak self] next in
             guard let self else { return }
+            if !next.hasSameVisibleState(as: self.entryPreparation) {
+                self.objectWillChange.send()
+            }
             self.entryPreparation = next
             self.updateCaptureControls()
         })
@@ -348,7 +316,28 @@ final class CameraManager: NSObject, ObservableObject {
     /// 按 iOS 26 推荐顺序选取后置 capture device。优先虚拟设备：让系统按 videoZoomFactor
     /// 在内部完成 constituent 切换（硬件级 crossfade，无黑屏，能切长焦就切、近物/暗光裁主摄）。
     /// 优先级：triple（UW+W+T）→ dual（W+T）→ dualWide（UW+W）→ 单 wide 兜底。
+    private struct BackDeviceCache: @unchecked Sendable {
+        var device: AVCaptureDevice?
+    }
+    nonisolated private static let cachedBackDevice = OSAllocatedUnfairLock(initialState: BackDeviceCache())
+
+    /// Warm up discovery after the home page is usable, without opening the camera.
+    static func prepareBackCameraDiscovery() async {
+        await withCheckedContinuation { continuation in
+            hardwareQueue.async {
+                if AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+                    DiagnosticTrace(id: "startup").measure("camera_discovery_warmup") {
+                        _ = discoverBestCaptureDevice()
+                    }
+                }
+                continuation.resume()
+            }
+        }
+    }
+
     nonisolated private static func discoverBestCaptureDevice() -> AVCaptureDevice? {
+        // All callers use hardwareQueue. Never hold a lock across media services calls.
+        if let device = cachedBackDevice.withLock({ $0.device }), device.isConnected { return device }
         let priorities: [AVCaptureDevice.DeviceType] = [
             .builtInTripleCamera,
             .builtInDualCamera,
@@ -361,7 +350,9 @@ final class CameraManager: NSObject, ObservableObject {
             position: .back
         )
         // DiscoverySession.devices 按 deviceTypes 顺序返回，取第一个即最高优先级
-        return discovery.devices.first
+        let device = discovery.devices.first
+        cachedBackDevice.withLock { $0.device = device }
+        return device
     }
 
     private(set) static var cachedHDRCaptureSupport: Bool?
@@ -418,9 +409,10 @@ final class CameraManager: NSObject, ObservableObject {
         // SwiftUI 释放 @StateObject 时 deinit 通常运行在主线程，若同步调用会阻塞导航返回动画。
         // 因此这里只做异步兜底；真正的停止已由 onDisappear → stopSession() 在 sessionQueue 处理。
         let graph = takeCaptureGraph()
-        sessionQueue.async { [previewUnderlay, shutterAudio, diagnostics] in
+        motionMonitor.stop()
+        sessionQueue.async { [shutterAudio, diagnostics] in
             if let graph {
-                Self.releaseSession(graph, underlay: previewUnderlay, shutterAudio: shutterAudio, trace: diagnostics)
+                Self.releaseSession(graph, shutterAudio: shutterAudio, trace: diagnostics)
             } else {
                 shutterAudio.stop()
             }
@@ -435,8 +427,7 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     func capturePreview(lutKey: String, lutIntensity: Float = 1) -> CameraPreviewFrame? {
-        guard isReadyToCapture, let settledAt = framingSettledAt,
-              previewIsOpaque else { return nil }
+        guard isReadyToCapture, let settledAt = framingSettledAt else { return nil }
         let generation = diagnosticGeneration
         let sourceRevision = lensSourceStability.withLock { $0.revision }
         let expectedCrop = previewZoomCrop()
@@ -575,75 +566,12 @@ final class CameraManager: NSObject, ObservableObject {
     private func cancelEntryPreparation() { entryCoordinator.cancelEntryPreparation() }
     private func publishEntry(_ next: CameraEntryPreparation) { entryCoordinator.publishEntry(next) }
 
-    // MARK: - 3. 方向监控（CoreMotion 直读重力向量，绕过系统旋转锁）
+    // MARK: - 3. Physical orientation
 
-    private func setupOrientationMonitoring() {
-        bootstrapInitialOrientationIfNeeded()
-        startAccelerometerOrientationUpdates()
-    }
-
-    /// 启动加速度计读取并转换为 UIDeviceOrientation。5 Hz 足够流畅，CPU/电池开销忽略不计。
-    /// 重力向量约定（Apple）：accel 报"重力方向"，portrait 时 -y_d 朝下 → accel.y ≈ -1；
-    /// upsideDown ≈ +1；landscapeLeft（home 在右、设备 +x 朝天）重力沿 -x → accel.x ≈ -1；
-    /// landscapeRight（home 在左、设备 +x 朝地）重力沿 +x → accel.x ≈ +1。
-    private func startAccelerometerOrientationUpdates() {
-        let motionManager = motionManager ?? CMMotionManager()
-        self.motionManager = motionManager
-        guard motionManager.isAccelerometerAvailable, !motionManager.isAccelerometerActive else { return }
-        motionManager.accelerometerUpdateInterval = 0.2
-        motionManager.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
-            guard let self, let data else { return }
-            self.updateOrientationFromAcceleration(data.acceleration)
-        }
-    }
-
-    /// 把重力向量映射成 UIDeviceOrientation。带阈值过滤：设备过于水平（|z| 占优）保留当前方向，
-    /// 避免桌面/俯视摆放时方向乱跳。仅在判定值与当前不同时写入，触发的 @Published 通知最少。
-    private func updateOrientationFromAcceleration(_ a: CMAcceleration) {
-        let absX = abs(a.x)
-        let absY = abs(a.y)
-        let absZ = abs(a.z)
-
-        // 主轴必须显著大于 z 轴（设备不能太平），且至少 0.5g 量级才算"明确指向"
-        guard max(absX, absY) > 0.5, max(absX, absY) > absZ else { return }
-
-        let candidate: UIDeviceOrientation
-        if absY > absX {
-            candidate = a.y < 0 ? .portrait : .portraitUpsideDown
-        } else {
-            // landscapeLeft（home 在右）：accel.x ≈ -1；landscapeRight（home 在左）：accel.x ≈ +1
-            candidate = a.x > 0 ? .landscapeRight : .landscapeLeft
-        }
-
-        guard candidate != currentDeviceOrientation else { return }
-        currentDeviceOrientation = candidate
-        previewDeviceOrientation = candidate
-        applyVideoOrientationToOutputs()
-    }
-
-    /// 停止加速度计（页面退出时调用）
-    private func stopAccelerometerOrientationUpdates() {
-        if let motionManager, motionManager.isAccelerometerActive {
-            motionManager.stopAccelerometerUpdates()
-        }
-    }
-
-    private func bootstrapInitialOrientationIfNeeded() {
-        if previewDeviceOrientation == nil || previewDeviceOrientation == .unknown {
-            if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
-                let io = scene.effectiveGeometry.interfaceOrientation
-                let dev: UIDeviceOrientation
-                switch io {
-                case .portrait: dev = .portrait
-                case .portraitUpsideDown: dev = .portraitUpsideDown
-                case .landscapeLeft: dev = .landscapeRight
-                case .landscapeRight: dev = .landscapeLeft
-                default: dev = .portrait
-                }
-                previewDeviceOrientation = dev
-                currentDeviceOrientation = dev
-                applyVideoOrientationToOutputs()
-            }
+    private func startOrientationMonitoring() {
+        motionMonitor.start(trace: diagnostics) { [weak self] orientation in
+            guard let self, self.isCameraVisible, orientation != self.currentDeviceOrientation else { return }
+            self.currentDeviceOrientation = orientation
         }
     }
 
@@ -667,7 +595,6 @@ final class CameraManager: NSObject, ObservableObject {
     func updatePreviewInterfaceOrientation(_ orientation: UIInterfaceOrientation) {
         guard orientation != .unknown, orientation != previewInterfaceOrientation else { return }
         previewInterfaceOrientation = orientation
-        applyVideoOrientationToOutputs()
         diagnostics.event("preview_interface_rotation", "interface=\(orientation.rawValue) preview_deg=\(Int(previewRotationAngle))")
     }
 
@@ -681,20 +608,14 @@ final class CameraManager: NSObject, ObservableObject {
         // The window determines preview geometry; gravity determines the native still
         // and buffered movie's frozen capture orientation. A locked phone stays portrait.
         guard sessionConfigured, let graph else { return }
-        let previewAngle = previewRotationAngle
-        let captureAngle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
+        guard let captureAngle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture else { return }
         let intent = sessionIntent
         let generation = diagnosticGeneration
-        sessionQueue.async { [previewUnderlay] in
+        sessionQueue.async {
             guard intent.withLock({ $0.permitsStart(generation) }) else { return }
-            Self.applyRotation(previewAngle, to: previewUnderlay.layer.connection)
-            if let captureAngle {
-                Self.applyRotation(captureAngle, to: graph.photo.connection(with: .video))
-            }
+            Self.applyRotation(captureAngle, to: graph.photo.connection(with: .video))
         }
-        if let captureAngle {
-            Log.orientation.info("rotation_requested preview=\(Int(previewAngle))° capture=\(Int(captureAngle))° device=\(self.currentDeviceOrientation.rawValue)")
-        }
+        Log.orientation.info("rotation_requested capture=\(Int(captureAngle))° device=\(self.currentDeviceOrientation.rawValue)")
     }
 
     // MARK: - 4. 对焦 / 曝光补偿
@@ -979,7 +900,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Live Photo requests sound by default. Device tests can exercise silent capture explicitly.
     func setPhotoCaptureMode(_ mode: PhotoCaptureMode, sound: Bool = true) {
-        diagnostics.event("capture_mode_requested", "mode=\(mode.rawValue) sound=\(sound) permission=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        diagnostics.event("capture_mode_requested", "mode=\(mode.rawValue) sound=\(sound)")
         switch mode {
         case .livePhoto where LivePhotoEncoderConfiguration.isSupported: photoCaptureModeDesired = .livePhoto
         case .hdr where PhotoCaptureMode.supportsHDR: photoCaptureModeDesired = .hdr
@@ -1179,6 +1100,7 @@ final class CameraManager: NSObject, ObservableObject {
         let trace = diagnostics
         trace.event("camera_configuration_requested", "generation=\(token)")
         if sessionConfigured { resumeSessionIfPossible(); return }
+        startOrientationMonitoring()
         if captureDevice == nil {
             captureDevice = await withCheckedContinuation { continuation in
                 let queuedAt = ProcessInfo.processInfo.systemUptime
@@ -1208,7 +1130,6 @@ final class CameraManager: NSObject, ObservableObject {
             if supports24MP { try? await PhotoLibrary.ensureAuthorized(trace: trace) }
         }
         guard !Task.isCancelled, sessionIntent.withLock({ $0.permitsStart(token) }) else { return }
-        let underlay = previewUnderlay
         let intent = sessionIntent
         // A cold start after cancelling configuration needs a new graph. A fully
         // configured session is retained by the separate background-resume path.
@@ -1219,7 +1140,7 @@ final class CameraManager: NSObject, ObservableObject {
         let graph = await withCheckedContinuation { continuation in
             sessionQueue.async {
                 if let previousGraph {
-                    Self.releaseSession(previousGraph, underlay: underlay, shutterAudio: shutterAudio, trace: trace)
+                    Self.releaseSession(previousGraph, shutterAudio: shutterAudio, trace: trace)
                 }
                 let graph = trace.measure("camera_capture_graph_create") { CaptureGraph() }
                 continuation.resume(returning: graph)
@@ -1227,7 +1148,6 @@ final class CameraManager: NSObject, ObservableObject {
         }
         guard !Task.isCancelled, intent.withLock({ $0.permitsStart(token) }) else { return }
         captureGraph.withLock { $0 = graph }
-        setupOrientationMonitoring()
         beginCameraPreparation()
         if #available(iOS 18.0, *) {
             systemControls = CameraSystemControlsAdapter(trace: trace, hardwareQueue: sessionQueue,
@@ -1245,7 +1165,6 @@ final class CameraManager: NSObject, ObservableObject {
         let output = graph.photo
         let videoOutput = graph.video
         let audioOutput = graph.audio
-        let previewAngle = previewRotationAngle
         let previewQueue = self.previewQueue
         let controls = systemControls
         // 把 MainActor 上的 currentFocalLength 抓到 closure 里——sessionQueue 上不能跨回主 actor 读
@@ -1282,7 +1201,6 @@ final class CameraManager: NSObject, ObservableObject {
                     let videoInput = try trace.measure("session_input_create") { try AVCaptureDeviceInput(device: device) }
                     if captureSession.canAddInput(videoInput) {
                         trace.measure("session_input_add") { captureSession.addInput(videoInput) }
-                        trace.measure("session_preview_underlay_connect") { underlay.layer.session = captureSession }
                     }
 
                     // 麦克风在**初始建图期**一并挂上（Live+声音开且已授权）：此刻 session 尚未
@@ -1368,10 +1286,6 @@ final class CameraManager: NSObject, ObservableObject {
                 trace.measure("session_commit_configuration") { captureSession.commitConfiguration() }
                 Log.session.info("session_configuration_done ms=\(Log.ms(since: configurationStarted)) preview_proxy=\(videoOutput.deliversPreviewSizedOutputBuffers)")
                 guard intent.withLock({ $0.permitsStart(token) }) else { return }
-                if let connection = underlay.layer.connection {
-                    Self.applyRotation(previewAngle, to: connection)
-                    if connection.isVideoStabilizationSupported { connection.preferredVideoStabilizationMode = .off }
-                }
                 self.shutterAudio.configure(recording: Self.audioInput(in: captureSession) != nil, output: output)
                 let startTimer = Log.perf("session_start_running", logger: Log.session)
                 trace.measure("session_start_running") { captureSession.startRunning() }
@@ -1950,7 +1864,6 @@ final class CameraManager: NSObject, ObservableObject {
                           at: ProcessInfo.processInfo.systemUptime)
                   }) else { return }
             let logName = change.newValue.flatMap { $0?.localizedName } ?? "nil"
-            let rampingAtFlip = dev.isRampingVideoZoom
             self.diagnostics.event("focal_constituent_changed", "focal_seq=\(stamp.focalSequence) generation=\(stamp.generation) \(Self.deviceDiagnosticFields(dev))")
             Task { @MainActor in
                 guard self.lensSourceStability.withLock({ $0.observationEpoch == observationEpoch }),
@@ -1958,13 +1871,6 @@ final class CameraManager: NSObject, ObservableObject {
                 if self.activeConstituentName != logName {
                     self.activeConstituentName = logName
                     Log.session.info("constituent_active_changed name=\(logName, privacy: .public)")
-                }
-                // 静止期翻转（非 ramp 中）= 病理性双跳 → 底衬遮罩窗口（见 underlayFlipMaskUntil）。
-                // 与跨镜头预遮罩共用遮罩窗口,只延长不缩短——两者触发条件互斥（翻转遮罩只打
-                // 非 ramp 状态,预遮罩只打 ramp 中的跨镜头拉远）,max 合并纯保险。
-                if !rampingAtFlip {
-                    self.underlayFlipMaskUntil = max(self.underlayFlipMaskUntil, CFAbsoluteTimeGetCurrent() + 0.45)
-                    self.diagnostics.event("preview_flip_mask", "lens=\(logName) reason=flip_at_rest")
                 }
                 self.updateActiveConstituentZoomCeiling()
                 if self.lensCaptureGate.sourceDidChange(stamp: stamp) {
@@ -2010,81 +1916,6 @@ final class CameraManager: NSObject, ObservableObject {
     func previewZoomCrop() -> CGFloat {
         ExtendedPreviewZoom.cropFactor(zoom: lastObservedDeviceZoom,
             streamCeiling: cropCeilingSync.withLock { $0.renderCeiling }, usesPreviewProxy: usesPreviewProxyBuffers)
-    }
-
-    /// 预览渲染器每 vsync 调用的过渡入口（LensTransitionCompositor 架构的单一接线点）：
-    /// - crop：扩展数字变焦倍率（≥1，`previewZoomCrop()`，帧对齐后的分母）；
-    /// - metalOpacity：主源视图透明度（停顿窗口内淡出、露出系统预览底衬，恢复后淡回）。
-    func previewTransitionPlan() -> (crop: CGFloat, metalOpacity: CGFloat) {
-        let crop = previewZoomCrop()
-        var mainFrameAge = previewFrames.frameAge(at: ProcessInfo.processInfo.systemUptime)
-        // 静止期镜头翻转的遮罩窗口内视主源为「过期」：主源淡出、露出系统预览层的
-        // crossfade，窗口结束且帧流新鲜后自然淡回（见 underlayFlipMaskUntil）。
-        if CFAbsoluteTimeGetCurrent() < underlayFlipMaskUntil {
-            mainFrameAge = .infinity
-        }
-        let underlayAvailable = previewUnderlay.layer.superlayer != nil && sessionConfigured
-        // An ordinary capture stall must keep the graded frame opaque. The ungraded
-        // system stream may cover a lens handoff, but cannot replace the film look
-        // whenever disk/system work briefly delays the video delegate.
-        let lensTransitionActive = CFAbsoluteTimeGetCurrent() < underlayFlipMaskUntil
-            || lensCaptureGate.isTransitioning
-        underlayBlender.transitionFloor = LensTransitionPremask.tintFloor
-        let opacity = underlayBlender.update(
-            mainFrameAge: mainFrameAge,
-            underlayAvailable: underlayAvailable,
-            lensTransitionActive: lensTransitionActive,
-            now: CFAbsoluteTimeGetCurrent()
-        )
-        recordPreviewUnderlayBlend(1 - opacity, frameAge: mainFrameAge)
-        updateUnderlayFramingAlignment(crop: crop)
-        return (crop, opacity)
-    }
-
-    /// 底衬取景与主源对齐：低光长焦被钳制时，主源用 ExtendedPreviewZoom 居中裁切补足
-    ///（200mm 请求预览流钳在 100mm 取景，渲染器裁 2× 补回）；底衬若不跟着放大，停顿
-    /// 窗口淡入时会瞬间跳回 100mm 取景。按同一倍率把底衬层绕中心放大——与渲染器的
-    /// 居中裁切语义一致（anchorPoint 默认即中心）。禁用隐式动画：每 vsync 直写 transform。
-    private func updateUnderlayFramingAlignment(crop: CGFloat) {
-        let layer = previewUnderlay.layer
-        guard crop.isFinite, crop >= 1 else { return }
-        guard abs(crop - lastUnderlayAlignmentCrop) > 0.003 else { return }
-        lastUnderlayAlignmentCrop = crop
-        let active = crop > 1.0005
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.setAffineTransform(active ? CGAffineTransform(scaleX: crop, y: crop) : .identity)
-        CATransaction.commit()
-        if active != underlayAlignmentActive {
-            underlayAlignmentActive = active
-            diagnostics.event("preview_underlay_alignment", "state=\(active ? "scaled" : "identity") crop=\(String(format: "%.2f", crop))")
-        }
-    }
-
-    /// 记录底衬的可见贡献（1 - Metal alpha）。底衬自身始终不透明，
-    /// 仅上层 Metal 淡入淡出，避免两层同时透明时漏出黑底。
-    private func recordPreviewUnderlayBlend(_ value: CGFloat, frameAge: TimeInterval) {
-        guard abs(value - lastUnderlayOpacity) > 0.003 else { return }
-        lastUnderlayOpacity = value
-        let revealing = value > 0.5
-        if revealing != underlayBlendLogged {
-            underlayBlendLogged = revealing
-            // 帧龄可为 .infinity（无帧或翻转遮罩窗口强制过期）：Int() 会 fatal，按 watchdog 惯例记 -1。
-            diagnostics.event("preview_underlay_blend",
-                "state=\(revealing ? "reveal" : "conceal") contribution=\(String(format: "%.2f", value)) main_frame_age_ms=\(frameAge.isFinite ? Int(frameAge * 1_000) : -1)")
-        }
-    }
-
-    /// Mount the display layer without changing its AVFoundation connection.
-    func mountPreviewUnderlay(in host: CALayer) -> AVCaptureVideoPreviewLayer {
-        let layer = previewUnderlay.layer
-        // Only the upper Metal view fades. Fading both layers exposes the black background.
-        layer.opacity = 1
-        host.addSublayer(layer)
-        lastUnderlayOpacity = 0
-        underlayBlendLogged = false
-        diagnostics.event("preview_underlay_attached")
-        return layer
     }
 
     /// 根据系统压力等级动态调整预览帧率，防止过热降频
@@ -2415,14 +2246,6 @@ final class CameraManager: NSObject, ObservableObject {
         let hardwareNow = max(1, videoCaptureDevice.map { CGFloat($0.videoZoomFactor) } ?? currentZoomFactor)
         let crossesConstituent = focalInfo.crossesConstituentBoundary(fromZoom: hardwareNow, toZoom: finalZoom)
         beginLensSwitch(zoom: finalZoom, zslGraceMs: 150, maxWaitMs: crossesConstituent ? 2800 : 1200, hardwarePending: true)
-        // 跨镜头拉远从第 0ms 预遮主源(见 LensTransitionPremask):消除停顿开头的冻结
-        // 窗口与淡出重影,底衬的系统 crossfade 直接接管切换;拉近可能无缝,不遮。
-        if LensTransitionPremask.shouldMask(crossesConstituent: crossesConstituent, fromZoom: hardwareNow, toZoom: finalZoom) {
-            let deadline = CFAbsoluteTimeGetCurrent() + LensTransitionPremask.windowSeconds
-            underlayFlipMaskUntil = max(underlayFlipMaskUntil, deadline)
-            diagnostics.event("preview_premask",
-                "focal_seq=\(focalSequence) to_mm=\(option.rawValue) from_zoom=\(String(format: "%.2f", hardwareNow)) to_zoom=\(String(format: "%.2f", finalZoom)) window_ms=\(Int(LensTransitionPremask.windowSeconds * 1_000))")
-        }
         // 同 constituent 内的短跳用**高速短 ramp**：立即设置（上一版）消除了 ramp 死启动的
         // 迟滞感，但真机观感反馈「跳变生硬」——离散跳切对连续取景的视觉冲击大于 ~200-300ms
         // 的连续运动（同镜头跳变 ≤1 档光变，高速率 32 下实际时长与此相当）。跨 switchover
@@ -3076,9 +2899,7 @@ final class CameraManager: NSObject, ObservableObject {
         hasReceivedPreviewFrame = false
         previewFrames.resetFirstFrame()
         setReadiness(.idle)
-        // 停止加速度计读取（与 setupOrientationMonitoring 配对）
-        stopAccelerometerOrientationUpdates()
-        previewIsOpaque = false
+        motionMonitor.stop()
 
         // setSampleBufferDelegate(nil) 与 stopRunning() 都是阻塞调用——主线程同步执行
         // 会让左滑返回动画卡顿。整体下放到 sessionQueue。
@@ -3089,14 +2910,13 @@ final class CameraManager: NSObject, ObservableObject {
         }
         let trace = diagnostics
         let stopQueuedAt = ProcessInfo.processInfo.systemUptime
-        sessionQueue.async { [previewUnderlay] in
+        sessionQueue.async {
             trace.event("session_stop_dequeued", "wait_ms=\(Diagnostics.milliseconds(since: stopQueuedAt))")
-            Self.releaseSession(graph, underlay: previewUnderlay, shutterAudio: shutterAudio, trace: trace)
+            Self.releaseSession(graph, shutterAudio: shutterAudio, trace: trace)
         }
     }
 
-    nonisolated private static func releaseSession(_ graph: CaptureGraph, underlay: PreviewUnderlay,
-                                                    shutterAudio: CameraShutterAudio, trace: DiagnosticTrace) {
+    nonisolated private static func releaseSession(_ graph: CaptureGraph, shutterAudio: CameraShutterAudio, trace: DiagnosticTrace) {
         let session = graph.session
         let stopping = trace.span("session_stop_release")
         let timer = Log.perf("session_stop_release", logger: Log.session)
@@ -3105,9 +2925,6 @@ final class CameraManager: NSObject, ObservableObject {
             graph.audio.setSampleBufferDelegate(nil, queue: nil)
         }
         if session.isRunning { trace.measure("session_stop_running") { session.stopRunning() } }
-        if underlay.layer.session === session {
-            trace.measure("session_preview_underlay_disconnect") { underlay.layer.session = nil }
-        }
         if #available(iOS 18.0, *), session.controlsDelegateCallbackQueue != nil {
             trace.measure("session_controls_delegate_detach") { session.setControlsDelegate(nil, queue: nil) }
         }

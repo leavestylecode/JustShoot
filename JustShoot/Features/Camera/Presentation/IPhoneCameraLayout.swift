@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private let cameraHorizontalInset: CGFloat = 16
 
@@ -8,12 +9,11 @@ struct IPhoneCameraPage<Controls: View, Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     let showsPicker: Bool
     var reduceMotion = false
-    var canHideTopBar = true
     @ViewBuilder var controls: Controls
     @ViewBuilder var content: Content
 
     var body: some View {
-        let showsTopBar = !showsPicker || !canHideTopBar
+        let showsTopBar = !showsPicker
         content
             .padding(.top, showsTopBar ? 52 : 0)
             .overlay(alignment: .top) {
@@ -31,9 +31,22 @@ struct IPhoneCameraPage<Controls: View, Content: View>: View {
                 .allowsHitTesting(showsTopBar)
                 .accessibilityHidden(!showsTopBar)
             }
-            .background(colorScheme == .light ? Color.white : .black)
             .animation(reduceMotion ? nil : .smooth(duration: 0.34), value: showsPicker)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.34), value: showsTopBar)
+            .background(colorScheme == .light ? Color.white : .black)
+    }
+}
+
+extension View {
+    func cameraDestinationSafeArea() -> some View {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let bottomInset = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first(where: { $0.windowScene?.activationState == .foregroundActive })?
+            .safeAreaInsets.bottom ?? 0
+        // The tab bar animates outside the destination. Use the window's inset
+        // so the viewfinder and capture bar keep their positions during the push.
+        return safeAreaPadding(.bottom, isPad ? 0 : bottomInset)
+            .ignoresSafeArea(.container, edges: isPad ? .all : .bottom)
     }
 }
 

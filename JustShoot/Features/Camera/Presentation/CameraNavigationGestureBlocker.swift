@@ -9,7 +9,6 @@ extension View {
         standardCameraTransition()
             .navigationBarBackButtonHidden(true)
             .toolbar(.hidden, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
             .background(CameraNavigationGestureBlocker(onInterfaceOrientation: onInterfaceOrientation))
     }
 }

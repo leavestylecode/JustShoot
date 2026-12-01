@@ -14,7 +14,7 @@ import AVFoundation
 /// Ordinary test runs never capture. Use a stationary, textured subject for framing.
 final class PhysicalCameraPipelineTests: XCTestCase {
     @MainActor
-    func testCameraEntryRevealsThePresentedFilmFrameWithoutTakingAPhoto() async throws {
+    func testCameraEntryOpensTheCoverAndPresentsAFilmFrameWithoutTakingAPhoto() async throws {
         guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_CAMERA_ENTRY"] == "1" else {
             throw XCTSkip("Enable live viewfinder validation on an authorized physical device")
         }
@@ -60,7 +60,13 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             XCTAssertTrue(camera.entryPreparation.isPreviewRevealed, camera.entryPreparation.pendingRequirements)
             XCTAssertFalse(camera.entryPreparation.isRevealed)
             XCTAssertNil(camera.beginCaptureAdmission())
-            print("camera_entry_validation attempt=\(attempt) first_presented_frame_ms=\(Diagnostics.milliseconds(since: requestedAt))")
+            let revealMS = Diagnostics.milliseconds(since: requestedAt)
+            let presentationDeadline = ContinuousClock.now + .seconds(2)
+            while camera.previewFrames.presentedFrame?.lutKey != key, ContinuousClock.now < presentationDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(camera.previewFrames.presentedFrame?.lutKey, key)
+            print("camera_entry_validation attempt=\(attempt) cover_open_ms=\(revealMS) presented_frame_ms=\(Diagnostics.milliseconds(since: requestedAt))")
             if #available(iOS 18.0, *), let session = camera.session, session.supportsControls {
                 while session.controlsDelegate == nil, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(10))
@@ -73,20 +79,38 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                let wideOption = camera.focalInfo.options.first(where: { $0.mm == ultraWide.nativeMm }) {
                 let original = camera.currentFocalLength
                 camera.updateEntryPipelineReady(true)
-                for target in [wideOption, original] where target != camera.currentFocalLength {
+                let tele = camera.focalInfo.teleConstituent.flatMap { lens in
+                    camera.focalInfo.options.first { $0.mm == lens.nativeMm }
+                }
+                for target in ([wideOption, original, tele, wideOption, original] as [FocalLengthOption?]).compactMap({ $0 })
+                    where target != camera.currentFocalLength {
                     let selectedAt = ProcessInfo.processInfo.systemUptime
                     camera.setFocalLength(target)
                     XCTAssertEqual(camera.currentFocalLength, target)
                     let settledDeadline = ContinuousClock.now + .seconds(8)
+                    let metal = try XCTUnwrap(cameraMetalView(in: window))
+                    var maximumPresentedAge = 0.0
                     while camera.capturePreview(lutKey: key) == nil, ContinuousClock.now < settledDeadline {
+                        XCTAssertEqual(metal.alpha, 1)
+                        if let frame = camera.previewFrames.presentedFrame {
+                            XCTAssertEqual(frame.lutKey, key)
+                            maximumPresentedAge = max(maximumPresentedAge,
+                                ProcessInfo.processInfo.systemUptime - frame.capturedAt)
+                        }
                         try await Task.sleep(for: .milliseconds(20))
                     }
                     XCTAssertNotNil(camera.capturePreview(lutKey: key), "A graded frame for \(target.mm)mm must reach the preview")
-                    print("camera_focal_validation focal_mm=\(target.rawValue) capturable_preview_ms=\(Diagnostics.milliseconds(since: selectedAt))")
+                    print("camera_focal_validation focal_mm=\(target.rawValue) capturable_preview_ms=\(Diagnostics.milliseconds(since: selectedAt)) max_presented_age_ms=\(maximumPresentedAge * 1000)")
                 }
             }
         }
         #endif
+    }
+
+    @MainActor
+    private func cameraMetalView(in view: UIView) -> CameraPreviewMetalView? {
+        if let metal = view as? CameraPreviewMetalView { return metal }
+        return view.subviews.lazy.compactMap { self.cameraMetalView(in: $0) }.first
     }
 
     @MainActor
@@ -1327,12 +1351,9 @@ private struct ValidationViewfinder: View {
     var showsEntryCover = false
 
     var body: some View {
-        ZStack {
-            CameraPreviewUnderlayView(manager: camera)
-            RealtimePreviewView(manager: camera, resourcesReady: camera.entryPreparation.resourcesReady,
-                lutCacheKey: key, preparedLUT: texture,
-                grain: profile.grain, optics: profile.optics, chromatic: profile.effectiveChromatic)
-        }
+        RealtimePreviewView(manager: camera, resourcesReady: camera.entryPreparation.resourcesReady,
+            lutCacheKey: key, preparedLUT: texture,
+            grain: profile.grain, optics: profile.optics, chromatic: profile.effectiveChromatic)
             .aspectRatio(camera.previewAspectRatio, contentMode: .fit)
             .background(.black)
         .overlay {

@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import SwiftUI
 import SwiftData
@@ -153,6 +154,88 @@ final class MainTabNavigationTests: XCTestCase {
         }
     }
 
+    func testPhysicalCameraViewfinderKeepsItsPositionDuringRepeatedPushes() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_CAMERA_ENTRY"] == "1"
+            && UIDevice.current.userInterfaceIdiom == .phone
+            && AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "Enable navigation validation on an authorized iPhone")
+        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let route = TestRoute()
+        let usesSystemTabBar: Bool
+        if #available(iOS 26, *) { usesSystemTabBar = true } else { usesSystemTabBar = false }
+        let host = UIHostingController(rootView: TabNavigationFixture(route: route, showsActualCamera: true)
+            .environment(\.capsuleTabSelection, usesSystemTabBar ? nil : .constant(.films))
+            .modelContainer(container)
+            .environmentObject(FilmCurveLibrary())
+            .environment(MembershipStore()))
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let nav = try XCTUnwrap(navigationController(in: host))
+        let tabs = try XCTUnwrap(nav.tabBarController)
+        func isSystemBarHidden() -> Bool {
+            if #available(iOS 26, *) { return tabs.isTabBarHidden }
+            return true
+        }
+
+        for attempt in 1...3 {
+            let start = ProcessInfo.processInfo.systemUptime
+            withAnimation { route.path = [1] }
+            var firstLayout: TimeInterval?
+            var firstLivePreview: TimeInterval?
+            var frames: [CGRect] = []
+            var mainGap = 0.0
+            var lastSample = start
+            repeat {
+                try await Task.sleep(for: .milliseconds(10))
+                let now = ProcessInfo.processInfo.systemUptime
+                mainGap = max(mainGap, now - lastSample)
+                lastSample = now
+                guard let iris = cameraView(in: nav.topViewController?.viewIfLoaded, type: CameraEntryIrisView.self),
+                      iris.window === window, !iris.bounds.isEmpty else { continue }
+                firstLayout = firstLayout ?? now - start
+                frames.append(iris.convert(iris.bounds, to: window))
+                if iris.layer.backgroundColor == nil,
+                   cameraView(in: nav.topViewController?.viewIfLoaded, type: CameraPreviewMetalView.self) != nil {
+                    firstLivePreview = firstLivePreview ?? now - start
+                }
+            } while ProcessInfo.processInfo.systemUptime - start < 5
+                && (firstLivePreview == nil || ProcessInfo.processInfo.systemUptime - start < 1.25)
+            let shell = try XCTUnwrap(firstLayout)
+            let preview = try XCTUnwrap(firstLivePreview)
+            let final = try XCTUnwrap(frames.last)
+            let displacement = frames.map { max(abs($0.minY - final.minY), abs($0.maxY - final.maxY)) }.max() ?? 0
+            print("camera_push attempt=\(attempt) shell_ms=\(shell * 1000) preview_ms=\(preview * 1000) main_gap_ms=\(mainGap * 1000) viewfinder_dy_pt=\(displacement)")
+            XCTAssertLessThan(shell, 0.25)
+            XCTAssertLessThan(mainGap, 0.25)
+            XCTAssertLessThanOrEqual(displacement, 1)
+            XCTAssertTrue(isSystemBarHidden())
+
+            withAnimation { route.path = [] }
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+                && (nav.transitionCoordinator != nil || nav.viewControllers.count != 1 || (usesSystemTabBar && isSystemBarHidden()))
+            XCTAssertEqual(nav.viewControllers.count, 1)
+            if usesSystemTabBar { XCTAssertFalse(isSystemBarHidden()) }
+        }
+    }
+
+    private func cameraView<T: UIView>(in view: UIView?, type: T.Type) -> T? {
+        if let match = view as? T { return match }
+        return view?.subviews.lazy.compactMap { self.cameraView(in: $0, type: type) }.first
+    }
+
     private final class TestRoute: ObservableObject {
         @Published var path: [Int] = []
     }
@@ -177,13 +260,16 @@ final class MainTabNavigationTests: XCTestCase {
     private struct TabNavigationFixture: View {
         @ObservedObject var route: TestRoute
         var cameraProbes: CameraLayoutProbes?
+        var showsActualCamera = false
 
         var body: some View {
             TabView {
                 NavigationStack(path: $route.path) {
                     Color.clear.mainTabRoot(.films)
                         .navigationDestination(for: Int.self) { _ in
-                            if let cameraProbes {
+                            if showsActualCamera {
+                                CameraView(source: .preset(.fujiProvia100F))
+                            } else if let cameraProbes {
                                 IPhoneCameraPage(showsPicker: false) { EmptyView() } content: {
                                     IPhoneCameraLayout(showsPicker: false) {
                                         LayoutProbe { cameraProbes.viewfinder = $0 }
@@ -205,6 +291,7 @@ final class MainTabNavigationTests: XCTestCase {
                                     }
                                 }
                                 .cameraButtonOnlyNavigation()
+                                .cameraDestinationSafeArea()
                                 .statusBarHidden()
                                 .persistentSystemOverlays(.hidden)
                             } else {

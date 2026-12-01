@@ -42,6 +42,13 @@ struct CameraEntryPreparation: Equatable, Sendable {
         isRevealed && expectedLUTKey != nil && expectedLUTKey == preparedLUTKey && expectedLUTKey == renderedLUTKey
     }
     var coversContent: Bool { !isPreviewRevealed }
+    /// Intermediate native readiness changes do not affect the SwiftUI shell.
+    func hasSameVisibleState(as other: Self) -> Bool {
+        phase == other.phase && resourcesReady == other.resourcesReady
+            && isPreviewRevealed == other.isPreviewRevealed
+            && isCurrentLookRendered == other.isCurrentLookRendered
+    }
+
     var failure: Failure? {
         guard case .failed(let failure) = phase else { return nil }
         return failure

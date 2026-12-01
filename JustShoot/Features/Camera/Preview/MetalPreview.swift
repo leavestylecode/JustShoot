@@ -185,53 +185,6 @@ final class CameraPreviewMetalView: MTKView {
     }
 }
 
-// MARK: - 系统预览底衬（Apple 官方推荐的预览显示路径，作为镜头切换过渡的第二显示源）
-//
-// AVCaptureVideoPreviewLayer 是 AVFoundation 官方文档推荐的标准预览显示层，由系统在
-// 服务进程自行合成：虚拟设备切镜头时它拿到系统的 crossfade 合成流而非停帧（系统相机
-// 同款显示路径）。把它垫在 Metal 预览之下，镜头切换停顿的窗口由 PreviewUnderlayBlender
-// 把主源淡出、露出这层实时画面，过渡结束后淡回胶片分级渲染。不参与会话连接结构、
-// 不改 sessionPreset、零采集链路影响（设计记录见 LensTransitionCompositor.swift）。
-
-/// The host only manages geometry and visibility. The camera owns the capture connection.
-struct CameraPreviewUnderlayView: UIViewRepresentable {
-    let manager: CameraManager
-
-    func makeUIView(context: Context) -> PreviewUnderlayUIView {
-        let view = PreviewUnderlayUIView(frame: .zero)
-        view.backgroundColor = .black
-        view.isUserInteractionEnabled = false
-        view.clipsToBounds = true
-        view.previewLayer = manager.mountPreviewUnderlay(in: view.layer)
-        return view
-    }
-
-    func updateUIView(_ uiView: PreviewUnderlayUIView, context: Context) {}
-
-    static func dismantleUIView(_ uiView: PreviewUnderlayUIView, coordinator: ()) {
-        uiView.removePreviewLayer()
-    }
-}
-
-final class PreviewUnderlayUIView: UIView {
-    weak var previewLayer: CALayer?
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard let previewLayer, previewLayer.superlayer === layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        previewLayer.bounds = CGRect(origin: .zero, size: bounds.size)
-        previewLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        CATransaction.commit()
-    }
-
-    func removePreviewLayer() {
-        if let previewLayer, previewLayer.superlayer === layer { previewLayer.removeFromSuperlayer() }
-        previewLayer = nil
-    }
-}
-
 // MARK: - 实时预览视图（全 Metal 管线：CVPixelBuffer → compute shader → drawable）
 struct RealtimePreviewView: UIViewRepresentable {
     let manager: CameraManager
@@ -262,10 +215,9 @@ struct RealtimePreviewView: UIViewRepresentable {
         view.enableSetNeedsDisplay = false
         view.preferredFramesPerSecond = 60
         view.framebufferOnly = false  // 允许 compute shader 写入 drawable
-        // 非不透明：主帧流停顿的窗口内本视图按合成器计划淡出（view.alpha < 1），露出下层
-        // 系统预览底衬（CameraPreviewUnderlayView）。渲染内容本身始终全幅覆盖 drawable
-        //（aspect-fill），alpha 只做视图级合成，不影响 Metal 路径。
-        view.isOpaque = false
+        // The last graded drawable stays visible across native lens handoffs.
+        view.isOpaque = true
+        view.backgroundColor = .black
         // 预览降分辨率：2x 而非 3x，减少 55% 像素量
         view.configurePreviewScale(min(context.environment.displayScale, 2.0))
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
@@ -519,15 +471,6 @@ struct RealtimePreviewView: UIViewRepresentable {
                   UIApplication.shared.applicationState == .active else { return }
             let flow = manager?.flowDiagnostics
             guard let preparedLUT, preparedLUT.key == lutCacheKey else { flow?.skipped(.lut); return }
-            // 过渡计划（每 vsync 拉一次，即使没有新帧也要执行——淡出/淡回正发生在停顿窗口，
-            // 那时恰无新帧）：crop = 扩展数字变焦倍率（帧对齐后的渲染侧上限作分母，见
-            // PreviewCropCeilingSynchronizer）；metalOpacity = 停顿窗口内淡出本视图、露出
-            // 系统预览底衬，恢复后淡回；普通拍照停顿保持胶片层不透明。
-            let transitionPlan = manager?.previewTransitionPlan() ?? (crop: 1, metalOpacity: 1)
-            // Entry readiness needs a real GPU frame behind its opaque loading overlay.
-            // UIKit must not suppress this view through the ordinary lens-transition fade.
-            view.alpha = manager?.entryPreparation.isRevealed == true ? transitionPlan.metalOpacity : 1
-            manager?.updatePreviewOpacity(view.alpha)
             // 帧去重：如果相机没有产生新帧，跳过渲染（crop 在稳态是常量，重复帧无需重绘）
             guard let (pixelBuffer, frameId, capturedAt, focalSequence, sourceRevision) = manager?.previewFrames.latestFrame() else {
                 flow?.skipped(.noFrame)
@@ -670,8 +613,9 @@ struct RealtimePreviewView: UIViewRepresentable {
             // landscape iPad windows and upside-down rotations of the same size.
             let rotation = CameraOrientationPolicy.previewRotation(for: manager?.previewInterfaceOrientation ?? .portrait)
 
+            let crop = manager?.previewZoomCrop() ?? 1
             let framing = CameraFraming.previewTransform(input: CGSize(width: inW, height: inH),
-                rotation: rotation, output: CGSize(width: outW, height: outH), zoom: transitionPlan.crop)
+                rotation: rotation, output: CGSize(width: outW, height: outH), zoom: crop)
 
             // 色温响应增益每帧取一次：内部低通平滑消化 WB 读数的量化台阶。
             let chromaticGain = chromaticGainForFrame()
@@ -798,15 +742,17 @@ struct RealtimePreviewView: UIViewRepresentable {
             let submittedAt = ProcessInfo.processInfo.systemUptime
             let completionGate = self.completionGate
             let manager = self.manager
-            // Each changed look requires its own presentation confirmation. Native
-            // configuration warmup must still precede the first accepted frame.
+            // While the iris covers the view, the compositor can discard every
+            // drawable without presenting it. A completed, graded render opens
+            // the iris. Capture still requires a confirmed presentation below.
             let lookKey = presentedLookKey ?? lutCacheKey
             let readiness = manager?.needsPreviewRender(lutKey: lookKey, capturedAt: capturedAt) == true
                 ? completionGate.ticket(generation: generation, lutKey: lookKey) : nil
+            let isCovered = manager?.entryPreparation.coversContent == true
             let flowStamp = flow?.submitted(at: submittedAt, capturedAt: capturedAt)
             let renderedFrame = CameraPreviewFrame(buffer: pixelBuffer, generation: generation,
                 frameID: frameId, capturedAt: capturedAt, lutKey: lookKey, rotation: rotation,
-                crop: transitionPlan.crop, outputSize: CGSize(width: outW, height: outH), grainSeed: params.grainSeed,
+                crop: crop, outputSize: CGSize(width: outW, height: outH), grainSeed: params.grainSeed,
                 chromaticGain: chromaticGain, lutIntensity: params.lutIntensity,
                 focalSequence: focalSequence, sourceRevision: sourceRevision)
             let presentationLease = CameraPreviewPresentationLease(renderedFrame)
@@ -858,9 +804,7 @@ struct RealtimePreviewView: UIViewRepresentable {
                 semaphore.signal()
                 if let flowStamp { flow?.recycled(flowStamp, waitMS: (ProcessInfo.processInfo.systemUptime - completedAt) * 1_000) }
                 let succeeded = buffer.status == .completed
-                // Simulator drawables do not reliably report presentation. On a
-                // device only presentation unlocks capture; GPU failure still ends
-                // preparation with the existing retry UI.
+                // Simulator drawables do not reliably report presentation.
                 #if targetEnvironment(simulator)
                 if let frame = presentationLease.takeFrame(), succeeded {
                     manager?.recordPresentedPreview(frame, at: completedAt)
@@ -868,7 +812,7 @@ struct RealtimePreviewView: UIViewRepresentable {
                 let notifyCompletion = true
                 #else
                 if !succeeded { _ = presentationLease.takeFrame() }
-                let notifyCompletion = !succeeded
+                let notifyCompletion = isCovered || !succeeded
                 #endif
                 if notifyCompletion, let readiness, completionGate.complete(readiness) {
                     Task { @MainActor [weak self] in

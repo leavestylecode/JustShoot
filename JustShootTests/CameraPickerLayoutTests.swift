@@ -63,6 +63,7 @@ final class CameraPickerLayoutTests: XCTestCase {
                     }
                 }
                 .cameraButtonOnlyNavigation()
+                .cameraDestinationSafeArea()
             }
             .preferredColorScheme(scheme)
             .statusBarHidden()

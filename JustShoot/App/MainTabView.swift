@@ -61,6 +61,10 @@ struct MainTabView: View {
         }
         .task(id: isRevealed, priority: .utility) {
             guard isRevealed else { return }
+            await CameraManager.prepareBackCameraDiscovery()
+        }
+        .task(id: isRevealed, priority: .utility) {
+            guard isRevealed else { return }
             // A fast camera entry awaits the same shared resources in its own preparation.
             try? await PreviewMetalResources.warmUp()
             guard !Task.isCancelled else { return }
