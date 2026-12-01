@@ -34,7 +34,7 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
             audio.configure(recording: false, supportsCustomSound: true)
             audio.setMode(.automatic)
             XCTAssertTrue(audio.canSuppressNativeSound(for: .automatic, supported: true))
-            XCTAssertEqual(session.category, original)
+            XCTAssertEqual(session.category, .ambient)
             XCTAssertTrue(audio.play(.automatic))
             audio.setMode(.on)
             XCTAssertTrue(audio.canSuppressNativeSound(for: .on, supported: true))
@@ -46,8 +46,9 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
             XCTAssertFalse(audio.canSuppressNativeSound(for: .on, supported: true))
             XCTAssertFalse(audio.play(.on))
             XCTAssertFalse(audio.play(.off))
-            XCTAssertEqual(session.category, original)
+            XCTAssertEqual(session.category, .ambient)
             audio.stop()
+            XCTAssertEqual(session.category, original)
             XCTAssertFalse(audio.canSuppressNativeSound(for: .automatic, supported: true))
         }
     }
@@ -63,7 +64,11 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
                 audio.setMode(mode)
                 XCTAssertTrue(audio.canSuppressNativeSound(for: mode, supported: true))
                 XCTAssertEqual(session.category, .playAndRecord)
-                XCTAssertEqual(session.mode, .videoRecording)
+                XCTAssertEqual(session.mode, .default)
+                XCTAssertTrue(session.categoryOptions.contains(.mixWithOthers))
+                XCTAssertFalse(session.categoryOptions.contains(.duckOthers))
+                XCTAssertFalse(session.categoryOptions.contains(.interruptSpokenAudioAndMixWithOthers))
+                XCTAssertTrue(session.categoryOptions.contains(.allowBluetoothA2DP))
             }
             audio.stop()
             XCTAssertEqual(session.category, originalCategory)
@@ -78,7 +83,7 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
             let camera = CameraShutterAudio()
             let secondCamera = CameraShutterAudio()
             secondCamera.configure(recording: false, supportsCustomSound: true)
-            XCTAssertEqual(session.category, original)
+            XCTAssertEqual(session.category, .ambient)
             camera.setMode(.on)
             camera.configure(recording: true, supportsCustomSound: true)
             XCTAssertEqual(session.category, .playAndRecord)
@@ -90,11 +95,37 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
             camera.stop()
             XCTAssertEqual(session.category, .playback)
             secondCamera.setMode(.automatic)
-            XCTAssertEqual(session.category, original)
+            XCTAssertEqual(session.category, .ambient)
             XCTAssertTrue(secondCamera.play(.automatic))
             secondCamera.stop()
             XCTAssertEqual(session.category, original)
         }
+    }
+
+    func testSwitchingBetweenStillsAndLivePhotosKeepsTheShutterMixable() async {
+        let audio = CameraShutterAudio()
+        let session = AVAudioSession.sharedInstance()
+        let otherAudioWasPlaying = session.isOtherAudioPlaying
+        for recording in [false, true, false] {
+            await onCameraHardwareQueue {
+                audio.configure(recording: recording, supportsCustomSound: true)
+            }
+            for mode in ShutterSoundMode.allCases {
+                await onCameraHardwareQueue {
+                    audio.setMode(mode)
+                    XCTAssertTrue(audio.canSuppressNativeSound(for: mode, supported: true))
+                    XCTAssertTrue(session.category == .ambient || session.categoryOptions.contains(.mixWithOthers))
+                    XCTAssertFalse(session.categoryOptions.contains(.duckOthers))
+                    XCTAssertFalse(session.categoryOptions.contains(.interruptSpokenAudioAndMixWithOthers))
+                    XCTAssertEqual(audio.play(mode), mode != .off)
+                }
+                // Allow the complete 175 ms sample to play before changing the session category.
+                try? await Task.sleep(for: .milliseconds(220))
+                if otherAudioWasPlaying { XCTAssertTrue(session.isOtherAudioPlaying) }
+            }
+        }
+        await onCameraHardwareQueue { audio.stop() }
+        if otherAudioWasPlaying { XCTAssertTrue(session.isOtherAudioPlaying) }
     }
 
     // Camera teardown restores the process-wide audio session asynchronously on this queue.

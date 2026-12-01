@@ -4,7 +4,7 @@ import AudioToolbox
 /// Camera windows share one process-wide audio session. All accesses run on
 /// CameraManager.hardwareQueue. A second window must never take the microphone from a Live Photo.
 private final class ShutterAudioSession: @unchecked Sendable {
-    enum Use: Int { case idle, playback, recording }
+    enum Use: Int { case idle, ambient, playback, recording }
     private struct Requirement {
         let use: Use
         let followsSilentMode: Bool
@@ -20,9 +20,7 @@ private final class ShutterAudioSession: @unchecked Sendable {
     var permitsSystemSound: Bool { use != .recording || session.allowHapticsAndSystemSoundsDuringRecording }
 
     func update(owner: UUID, use requested: Use, followsSilentMode: Bool, refreshRecording: Bool = false) throws {
-        // An automatic shutter needs no playback session, but must stay audible outside Silent Mode
-        // when another camera window starts recording.
-        if requested == .idle && !followsSilentMode {
+        if requested == .idle {
             requirements.removeValue(forKey: owner)
         } else {
             requirements[owner] = Requirement(use: requested, followsSilentMode: followsSilentMode)
@@ -39,8 +37,7 @@ private final class ShutterAudioSession: @unchecked Sendable {
         }
         if next == .idle {
             guard let previousCategory else { return }
-            do { try session.setActive(false, options: .notifyOthersOnDeactivation) }
-            catch { Log.session.error("camera_audio_deactivate_failed error=\(error.localizedDescription, privacy: .public)") }
+            deactivate()
             try session.setCategory(previousCategory.0, mode: previousCategory.1, options: previousCategory.2)
             use = .idle
             self.previousCategory = nil
@@ -49,13 +46,25 @@ private final class ShutterAudioSession: @unchecked Sendable {
                 previousCategory = (session.category, session.mode, session.categoryOptions)
             }
             switch next {
-            case .playback: try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
+            case .ambient:
+                // Capture may activate the shared session. Ambient mixes by default; the automatic
+                // shutter itself uses System Sound Services and needs no explicit activation.
+                try session.setCategory(.ambient, mode: .default)
+                if use == .playback || use == .recording { deactivate() }
+            case .playback:
+                try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
+                try session.setActive(true)
             case .recording:
-                try session.setCategory(.playAndRecord, mode: .videoRecording,
-                                        options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
+                // Enabling HFP alongside A2DP gives the hands-free profile priority on headphones.
+                // Keep an existing hands-free route, otherwise allow stereo playback with the phone mic.
+                var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
+                if session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
+                    options.insert(.allowBluetoothHFP)
+                }
+                try session.setCategory(.playAndRecord, mode: .default, options: options)
+                try session.setActive(true)
             case .idle: break
             }
-            try session.setActive(true)
             use = next
         } else if refreshRecording && next == .recording {
             try session.setActive(true)
@@ -64,6 +73,11 @@ private final class ShutterAudioSession: @unchecked Sendable {
             try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
             enabledRecordingFeedback = true
         }
+    }
+
+    private func deactivate() {
+        do { try session.setActive(false, options: .notifyOthersOnDeactivation) }
+        catch { Log.session.error("camera_audio_deactivate_failed error=\(error.localizedDescription, privacy: .public)") }
     }
 }
 
@@ -109,9 +123,10 @@ final class CameraShutterAudio: @unchecked Sendable {
     private func reconcile(refreshRecording: Bool = false) {
         let audible = active && canReplace && mode != .off
         let requested: ShutterAudioSession.Use
-        if recording { requested = .recording }
+        if !active { requested = .idle }
+        else if recording { requested = .recording }
         else if audible && mode == .on { requested = .playback }
-        else { requested = .idle }
+        else { requested = .ambient }
         if !audible || mode != .on {
             player?.stop()
             player = nil

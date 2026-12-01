@@ -1211,8 +1211,8 @@ final class CameraManager: NSObject, ObservableObject {
                         if let microphone = AVCaptureDevice.default(for: .audio),
                            let audioInput = try? AVCaptureDeviceInput(device: microphone),
                            captureSession.canAddInput(audioInput) {
-                            trace.measure("session_audio_input_add") { captureSession.addInput(audioInput) }
                             self.shutterAudio.configure(recording: true, output: output)
+                            trace.measure("session_audio_input_add") { captureSession.addInput(audioInput) }
                             trace.event("audio_input_builtin", "inputs=\(captureSession.inputs.count)")
                         } else {
                             trace.event("audio_input_builtin_failed", "reason=create_or_add")
