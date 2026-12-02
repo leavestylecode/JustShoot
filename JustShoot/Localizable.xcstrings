@@ -3829,6 +3829,17 @@
         }
       }
     },
+    "LIVE" : {
+      "comment" : "Short, non-interactive Live Photo badge in the photo viewer.",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实况"
+          }
+        }
+      }
+    },
     "Live Photo" : {
       "localizations" : {
         "zh-Hans" : {

@@ -183,8 +183,6 @@ private struct LivePhotoPage: View {
                 }
             }
         }
-        // LIVE 角标不在这里画——图片区会延伸到导航栏下方，贴顶会被导航栏遮挡。改由 PhotoDetailView
-        // 在安全区内（导航栏下方）统一绘制，见 body 的 .overlay。
         // photo.id + isCurrent 任一变化都重评估：翻到该页（isCurrent 变 true）即异步加载 live 资源。
         .task(id: LoadRequest(photoID: photo.id, assetID: photo.isDeleted ? nil : photo.assetLocalIdentifier,
             isCurrent: isCurrent, maxPixel: targetMaxPixel, attempt: loadAttempt)) {
@@ -272,19 +270,4 @@ private struct ZoomableLivePhotoView: UIViewRepresentable {
     }
 
     final class Coordinator { var liveView: PHLivePhotoView? }
-}
-
-/// 左上角 LIVE 标识（仿系统相册详情页）。
-struct LiveBadge: View {
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "livephoto")
-        }
-        .accessibilityLabel("Live Photo")
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(AppSurfaceMaterial.ultraThin, in: Capsule())
-    }
 }

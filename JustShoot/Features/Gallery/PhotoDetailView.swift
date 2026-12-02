@@ -348,10 +348,14 @@ struct PhotoDetailView: View {
 
     private var detailControls: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 24) {
                 detailHeader
-                liveBadge
+                if currentPhoto?.isLivePhoto == true {
+                    LiveBadge()
+                        .allowsHitTesting(false)
+                }
             }
+            .padding(.horizontal, 16)
             .modifier(PhotoInformationChrome(controller: dismisser, travel: -8))
             Spacer()
             strip.modifier(PhotoInformationChrome(controller: dismisser, travel: 16))
@@ -394,7 +398,6 @@ struct PhotoDetailView: View {
         }
         .buttonStyle(.plain)
         .frame(minHeight: 44)
-        .padding(.horizontal, 16)
     }
 
     private var detailBackButton: some View {
@@ -447,16 +450,6 @@ struct PhotoDetailView: View {
             .frame(height: 150)
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(false)
-    }
-
-    private var liveBadge: some View {
-        HStack {
-            if currentPhoto?.isLivePhoto == true { LiveBadge() }
-            Spacer()
-        }
-        .padding(.leading, 8)
-        .padding(.top, 8)
-        .allowsHitTesting(false)
     }
 
     private var strip: some View {
@@ -730,6 +723,22 @@ struct PhotoDetailView: View {
                 }
             }
         }
+    }
+}
+
+private struct LiveBadge: View {
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "livephoto")
+            Text("LIVE")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .legacyGlassSurface(Capsule(), material: .regular)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Live Photo")
     }
 }
 
