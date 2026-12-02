@@ -49,6 +49,7 @@ struct CameraExposureApplication: Sendable {
     private var applied: UInt64 = 0
     private var failed: UInt64?
     private var pending: Request?
+    private(set) var cadence = CameraAdjustmentCadence()
 
     var isReady: Bool { applied == sequence && failed == nil }
     var hasFailed: Bool { failed == sequence }
@@ -61,15 +62,17 @@ struct CameraExposureApplication: Sendable {
         return schedule
     }
 
-    mutating func takePending() -> Request? {
+    mutating func takePending(at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Request? {
         defer { pending = nil }
+        if pending != nil { cadence.started(at: uptime) }
         return pending
     }
 
     func permits(_ request: Request) -> Bool { request.epoch == epoch }
 
-    mutating func acknowledge(_ request: Request) {
+    mutating func acknowledge(_ request: Request, bufferTime: CMTime) {
         guard permits(request) else { return }
+        guard bufferTime.isNumeric else { fail(request); return }
         applied = max(applied, request.sequence)
     }
 
@@ -95,6 +98,14 @@ struct CameraExposureApplication: Sendable {
         applied = 0
         failed = nil
         pending = nil
+        cadence = CameraAdjustmentCadence()
+    }
+
+    /// Queued writes and their callbacks belonged to the previous run of the session.
+    mutating func reapplyAfterResume(_ bias: Float) -> Bool {
+        guard !isReady else { return false }
+        reset()
+        return request(bias)
     }
 
     /// The system slider has already written the device property when its action runs.

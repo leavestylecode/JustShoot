@@ -50,7 +50,7 @@ private struct ActiveCameraView: View {
     @ObservedObject private var capturePipeline = CapturePipeline.shared
     @State private var preparedLUT: (key: String, lut: CubeLUT, texture: PreviewLUTTexture,
         profile: FilmRenderProfile, adjustment: ResolvedCameraColorAdjustment?)?
-    @State private var lutPreparationCadence = CameraLUTPreparationCadence()
+    @State private var lutPreparationCadence = CameraAdjustmentCadence()
     @State private var previewLUTRequests: AsyncStream<Void>.Continuation?
     @State private var entryRetryRevision: UInt64 = 0
     @State private var preparedPickerCovers: [FilmPreset: UIImage] = [:]
@@ -88,8 +88,9 @@ private struct ActiveCameraView: View {
     }
 
     var body: some View {
-        let lookKey = previewLUTKey
-        let preparationID = previewLUTPreparationID
+        let baseKey = basePreviewLUTKey
+        let lookKey = ColorTemperatureLUT.cacheKey(baseKey: baseKey, adjustment: whiteBalanceCompensation.adjustment)
+        let preparationID = previewLUTPreparationID(baseKey: baseKey)
         let presentationKey = preparedLUT?.key == lookKey ? lookKey : nil
         Group {
             if isIPad {
@@ -117,6 +118,7 @@ private struct ActiveCameraView: View {
             DiagnosticWatchdog.shared.addCamera(id: manager.diagnostics.id, flow: manager.flowDiagnostics) { [weak manager] in manager?.previewHealth() }
             manager.diagnostics.event("camera_view_appear")
             cameraManager.setEntrySceneActive(scenePhase == .active)
+            cameraManager.setReviewingPhotos(isReviewingPhotos)
             cameraManager.updateEntryPipelineReady(capturePipeline.isPrepared)
             cameraManager.updateEntryLUT(expectedKey: previewLUTKey, preparedKey: preparedLUT?.key)
             cameraManager.setShutterSound(shutterSound)
@@ -511,6 +513,7 @@ private struct ActiveCameraView: View {
             controlRotationAngle: controlRotationAngle,
             orientation: cameraManager.controlsOrientation,
             onPresentationChanged: { reviewing in
+                cameraManager.setReviewingPhotos(reviewing)
                 isReviewingPhotos = reviewing
                 if reviewing { shutterExposure = nil }
             }
@@ -728,10 +731,12 @@ private struct ActiveCameraView: View {
         cameraManager.setPhotoCaptureMode(captureMode)
     }
     private var basePreviewLUTKey: String {
-        FilmProcessor.shared.composedLUTCacheKey(source.lutCacheKey, curve: selectedCurve)
+        source.lutCacheKey(curve: selectedCurve)
     }
 
-    private var previewLUTPreparationID: String { "\(basePreviewLUTKey)#retry-\(entryRetryRevision)" }
+    private func previewLUTPreparationID(baseKey: String) -> String { "\(baseKey)#retry-\(entryRetryRevision)" }
+
+    private var previewLUTPreparationID: String { previewLUTPreparationID(baseKey: basePreviewLUTKey) }
 
     private var previewLUTKey: String {
         ColorTemperatureLUT.cacheKey(baseKey: basePreviewLUTKey, adjustment: whiteBalanceCompensation.adjustment)

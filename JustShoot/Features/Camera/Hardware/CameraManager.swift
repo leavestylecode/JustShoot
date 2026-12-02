@@ -476,6 +476,7 @@ final class CameraManager: NSObject, ObservableObject {
     private func setReadiness(_ value: CameraReadiness) {
         if readiness != value {
             readiness = value
+            if value == .ready { sessionIntent.withLock { $0.didBecomeReady() } }
             diagnostics.event("camera_state", "state=\(value.logValue) generation=\(diagnosticGeneration)")
             Log.session.info("camera_readiness state=\(value.logValue, privacy: .public)")
         }
@@ -505,7 +506,9 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// UI ready 的单一判定点：session 配置完成、当前周期首帧已到、初始焦段与 ZSL grace 已稳定。
     private func promoteReadinessIfPossible() {
-        guard isCameraVisible, !sessionInterrupted, sessionIntent.withLock({ $0.wantsRunning }) else { return }
+        // Frames may already be flowing while startRunning is still returning on the hardware queue.
+        guard isCameraVisible, readiness != .configuring, readiness != .failed,
+              !sessionInterrupted, sessionIntent.withLock({ $0.wantsRunning }) else { return }
         if lensCaptureGate.hasFailed {
             // An entry cannot recover by polling a terminally failed focal request.
             // After entry, leave the focal controls available for an explicit retry.
@@ -537,6 +540,7 @@ final class CameraManager: NSObject, ObservableObject {
     }
     func updateEntryPipelineReady(_ ready: Bool) { entryCoordinator.updateEntryPipelineReady(ready) }
     func setEntrySceneActive(_ active: Bool) { entryCoordinator.setEntrySceneActive(active) }
+    func setReviewingPhotos(_ reviewing: Bool) { entryCoordinator.setReviewingPhotos(reviewing) }
     func needsPreviewRender(lutKey: String, capturedAt: TimeInterval) -> Bool {
         entryCoordinator.needsPreviewRender(lutKey: lutKey, capturedAt: capturedAt)
     }
@@ -736,7 +740,8 @@ final class CameraManager: NSObject, ObservableObject {
         let intent = sessionIntent
         let generation = diagnosticGeneration
         let trace = diagnostics
-        sessionQueue.async {
+        let delay = application.withLock { $0.cadence.delay(at: ProcessInfo.processInfo.systemUptime) }
+        sessionQueue.asyncAfter(deadline: .now() + delay) {
             guard intent.withLock({ $0.permitsStart(generation) }),
                   let request = application.withLock({ $0.takePending() }),
                   application.withLock({ $0.permits(request) }) else { return }
@@ -750,8 +755,9 @@ final class CameraManager: NSObject, ObservableObject {
                     return
                 }
                 device.setExposureTargetBias(request.bias) { time in
-                    application.withLock { $0.acknowledge(request) }
-                    applying.end("applied", "buffer_time=\(time.seconds)")
+                    application.withLock { $0.acknowledge(request, bufferTime: time) }
+                    applying.end(time.isNumeric ? "applied" : "unconfirmed",
+                        "sequence=\(request.sequence) buffer_time=\(time.seconds)")
                 }
             } catch {
                 application.withLock { $0.fail(request) }
@@ -959,8 +965,14 @@ final class CameraManager: NSObject, ObservableObject {
                 switching.end("configured", "live_supported=\(output.isLivePhotoCaptureSupported) live_enabled=\(output.isLivePhotoCaptureEnabled) preview_proxy=\(videoOutput.deliversPreviewSizedOutputBuffers)")
             }
             Task { @MainActor in
-                guard self.diagnosticGeneration == generation else { return }
+                guard self.session === captureSession else { return }
                 self.photoDeliveryConfigurationPending = false
+                // A pause keeps this output. Release its outstanding request even when the
+                // generation changed, then apply the latest selection if it is running again.
+                guard self.diagnosticGeneration == generation else {
+                    self.reconcilePhotoDelivery()
+                    return
+                }
                 self.usesDeferredPhotoDelivery = output.isAutoDeferredPhotoDeliveryEnabled
                 self.usesPreviewProxyBuffers = videoOutput.deliversPreviewSizedOutputBuffers
                 // In-flight callbacks from the old output cannot authorize the
@@ -1099,7 +1111,10 @@ final class CameraManager: NSObject, ObservableObject {
     private func configureAndStartSession(token: UInt64) async {
         let trace = diagnostics
         trace.event("camera_configuration_requested", "generation=\(token)")
-        if sessionConfigured { resumeSessionIfPossible(); return }
+        if sessionConfigured, let graph {
+            resumeConfiguredSession(graph, generation: token)
+            return
+        }
         startOrientationMonitoring()
         if captureDevice == nil {
             captureDevice = await withCheckedContinuation { continuation in
@@ -1384,6 +1399,7 @@ final class CameraManager: NSObject, ObservableObject {
 
         // Scene lifecycle owns background stop/restart. Other AVFoundation interruptions
         // (e.g. camera in use by another client) wait for interruptionEnded.
+        let observedSession = ObjectIdentifier(captureSession)
         sessionInterruptionObserver = NotificationCenter.default.addObserver(
             forName: AVCaptureSession.wasInterruptedNotification,
             object: captureSession,
@@ -1393,7 +1409,7 @@ final class CameraManager: NSObject, ObservableObject {
             // Swift 6 strict concurrency 会报 "sending 'note' risks causing data races"。
             let reason = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int ?? -1
             Task { @MainActor in
-                guard let self, self.isCameraVisible else { return }
+                guard let self, self.session.map(ObjectIdentifier.init) == observedSession, self.isCameraVisible else { return }
                 let shouldWait = self.sessionIntent.withLock {
                     $0.interrupt(reason: AVCaptureSession.InterruptionReason(rawValue: reason))
                 }
@@ -1415,7 +1431,8 @@ final class CameraManager: NSObject, ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.sessionIntent.withLock({ $0.endInterruption() }) else { return }
+                guard let self, self.session.map(ObjectIdentifier.init) == observedSession,
+                      self.sessionIntent.withLock({ $0.endInterruption() }) else { return }
                 self.diagnostics.event("session_interruption_ended")
                 Log.session.info("session_interruption_ended → resume")
                 self.resumeSessionIfPossible()
@@ -1424,18 +1441,29 @@ final class CameraManager: NSObject, ObservableObject {
         sessionRuntimeErrorObserver = NotificationCenter.default.addObserver(
             forName: AVCaptureSession.runtimeErrorNotification,
             object: captureSession,
-            queue: .main
-        ) { [weak self] note in
-            // 同上：把 AVError 拆成 Sendable 标量再跨 Task。
-            let err = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
-            let code = err?.code.rawValue ?? -1
-            let desc = err?.localizedDescription ?? "nil"
-            Task { @MainActor in
-                guard let self else { return }
-                self.diagnostics.event("session_runtime_error", "code=\(code)")
-                Log.session.error("session_runtime_error code=\(code) desc=\(desc, privacy: .public)")
-                // 大多数 runtime error 是 mediaServicesWereReset / sessionWasInterrupted 类，重启即可恢复
-                self.resumeSessionIfPossible()
+            queue: nil
+        ) { [weak self, weak captureSession] note in
+            guard let self, let captureSession else { return }
+            let generation = self.diagnosticGeneration
+            let error = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
+            let cause = error?.userInfo[NSUnderlyingErrorKey] as? NSError
+            let fields = "code=\(error?.code ?? -1) underlying_domain=\(cause?.domain ?? "none") underlying_code=\(cause?.code ?? 0)"
+            // Sample after any in-progress start/stop. A late notification alone cannot
+            // tell us whether AVFoundation has already resumed delivering frames.
+            Self.hardwareQueue.async { [weak self] in
+                let running = captureSession.isRunning
+                self?.diagnostics.event("session_runtime_error", "generation=\(generation) running=\(running) \(fields)")
+                Log.session.error("session_runtime_error \(fields, privacy: .public) running=\(running)")
+                Task { @MainActor [weak self] in
+                    guard let self, let graph = self.graph, graph.session === captureSession,
+                          self.isCameraVisible, self.sessionConfigured,
+                          UIApplication.shared.applicationState != .background,
+                          let token = self.sessionIntent.withLock({
+                              $0.recoverStoppedSession(generation: generation, isRunning: running)
+                          }) else { return }
+                    self.beginEntryPreparation(generation: token)
+                    self.resumeConfiguredSession(graph, generation: token)
+                }
             }
         }
 
@@ -2749,22 +2777,27 @@ final class CameraManager: NSObject, ObservableObject {
         sessionQueue.async {
             defer { pause.end() }
             let timer = Log.perf("session_pause", logger: Log.session)
-            if let captureSession, captureSession.isRunning { captureSession.stopRunning() }
+            // An interrupted session retains its implicit start request until explicitly stopped.
+            captureSession?.stopRunning()
             shutterAudio.stop()
             timer.end()
         }
     }
 
     func resumeSessionIfPossible() {
-        diagnostics.event("camera_resume_requested", "visible=\(isCameraVisible) interrupted=\(sessionInterrupted)")
-        guard isCameraVisible, !sessionInterrupted,
+        guard isCameraVisible, sessionIntent.withLock({ $0.needsForegroundResume }),
               UIApplication.shared.applicationState != .background else { return }
+        diagnostics.event("camera_resume_requested")
         guard sessionConfigured, let graph else { requestCameraPermission(); return }
+        let token = sessionIntent.withLock { $0.request(running: true) }
+        beginEntryPreparation(generation: token)
+        resumeConfiguredSession(graph, generation: token)
+    }
+
+    private func resumeConfiguredSession(_ graph: CaptureGraph, generation token: UInt64) {
         let pendingFocal = lensCaptureGate.isTransitioning ? currentFocalLength : nil
         lensSettleTask?.cancel()
         lensSettleTask = nil
-        let token = sessionIntent.withLock { $0.request(running: true) }
-        beginEntryPreparation(generation: token)
         let intent = sessionIntent
         beginCameraPreparation()
         let captureSession = graph.session
@@ -2795,20 +2828,27 @@ final class CameraManager: NSObject, ObservableObject {
                       intent.withLock({ $0.permitsStart(token) }) else { return }
                 self.entryDeviceConfigurationFinished(generation: token,
                     completedAt: completedAt, status: running ? "resumed" : "resume_failed")
-                self.setReadiness(running ? .waitingForFirstFrame : .failed)
-                if running { self.applyVideoOrientationToOutputs() }
-                if running, let pendingFocal {
+                guard running else { self.setReadiness(.failed); return }
+                self.reconcilePhotoDelivery()
+                self.setReadiness(.waitingForFirstFrame)
+                self.applyVideoOrientationToOutputs()
+                let bias = self.exposureBias
+                if let device = self.videoCaptureDevice,
+                   self.exposureApplication.withLock({ $0.reapplyAfterResume(bias) }) {
+                    self.scheduleExposureApplication(device: device)
+                }
+                if let pendingFocal {
                     // A hardware callback from the previous generation is deliberately ignored.
                     // Reissue the pending selection instead of leaving its acknowledgement gate closed.
                     self.applyFocalLength(pendingFocal, animated: false)
-                } else if running, !self.lensCaptureGate.hasFailed, let device = self.videoCaptureDevice {
+                } else if !self.lensCaptureGate.hasFailed, let device = self.videoCaptureDevice {
                     self.beginLensSwitch(zoom: self.lensCaptureGate.targetZoom ?? device.videoZoomFactor,
                         zslGraceMs: 150, maxWaitMs: 1200)
                 }
                 self.promoteReadinessIfPossible()
                 self.updateLivePhotoBuffer()
                 self.reconcileAudioInput()
-                if running { self.prepareForFirstCapture() }
+                self.prepareForFirstCapture()
                 self.startLocationServices()
             }
         }

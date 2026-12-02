@@ -3,6 +3,34 @@ import AVFoundation
 @testable import JustShoot
 
 final class CameraPerformancePolicyTests: XCTestCase {
+    func testTransientInactivityPreservesTheRunningOrStartingGeneration() {
+        var intent = CameraSessionIntent()
+        let start = intent.request(running: true)
+        XCTAssertFalse(intent.needsForegroundResume)
+        XCTAssertNil(intent.recoverStoppedSession(generation: start, isRunning: true))
+        XCTAssertTrue(intent.permitsStart(start))
+        _ = intent.request(running: false)
+        XCTAssertTrue(intent.needsForegroundResume)
+        XCTAssertNil(intent.recoverStoppedSession(generation: start, isRunning: false))
+    }
+
+    func testRuntimeErrorOnlyRestartsTheCurrentStoppedSessionOnce() throws {
+        var intent = CameraSessionIntent()
+        let first = intent.request(running: true)
+        let resumed = try XCTUnwrap(intent.recoverStoppedSession(generation: first, isRunning: false))
+        XCTAssertNil(intent.recoverStoppedSession(generation: first, isRunning: false))
+        XCTAssertTrue(intent.permitsStart(resumed))
+        XCTAssertNil(intent.recoverStoppedSession(generation: resumed, isRunning: false),
+            "A failed restart can post another runtime error before it returns")
+        intent.didBecomeReady()
+        let later = try XCTUnwrap(intent.recoverStoppedSession(generation: resumed, isRunning: false))
+        XCTAssertTrue(intent.interrupt(reason: .videoDeviceInUseByAnotherClient))
+        XCTAssertFalse(intent.needsForegroundResume)
+        XCTAssertNil(intent.recoverStoppedSession(generation: later, isRunning: false))
+        XCTAssertTrue(intent.endInterruption())
+        XCTAssertTrue(intent.needsForegroundResume)
+    }
+
     func testStopInvalidatesQueuedStart() {
         var intent = CameraSessionIntent()
         let start = intent.request(running: true)

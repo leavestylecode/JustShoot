@@ -15,6 +15,7 @@ final class CameraEntryCoordinator {
     private var entryResourcesTask: Task<Void, Never>?
     private var entryTimer = CameraEntryPreparation.ActiveTimer()
     private var entrySceneIsActive = true
+    private var isReviewingPhotos = false
     private var entryPipelineIsReady = false
     private var previewRendererIsUnavailable = false
     private var entryFailedLUTKey: String?
@@ -24,18 +25,21 @@ final class CameraEntryCoordinator {
     private let stateChanged: (CameraEntryPreparation) -> Void
     private let prepareResources: @Sendable () async throws -> Void
     private let prepareCaptureResources: @Sendable () async throws -> Void
+    private let uptime: () -> TimeInterval
 
     init(diagnostics: DiagnosticTrace, isCurrentGeneration: @escaping (UInt64) -> Bool,
          readinessSnapshot: @escaping () -> Readiness,
          stateChanged: @escaping (CameraEntryPreparation) -> Void,
          prepareResources: @escaping @Sendable () async throws -> Void = PreviewMetalResources.warmUpForRenderer,
-         prepareCaptureResources: @escaping @Sendable () async throws -> Void = { try await FilmProcessor.shared.warmUpForCapture() }) {
+         prepareCaptureResources: @escaping @Sendable () async throws -> Void = { try await FilmProcessor.shared.warmUpForCapture() },
+         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.diagnostics = diagnostics
         self.isCurrentGeneration = isCurrentGeneration
         self.readinessSnapshot = readinessSnapshot
         self.stateChanged = stateChanged
         self.prepareResources = prepareResources
         self.prepareCaptureResources = prepareCaptureResources
+        self.uptime = uptime
     }
 
     // MARK: - Entry preparation
@@ -63,6 +67,11 @@ final class CameraEntryCoordinator {
 
     func setEntrySceneActive(_ active: Bool) {
         entrySceneIsActive = active
+        updateEntryClock()
+    }
+
+    func setReviewingPhotos(_ reviewing: Bool) {
+        isReviewingPhotos = reviewing
         updateEntryClock()
     }
 
@@ -117,11 +126,12 @@ final class CameraEntryCoordinator {
         entryFailedLUTKey = nil
     }
 
-    private var countsEntryTime: Bool { entrySceneIsActive && readinessSnapshot().countsTime }
+    private var countsEntryTime: Bool { entrySceneIsActive && !isReviewingPhotos && readinessSnapshot().countsTime }
 
     func updateEntryClock() {
         guard entryPreparation.isPreparing else { return }
-        entryTimer.update(at: ProcessInfo.processInfo.systemUptime, counting: countsEntryTime)
+        entryTimer.update(at: uptime(), counting: countsEntryTime)
+        if entryTimer.elapsed >= 12 { failEntry(.timedOut) }
     }
 
     func beginEntryPreparation(generation: UInt64) {
@@ -130,7 +140,7 @@ final class CameraEntryCoordinator {
         var next = entryPreparation
         next.begin(generation: generation)
         publishEntry(next)
-        entryTimer.reset(at: ProcessInfo.processInfo.systemUptime, counting: countsEntryTime)
+        entryTimer.reset(at: uptime(), counting: countsEntryTime)
         if previewRendererIsUnavailable { failEntry(.previewUnavailable); return }
         if entryFailedLUTKey == entryPreparation.expectedLUTKey, entryFailedLUTKey != nil {
             failEntry(.filmUnavailable)
@@ -175,10 +185,7 @@ final class CameraEntryCoordinator {
                 self.refreshEntryReadiness()
                 guard self.entryPreparation.isPreparing else { return }
                 self.updateEntryClock()
-                if self.entryTimer.elapsed >= 12 {
-                    self.failEntry(.timedOut)
-                    return
-                }
+                guard self.entryPreparation.isPreparing else { return }
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
             }
         }

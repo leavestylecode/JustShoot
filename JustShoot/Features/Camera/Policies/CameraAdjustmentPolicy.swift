@@ -1,9 +1,9 @@
 import CoreGraphics
 import UIKit
 
-/// Keep gesture-driven LUT work within the camera's 30 fps cadence. New values can
+/// Keep gesture-driven adjustments within the camera's 30 fps cadence. New values can
 /// replace the pending value without interrupting work or moving the next deadline.
-struct CameraLUTPreparationCadence: Sendable {
+struct CameraAdjustmentCadence: Sendable {
     static let minimumInterval: TimeInterval = 1.0 / 30.0
     private var lastStartedAt: TimeInterval?
 

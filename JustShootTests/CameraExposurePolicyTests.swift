@@ -2,6 +2,47 @@ import XCTest
 @testable import JustShoot
 
 final class CameraExposurePolicyTests: XCTestCase {
+    func testDraggingCoalescesWritesUntilTheNextPreviewFrame() throws {
+        var state = CameraExposureApplication()
+        XCTAssertTrue(state.request(0.1))
+        _ = try XCTUnwrap(state.takePending(at: 10))
+        XCTAssertTrue(state.request(0.2))
+        XCTAssertGreaterThan(state.cadence.delay(at: 10.01), 0)
+        XCTAssertFalse(state.request(0.3))
+        XCTAssertEqual(state.cadence.delay(at: 10.04), 0)
+        XCTAssertEqual(try XCTUnwrap(state.takePending(at: 10.04)).bias, 0.3)
+    }
+
+    func testUnconfirmedExposureCannotReleaseShutterOrInvalidateANewerWrite() throws {
+        var state = CameraExposureApplication()
+        _ = state.request(-0.5)
+        let first = try XCTUnwrap(state.takePending())
+        _ = state.request(-0.7)
+        let latest = try XCTUnwrap(state.takePending())
+        state.acknowledge(first, bufferTime: .invalid)
+        XCTAssertFalse(state.hasFailed)
+        state.acknowledge(latest, bufferTime: .indefinite)
+        XCTAssertTrue(state.hasFailed)
+        XCTAssertFalse(state.isReady)
+        XCTAssertTrue(state.retryFailed(latest.bias))
+        state.acknowledge(try XCTUnwrap(state.takePending()), bufferTime: .zero)
+        XCTAssertTrue(state.isReady)
+    }
+
+    func testResumeReschedulesQueuedExposureAndRejectsEarlierCallbacks() throws {
+        var state = CameraExposureApplication()
+        _ = state.request(0.3)
+        let old = try XCTUnwrap(state.takePending())
+        _ = state.request(0.8)
+        XCTAssertTrue(state.reapplyAfterResume(0.8))
+        let resumed = try XCTUnwrap(state.takePending())
+        XCTAssertEqual(resumed.bias, 0.8)
+        state.acknowledge(old, bufferTime: .zero)
+        XCTAssertFalse(state.isReady)
+        state.acknowledge(resumed, bufferTime: .zero)
+        XCTAssertFalse(state.reapplyAfterResume(0.8))
+    }
+
     func testNextShutterRetriesFailedEVAndStillRequiresItsAcknowledgement() throws {
         var state = CameraExposureApplication()
         _ = state.request(0.7)
@@ -11,11 +52,11 @@ final class CameraExposurePolicyTests: XCTestCase {
         let retry = try XCTUnwrap(state.takePending())
         XCTAssertEqual(retry.bias, 0.7)
         XCTAssertFalse(state.retryFailed(0.7), "Only one recovery request is scheduled per failed application")
-        state.acknowledge(failed)
+        state.acknowledge(failed, bufferTime: .zero)
         XCTAssertFalse(state.isReady, "An old acknowledgement must not release the retry")
         state.fail(failed)
         XCTAssertFalse(state.hasFailed)
-        state.acknowledge(retry)
+        state.acknowledge(retry, bufferTime: .zero)
         XCTAssertTrue(state.isReady)
     }
 
@@ -24,11 +65,11 @@ final class CameraExposurePolicyTests: XCTestCase {
         _ = state.request(-1)
         let old = try XCTUnwrap(state.takePending())
         state.markTimedOut()
-        state.acknowledge(old)
+        state.acknowledge(old, bufferTime: .zero)
         XCTAssertFalse(state.isReady)
         XCTAssertTrue(state.retryFailed(-1))
         let retry = try XCTUnwrap(state.takePending())
-        state.acknowledge(retry)
+        state.acknowledge(retry, bufferTime: .zero)
         XCTAssertTrue(state.isReady)
         state.markTimedOut()
         XCTAssertTrue(state.isReady, "An already applied EV is not invalidated by a different preparation timeout")
@@ -42,7 +83,7 @@ final class CameraExposurePolicyTests: XCTestCase {
         let latest = try XCTUnwrap(state.takePending())
         XCTAssertEqual(latest.bias, 0.5)
         XCTAssertFalse(state.isReady)
-        state.acknowledge(latest)
+        state.acknowledge(latest, bufferTime: .zero)
         XCTAssertTrue(state.isReady)
     }
 
@@ -81,11 +122,11 @@ final class CameraExposurePolicyTests: XCTestCase {
         XCTAssertFalse(state.request(0.8))
         let latest = try XCTUnwrap(state.takePending())
         XCTAssertEqual(latest.bias, 0.8)
-        state.acknowledge(first)
+        state.acknowledge(first, bufferTime: .zero)
         XCTAssertFalse(state.isReady)
-        state.acknowledge(latest)
+        state.acknowledge(latest, bufferTime: .zero)
         XCTAssertTrue(state.isReady)
-        state.acknowledge(first)
+        state.acknowledge(first, bufferTime: .zero)
         XCTAssertTrue(state.isReady)
     }
 
@@ -96,10 +137,10 @@ final class CameraExposurePolicyTests: XCTestCase {
         state.reset()
         _ = state.request(-1)
         let current = try XCTUnwrap(state.takePending())
-        state.acknowledge(old)
+        state.acknowledge(old, bufferTime: .zero)
         XCTAssertFalse(state.isReady)
         XCTAssertFalse(state.permits(old))
-        state.acknowledge(current)
+        state.acknowledge(current, bufferTime: .zero)
         XCTAssertTrue(state.isReady)
     }
 
@@ -110,7 +151,7 @@ final class CameraExposurePolicyTests: XCTestCase {
         XCTAssertTrue(state.hasFailed)
         XCTAssertFalse(state.isReady)
         _ = state.request(0)
-        state.acknowledge(try XCTUnwrap(state.takePending()))
+        state.acknowledge(try XCTUnwrap(state.takePending()), bufferTime: .zero)
         XCTAssertTrue(state.isReady)
     }
 }

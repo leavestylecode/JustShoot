@@ -4,16 +4,16 @@ import UIKit
 
 final class CameraAdjustmentPolicyTests: XCTestCase {
     func testLUTPreparationStartsImmediatelyAfterIdle() {
-        var cadence = CameraLUTPreparationCadence()
+        var cadence = CameraAdjustmentCadence()
         XCTAssertEqual(cadence.delay(at: 0), 0)
         cadence.started(at: 0)
         XCTAssertEqual(cadence.delay(at: 1), 0)
     }
 
     func testReplacingPendingColorRequestDoesNotPostponeItsDeadline() {
-        var cadence = CameraLUTPreparationCadence()
+        var cadence = CameraAdjustmentCadence()
         cadence.started(at: 10)
-        let deadline = 10 + CameraLUTPreparationCadence.minimumInterval
+        let deadline = 10 + CameraAdjustmentCadence.minimumInterval
         // New slider positions arrive before the pending preparation can begin.
         for arrival in [10.005, 10.015, 10.030] {
             XCTAssertEqual(arrival + cadence.delay(at: arrival), deadline, accuracy: 0.000_001)
@@ -22,7 +22,7 @@ final class CameraAdjustmentPolicyTests: XCTestCase {
     }
 
     func testFastDragCoalescesToThirtyPreparationsAndAppliesFinalPosition() {
-        var cadence = CameraLUTPreparationCadence()
+        var cadence = CameraAdjustmentCadence()
         var preparedPositions: [Int] = []
         // Simulate 120 Hz touch updates for one second. Only the latest position is prepared.
         for position in 0..<120 {
@@ -36,7 +36,7 @@ final class CameraAdjustmentPolicyTests: XCTestCase {
         XCTAssertEqual(preparedPositions.last, 116)
         let endedAt = 119.0 / 120
         let finalWait = cadence.delay(at: endedAt)
-        XCTAssertLessThanOrEqual(finalWait, CameraLUTPreparationCadence.minimumInterval)
+        XCTAssertLessThanOrEqual(finalWait, CameraAdjustmentCadence.minimumInterval)
         XCTAssertEqual(cadence.delay(at: endedAt + finalWait), 0, accuracy: 0.000_001)
     }
 

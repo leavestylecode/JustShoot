@@ -43,7 +43,7 @@ actor ColorTemperatureLUT {
         try Task.checkCancellation()
         let processor = FilmProcessor.shared
         let base = try processor.loadLUT(source: source, curve: curve)
-        let baseKey = processor.composedLUTCacheKey(source.lutCacheKey, curve: curve)
+        let baseKey = source.lutCacheKey(curve: curve)
         return try prepare(base: base, baseKey: baseKey, adjustment: adjustment)
     }
 

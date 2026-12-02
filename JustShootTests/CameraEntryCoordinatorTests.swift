@@ -24,6 +24,28 @@ private actor EntryResourceProbe {
 
 @MainActor
 final class CameraEntryCoordinatorTests: XCTestCase {
+    func testForegroundEntryWhileReviewingPhotosWaitsUntilViewfinderIsVisible() {
+        var now: TimeInterval = 0
+        let coordinator = CameraEntryCoordinator(diagnostics: DiagnosticTrace(id: "review-timeout"),
+            isCurrentGeneration: { _ in true }, readinessSnapshot: { .init(countsTime: true) },
+            stateChanged: { _ in }, prepareResources: {}, prepareCaptureResources: {}, uptime: { now })
+        defer { coordinator.cancelEntryPreparation() }
+        coordinator.setReviewingPhotos(true)
+        coordinator.setEntrySceneActive(false)
+        coordinator.setEntrySceneActive(true)
+        coordinator.beginEntryPreparation(generation: 2)
+        now = 40
+        coordinator.updateEntryClock()
+        XCTAssertTrue(coordinator.entryPreparation.isPreparing)
+        coordinator.setReviewingPhotos(false)
+        now = 51
+        coordinator.updateEntryClock()
+        XCTAssertTrue(coordinator.entryPreparation.isPreparing)
+        now = 52
+        coordinator.updateEntryClock()
+        XCTAssertEqual(coordinator.entryPreparation.failure, .timedOut)
+    }
+
     func testCancelledResourceCompletionCannotReviveEntry() async {
         let started = expectation(description: "resources started")
         let probe = EntryResourceProbe(started: started)

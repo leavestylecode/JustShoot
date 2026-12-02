@@ -7,14 +7,30 @@ struct CameraSessionIntent: Sendable {
     private(set) var generation: UInt64 = 0
     private(set) var wantsRunning = false
     private(set) var isInterrupted = false
+    private var isRecovering = false
 
     mutating func request(running: Bool) -> UInt64 {
         generation &+= 1
         wantsRunning = running
+        isRecovering = false
         return generation
     }
 
     func permitsStart(_ token: UInt64) -> Bool { wantsRunning && generation == token }
+
+    /// A foreground notification can follow a permission sheet or Control Center without a pause.
+    var needsForegroundResume: Bool { !wantsRunning && !isInterrupted }
+
+    mutating func recoverStoppedSession(generation token: UInt64, isRunning: Bool) -> UInt64? {
+        guard permitsStart(token), !isInterrupted, !isRunning, !isRecovering else { return nil }
+        let next = request(running: true)
+        isRecovering = true
+        return next
+    }
+
+    mutating func didBecomeReady() {
+        isRecovering = false
+    }
 
     mutating func interrupt(reason: AVCaptureSession.InterruptionReason?) -> Bool {
         // The scene lifecycle explicitly stops the session in the background.

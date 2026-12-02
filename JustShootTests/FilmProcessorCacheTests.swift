@@ -72,7 +72,7 @@ final class FilmProcessorCacheTests: XCTestCase {
         let processor = FilmProcessor(maximumLUTCacheBytes: 0, maximumRecipeEntries: 2)
         let source = FilmSource.preset(.fujiC200)
         let captured = try processor.loadLUT(source: source, curve: .builtIn(.filmSoft))
-        let key = processor.composedLUTCacheKey(source.lutCacheKey, curve: .builtIn(.filmSoft))
+        let key = source.lutCacheKey(curve: .builtIn(.filmSoft))
         _ = processor.composedLUTCacheKey(source.lutCacheKey, curve: .builtIn(.matte))
         _ = processor.composedLUTCacheKey(source.lutCacheKey, curve: .builtIn(.punch))
         XCTAssertNil(processor.resolveLUT(cacheKey: key))

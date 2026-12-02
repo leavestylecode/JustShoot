@@ -9,4 +9,9 @@ extension FilmSource {
         case .custom(let id, _, _, _): return "custom_\(id.uuidString)"
         }
     }
+
+    /// Reading the view's look identity must not mutate the renderer's recipe cache.
+    func lutCacheKey(curve: FilmCurve) -> String {
+        lutCacheKey + curve.cacheKeySuffix
+    }
 }

@@ -763,6 +763,155 @@ final class PhysicalCameraPipelineTests: XCTestCase {
 
     /// Exercises production cold-start and mode switching without taking photos.
     @MainActor
+    func testCameraPageResumesLivePhotoWithMicrophoneAndFreshFilmFrames() async throws {
+        guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_CAMERA_CONFIGURATION"] == "1" else {
+            throw XCTSkip("Enable live camera configuration validation on a physical device")
+        }
+        #if targetEnvironment(simulator)
+        throw XCTSkip("A physical camera is required")
+        #else
+        try XCTSkipUnless(LivePhotoEncoderConfiguration.isSupported
+            && AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            && PHPhotoLibrary.authorizationStatus(for: .readWrite) != .notDetermined
+            && CLLocationManager().authorizationStatus != .notDetermined,
+            "Set camera, microphone, Photos and location permissions before testing without prompts")
+        try XCTSkipUnless(!AVAudioSession.sharedInstance().isOtherAudioPlaying,
+            "Microphone validation needs an idle audio route")
+
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let suite = "camera-resume-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(PhotoCaptureMode.livePhoto.rawValue, forKey: "photoCaptureMode")
+        let curves = FilmCurveLibrary(defaults: defaults)
+        XCTAssertTrue(curves.select(.builtIn(.fadedS)))
+        let schema = Schema([Photo.self, CustomLUT.self])
+        let container = try ModelContainer(for: schema,
+            configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let source = FilmSource.preset(.kodakPortra400)
+        let expectedLook = source.lutCacheKey(curve: curves.selectedCurve)
+        let settings = FilmPageSettings(defaults: defaults)
+        let start = ProcessInfo.processInfo.systemUptime
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CameraView(source: source, filmSettings: settings)
+        }.modifier(TestWindowScenePhase(scene: scene))
+            .defaultAppStorage(defaults).environmentObject(curves).modelContainer(container))
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        var manager: CameraManager?
+        var lastProbe = start
+        var maxGap: TimeInterval = 0
+        let deadline = ContinuousClock.now + .seconds(12)
+        repeat {
+            try await Task.sleep(for: .milliseconds(20))
+            let now = ProcessInfo.processInfo.systemUptime
+            maxGap = max(maxGap, now - lastProbe)
+            lastProbe = now
+            if manager == nil {
+                manager = (cameraMetalView(in: window)?.delegate as? RealtimePreviewView.Coordinator)?.manager
+            }
+            if manager?.entryPreparation.isPreviewRevealed == true,
+               manager?.previewFrames.presentedFrame?.lutKey == expectedLook { break }
+        } while ContinuousClock.now < deadline
+        print("camera_page_entry first_frame_ms=\(Diagnostics.milliseconds(since: start)) max_main_gap_ms=\(maxGap * 1_000)")
+        let camera = try XCTUnwrap(manager)
+        defer { camera.stopSession() }
+        // Exercise shutter admission without opening the device's on-disk capture journal.
+        camera.updateEntryPipelineReady(true)
+        XCTAssertTrue(camera.entryPreparation.isPreviewRevealed, camera.entryPreparation.pendingRequirements)
+        XCTAssertEqual(camera.previewFrames.presentedFrame?.lutKey, expectedLook)
+        XCTAssertLessThan(maxGap, 1, "Camera page mounting blocked the main actor")
+        let session = try XCTUnwrap(camera.session)
+        let device = try XCTUnwrap(session.inputs.compactMap { $0 as? AVCaptureDeviceInput }
+            .first { $0.device.hasMediaType(.video) }?.device)
+
+        for attempt in 1...3 {
+            let previousGeneration = camera.diagnosticGeneration
+            let bias: Float = attempt.isMultiple(of: 2) ? -0.5 : 0.5
+            camera.setExposureBias(bias)
+            // A mode switch may still own the photo output when the app is suspended.
+            if attempt == 2 { camera.setPhotoCaptureMode(.hdr) }
+            camera.setEntrySceneActive(false)
+            camera.pauseSessionForBackground()
+            await withCheckedContinuation { done in CameraManager.hardwareQueue.async { done.resume() } }
+            XCTAssertFalse(session.isRunning)
+            if attempt == 2 { camera.setPhotoCaptureMode(.livePhoto) }
+            camera.setEntrySceneActive(true)
+            let resumedAt = ProcessInfo.processInfo.systemUptime
+            camera.resumeSessionIfPossible()
+            let generation = camera.diagnosticGeneration
+            XCTAssertGreaterThan(generation, previousGeneration)
+            let deadline = ContinuousClock.now + .seconds(8)
+            repeat {
+                try await Task.sleep(for: .milliseconds(20))
+                if camera.entryPreparation.isPreviewRevealed, camera.isCaptureAvailable, camera.livePhotoCaptureState.canCapture,
+                   let frame = camera.previewFrames.presentedFrame, frame.generation == generation,
+                   frame.lutKey == expectedLook, abs(device.exposureTargetBias - bias) < 0.01 { break }
+            } while ContinuousClock.now < deadline
+            let frame = try XCTUnwrap(camera.previewFrames.presentedFrame)
+            XCTAssertTrue(camera.entryPreparation.isPreviewRevealed, camera.entryPreparation.pendingRequirements)
+            XCTAssertTrue(camera.isCaptureAvailable, "Photo output remained unavailable after resuming")
+            XCTAssertFalse(camera.usesDeferredPhotoDelivery)
+            XCTAssertTrue(camera.livePhotoCaptureState.canCapture)
+            XCTAssertTrue(session.inputs.compactMap { $0 as? AVCaptureDeviceInput }.contains { $0.device.hasMediaType(.audio) })
+            XCTAssertEqual(frame.generation, generation)
+            XCTAssertEqual(frame.lutKey, expectedLook)
+            XCTAssertGreaterThanOrEqual(frame.capturedAt, resumedAt)
+            XCTAssertEqual(device.exposureTargetBias, bias, accuracy: 0.01)
+            print("live_photo_resume attempt=\(attempt) frame_ms=\(Diagnostics.milliseconds(since: resumedAt)) generation=\(generation) ev=\(device.exposureTargetBias)")
+
+            camera.resumeSessionIfPossible()
+            NotificationCenter.default.post(name: AVCaptureSession.runtimeErrorNotification, object: session,
+                userInfo: [AVCaptureSessionErrorKey: NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue)])
+            await withCheckedContinuation { done in CameraManager.hardwareQueue.async { done.resume() } }
+            let nextFrameDeadline = ContinuousClock.now + .seconds(2)
+            while (camera.previewFrames.presentedFrame?.capturedAt ?? 0) <= frame.capturedAt,
+                  ContinuousClock.now < nextFrameDeadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertGreaterThan(camera.previewFrames.presentedFrame?.capturedAt ?? 0, frame.capturedAt)
+            XCTAssertEqual(camera.diagnosticGeneration, generation)
+        }
+
+        if ProcessInfo.processInfo.environment["JUSTSHOOT_SWITCH_TO_PHOTOS"] == "1" {
+            // The device runner brings this test host forward again after opening Photos.
+            let generation = camera.diagnosticGeneration
+            var backgrounded = false
+            let observation = NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+                .sink { _ in backgrounded = true }
+            defer { observation.cancel() }
+            print("live_photo_opening_photos generation=\(generation)")
+            let opened = await UIApplication.shared.open(try XCTUnwrap(URL(string: "photos-redirect://")))
+            XCTAssertTrue(opened)
+            let deadline = ContinuousClock.now + .seconds(60)
+            repeat {
+                try await Task.sleep(for: .milliseconds(40))
+                if backgrounded, scene.activationState == .foregroundActive, camera.diagnosticGeneration > generation,
+                   camera.entryPreparation.isRevealed, camera.isCaptureAvailable, camera.livePhotoCaptureState.canCapture,
+                   let frame = camera.previewFrames.presentedFrame, frame.generation == camera.diagnosticGeneration,
+                   frame.lutKey == expectedLook { break }
+            } while ContinuousClock.now < deadline
+            XCTAssertTrue(backgrounded)
+            XCTAssertEqual(scene.activationState, .foregroundActive)
+            XCTAssertGreaterThan(camera.diagnosticGeneration, generation)
+            XCTAssertTrue(camera.livePhotoCaptureState.canCapture)
+            let admission = try XCTUnwrap(camera.beginCaptureAdmission(), camera.entryPreparation.pendingRequirements)
+            XCTAssertTrue(camera.cancelCaptureAdmission(admission))
+            XCTAssertEqual(camera.previewFrames.presentedFrame?.generation, camera.diagnosticGeneration)
+            XCTAssertEqual(camera.previewFrames.presentedFrame?.lutKey, expectedLook)
+            XCTAssertTrue(session.inputs.compactMap { $0 as? AVCaptureDeviceInput }.contains { $0.device.hasMediaType(.audio) })
+            print("live_photo_returned_from_photos generation=\(camera.diagnosticGeneration)")
+        }
+        #endif
+    }
+
+    @MainActor
     func testLivePhotoPreviewConfigurationSurvivesColdStartAndRoundTrips() async throws {
         guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_CAMERA_CONFIGURATION"] == "1" else {
             throw XCTSkip("Set JUSTSHOOT_VALIDATE_CAMERA_CONFIGURATION=1 on a physical device")
@@ -1391,6 +1540,19 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+    }
+}
+
+/// A standalone UIKit-hosted test window needs the scene phase that WindowGroup supplies in the app.
+private struct TestWindowScenePhase: ViewModifier {
+    let scene: UIWindowScene
+    @State private var phase = ScenePhase.active
+
+    func body(content: Content) -> some View {
+        content.environment(\.scenePhase, phase)
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification, object: scene)) { _ in phase = .inactive }
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification, object: scene)) { _ in phase = .background }
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification, object: scene)) { _ in phase = .active }
     }
 }
 

@@ -684,9 +684,12 @@ private actor CaptureWorker {
                 trace.event("capture_final_source", "source=\(winner.source.rawValue) bytes=\(winner.data.count)")
                 return winner.data
             }
-            trace.event("capture_final_source", "result=failed photos=\(photosFailure ?? "unavailable") delegate=\(delegateFailure ?? "unavailable")")
             // A suspended worker cancels both children; keep that distinguishable from real failures.
-            if Task.isCancelled { throw CancellationError() }
+            if Task.isCancelled {
+                trace.event("capture_final_source", "result=cancelled")
+                throw CancellationError()
+            }
+            trace.event("capture_final_source", "result=failed photos=\(photosFailure ?? "unavailable") delegate=\(delegateFailure ?? "unavailable")")
             throw PhotoLibraryError.saveFailed
         }
     }
