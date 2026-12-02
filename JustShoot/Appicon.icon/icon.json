@@ -22,7 +22,7 @@
             {
               "appearance" : "dark",
               "value" : {
-                "solid" : "srgb:1.00000,0.06091,0.13552,1.00000"
+                "solid" : "extended-gray:1.00000,1.00000"
               }
             }
           ],
