@@ -258,6 +258,33 @@ struct FilmSourceCoverThumbnail: View {
     }
 }
 
+struct CameraCaptureToggle: View {
+    let isOn: Bool
+    let onSymbol: String
+    let offSymbol: String
+    let compact: Bool
+    let rotation: Angle
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let tint: Color = isOn ? .yellow : CameraPalette.foreground(for: colorScheme)
+        Button(action: action) {
+            Image(systemName: isOn ? onSymbol : offSymbol)
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                .foregroundStyle(tint)
+                .animation(.easeOut(duration: 0.18), value: isOn)
+                .rotationEffect(rotation)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: rotation)
+                .cameraTool(compact: compact, interactive: true)
+                .contentShape(.circle)
+        }
+        .tint(tint)
+    }
+}
+
 extension View {
     func cameraTool(compact: Bool = false, interactive: Bool = false) -> some View {
         font(.system(size: compact ? 18 : 20, weight: .medium))

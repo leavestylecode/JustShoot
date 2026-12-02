@@ -297,7 +297,6 @@ private struct ActiveCameraView: View {
 
     private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var cameraBackground: Color { cameraColorScheme == .light ? .white : .black }
-    private var controlForeground: Color { CameraPalette.foreground(for: cameraColorScheme) }
     private var controlAccent: Color { CameraPalette.accent(for: cameraColorScheme) }
 
     private var iPhoneCameraContent: some View {
@@ -571,20 +570,10 @@ private struct ActiveCameraView: View {
     }
 
     private func flashControl(compact: Bool) -> some View {
-        let tint = cameraManager.flashMode == .on ? controlAccent : controlForeground
-        return Button {
+        CameraCaptureToggle(isOn: cameraManager.flashMode == .on, onSymbol: "bolt.fill", offSymbol: "bolt.slash.fill",
+            compact: compact, rotation: controlRotationAngle) {
             cameraManager.toggleFlashMode()
-        } label: {
-            Image(systemName: cameraManager.flashMode == .on ? "bolt.fill" : "bolt.slash.fill")
-                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-                .foregroundStyle(tint)
-                .animation(.easeOut(duration: 0.18), value: cameraManager.flashMode)
-                .rotationEffect(controlRotationAngle)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
-                .cameraTool(compact: compact, interactive: true)
-                .contentShape(.circle)
         }
-        .tint(tint)
         .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
         .opacity(isCaptureInterfaceReady ? 1 : 0.45)
         .animation(.easeOut(duration: 0.18), value: isCaptureInterfaceReady)
@@ -627,25 +616,15 @@ private struct ActiveCameraView: View {
     }
 
     private func livePhotoControl(compact: Bool) -> some View {
-        let tint = wantsLiveCapture ? controlAccent : controlForeground
-        return Button {
+        CameraCaptureToggle(isOn: wantsLiveCapture, onSymbol: "livephoto", offSymbol: "livephoto.slash",
+            compact: compact, rotation: controlRotationAngle) {
             cameraManager.hapticSoft.impactOccurred()
             let live = !wantsLiveCapture
             // Close capture admission synchronously before publishing the preference.
             // A shutter tap must not resolve a new mode against the previous output.
             cameraManager.setPhotoCaptureMode(.preferred(livePhoto: live, hdrEnabled: hdrEnabled))
             savedCaptureMode = live ? .livePhoto : .quality
-        } label: {
-            Image(systemName: wantsLiveCapture ? "livephoto" : "livephoto.slash")
-                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-                .foregroundStyle(tint)
-                .animation(.easeOut(duration: 0.18), value: wantsLiveCapture)
-                .rotationEffect(controlRotationAngle)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
-                .cameraTool(compact: compact, interactive: true)
-                .contentShape(.circle)
         }
-        .tint(tint)
         .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
         .opacity(isCaptureInterfaceReady ? 1 : 0.45)
         .animation(.easeOut(duration: 0.18), value: isCaptureInterfaceReady)
