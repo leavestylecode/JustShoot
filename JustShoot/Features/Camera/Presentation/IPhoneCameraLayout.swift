@@ -37,16 +37,13 @@ struct IPhoneCameraPage<Controls: View, Content: View>: View {
 }
 
 extension View {
+    @ViewBuilder
     func cameraDestinationSafeArea() -> some View {
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let bottomInset = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
-            .first(where: { $0.windowScene?.activationState == .foregroundActive })?
-            .safeAreaInsets.bottom ?? 0
-        // The tab bar animates outside the destination. Use the window's inset
-        // so the viewfinder and capture bar keep their positions during the push.
-        return safeAreaPadding(.bottom, isPad ? 0 : bottomInset)
-            .ignoresSafeArea(.container, edges: isPad ? .all : .bottom)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            ignoresSafeArea(.container)
+        } else {
+            self
+        }
     }
 }
 

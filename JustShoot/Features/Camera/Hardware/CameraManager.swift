@@ -261,7 +261,7 @@ final class CameraManager: NSObject, ObservableObject {
         }, readinessSnapshot: { [weak self] in
             guard let self else { return .init() }
             return .init(session: self.readiness == .ready, preview: self.hasReceivedPreviewFrame,
-                capture: self.isReadyToCapture, countsTime: UIApplication.shared.applicationState == .active
+                capture: self.readiness == .ready && self.isReadyToCapture, countsTime: UIApplication.shared.applicationState == .active
                     && self.readiness != .requestingPermission && !self.audioPermissionRequestPending)
         }, stateChanged: { [weak self] next in
             guard let self else { return }
@@ -1078,10 +1078,18 @@ final class CameraManager: NSObject, ObservableObject {
         graph.session.addInput(input)
     }
 
-    private func refreshLivePhotoAudioForSession() {
+    private func refreshLivePhotoAudioForSession(generation: UInt64) async {
         liveMicrophoneAttached = false
-        livePhotoAudio.select(sound: livePhotoAudio != .disabled, newSession: true,
-            otherAudioPlaying: AVAudioSession.sharedInstance().isOtherAudioPlaying)
+        guard livePhotoAudio != .disabled else { return }
+        // A background stop may still be deactivating AVAudioSession. Serialize
+        // the route query with that stop, without waiting on the UI thread.
+        let playing = await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                continuation.resume(returning: AVAudioSession.sharedInstance().isOtherAudioPlaying)
+            }
+        }
+        guard sessionIntent.withLock({ $0.permitsStart(generation) }) else { return }
+        livePhotoAudio.select(sound: livePhotoAudio != .disabled, newSession: true, otherAudioPlaying: playing)
     }
 
     private func entryAudioConfigurationFinished(generation: UInt64, requested: Bool, attached: Bool) {
@@ -1112,7 +1120,7 @@ final class CameraManager: NSObject, ObservableObject {
         let trace = diagnostics
         trace.event("camera_configuration_requested", "generation=\(token)")
         if sessionConfigured, let graph {
-            resumeConfiguredSession(graph, generation: token)
+            await resumeConfiguredSession(graph, generation: token)
             return
         }
         startOrientationMonitoring()
@@ -1185,7 +1193,8 @@ final class CameraManager: NSObject, ObservableObject {
         // 把 MainActor 上的 currentFocalLength 抓到 closure 里——sessionQueue 上不能跨回主 actor 读
         let initialFocal = currentFocalLength
         // 建图期挂麦克风的期望状态同样在 MainActor 上快照；快照后的变化由 reconcile 收敛。
-        refreshLivePhotoAudioForSession()
+        await refreshLivePhotoAudioForSession(generation: token)
+        guard !Task.isCancelled, intent.withLock({ $0.permitsStart(token) }) else { return }
         let audioDesired = livePhotoAudio == .microphone
         let modeDesired = photoCaptureModeDesired
         let photosAuthorized = PhotoLibrary.isAuthorized
@@ -1389,7 +1398,7 @@ final class CameraManager: NSObject, ObservableObject {
         subjectAreaObserver = NotificationCenter.default.addObserver(
             forName: AVCaptureDevice.subjectAreaDidChangeNotification,
             object: nil,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -1399,19 +1408,23 @@ final class CameraManager: NSObject, ObservableObject {
 
         // Scene lifecycle owns background stop/restart. Other AVFoundation interruptions
         // (e.g. camera in use by another client) wait for interruptionEnded.
+        // NotificationCenter waits for a queue-based observer to return. The
+        // hardware posting thread must be free to finish start/stop while UIKit
+        // is servicing the lifecycle change on the main thread.
         let observedSession = ObjectIdentifier(captureSession)
         sessionInterruptionObserver = NotificationCenter.default.addObserver(
             forName: AVCaptureSession.wasInterruptedNotification,
             object: captureSession,
-            queue: .main
+            queue: nil
         ) { [weak self] note in
             // 在 nonisolated 闭包里提取 Sendable 值（Int），不要把 Notification 跨 Task 边界发——
             // Swift 6 strict concurrency 会报 "sending 'note' risks causing data races"。
+            let generation = self?.diagnosticGeneration
             let reason = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int ?? -1
             Task { @MainActor in
                 guard let self, self.session.map(ObjectIdentifier.init) == observedSession, self.isCameraVisible else { return }
                 let shouldWait = self.sessionIntent.withLock {
-                    $0.interrupt(reason: AVCaptureSession.InterruptionReason(rawValue: reason))
+                    $0.generation == generation && $0.interrupt(reason: AVCaptureSession.InterruptionReason(rawValue: reason))
                 }
                 self.diagnostics.event("session_interrupted", "reason=\(reason) waiting_for_end=\(shouldWait)")
                 guard shouldWait else { return }
@@ -1428,7 +1441,7 @@ final class CameraManager: NSObject, ObservableObject {
         sessionInterruptionEndedObserver = NotificationCenter.default.addObserver(
             forName: AVCaptureSession.interruptionEndedNotification,
             object: captureSession,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.session.map(ObjectIdentifier.init) == observedSession,
@@ -1462,7 +1475,7 @@ final class CameraManager: NSObject, ObservableObject {
                               $0.recoverStoppedSession(generation: generation, isRunning: running)
                           }) else { return }
                     self.beginEntryPreparation(generation: token)
-                    self.resumeConfiguredSession(graph, generation: token)
+                    await self.resumeConfiguredSession(graph, generation: token)
                 }
             }
         }
@@ -2785,16 +2798,34 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     func resumeSessionIfPossible() {
-        guard isCameraVisible, sessionIntent.withLock({ $0.needsForegroundResume }),
+        guard isCameraVisible, entryCoordinator.entrySceneIsActive,
               UIApplication.shared.applicationState != .background else { return }
+        if !sessionIntent.withLock({ $0.needsForegroundResume }) {
+            // A transient inactive scene may have missed interruptionEnded.
+            // Sample the retained graph after any queued start/stop finishes.
+            if sessionInterrupted, let graph {
+                let generation = diagnosticGeneration
+                sessionQueue.async { [weak self] in
+                    guard !graph.session.isInterrupted else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionIntent.withLock({
+                            $0.generation == generation && $0.endInterruption()
+                        }) else { return }
+                        self.resumeSessionIfPossible()
+                    }
+                }
+            }
+            return
+        }
         diagnostics.event("camera_resume_requested")
         guard sessionConfigured, let graph else { requestCameraPermission(); return }
         let token = sessionIntent.withLock { $0.request(running: true) }
         beginEntryPreparation(generation: token)
-        resumeConfiguredSession(graph, generation: token)
+        startupTask = Task { await resumeConfiguredSession(graph, generation: token) }
     }
 
-    private func resumeConfiguredSession(_ graph: CaptureGraph, generation token: UInt64) {
+    private func resumeConfiguredSession(_ graph: CaptureGraph, generation token: UInt64) async {
+        guard sessionIntent.withLock({ $0.permitsStart(token) }) else { return }
         let pendingFocal = lensCaptureGate.isTransitioning ? currentFocalLength : nil
         lensSettleTask?.cancel()
         lensSettleTask = nil
@@ -2802,7 +2833,8 @@ final class CameraManager: NSObject, ObservableObject {
         beginCameraPreparation()
         let captureSession = graph.session
         let output = graph.photo
-        refreshLivePhotoAudioForSession()
+        await refreshLivePhotoAudioForSession(generation: token)
+        guard !Task.isCancelled, intent.withLock({ $0.permitsStart(token) }) else { return }
         let needsMicrophone = livePhotoAudio == .microphone && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let shutterAudio = self.shutterAudio
         let resume = diagnostics.span("session_resume")
@@ -2865,10 +2897,7 @@ final class CameraManager: NSObject, ObservableObject {
         systemControls = nil
         isCameraVisible = false
         finishLivePhotoRecording()
-        sessionIntent.withLock {
-            _ = $0.request(running: false)
-            $0.endInterruption()
-        }
+        sessionIntent.withLock { _ = $0.request(running: false) }
         cancelEntryPreparation()
         cancelUnexposedCapture()
         // 取消可能仍在 await configureAndStartSession 的启动任务,

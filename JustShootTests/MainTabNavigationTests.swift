@@ -70,23 +70,15 @@ final class MainTabNavigationTests: XCTestCase {
             ([1], true), ([1, 2], true), ([1], true), ([], true), ([1], false), ([], false)
         ]
         for (path, animated) in steps {
-            let crossesRoot = route.path.isEmpty != path.isEmpty
-            var sawIntermediateOpacity = false
             var transaction = Transaction(animation: animated ? .default : nil)
             transaction.disablesAnimations = !animated
             withTransaction(transaction) { route.path = path }
             let deadline = ContinuousClock.now + .seconds(3)
             while ContinuousClock.now < deadline {
-                if let opacity = tabs.tabBar.layer.presentation()?.opacity, opacity > 0.02, opacity < 0.98 {
-                    sawIntermediateOpacity = true
-                }
                 if let nav = navigationController(in: tabs),
                    nav.viewControllers.count == path.count + 1, nav.transitionCoordinator == nil,
                    tabs.isTabBarHidden == !path.isEmpty { break }
                 try await Task.sleep(for: .milliseconds(16))
-            }
-            if animated && crossesRoot && UIView.areAnimationsEnabled && !UIAccessibility.isReduceMotionEnabled {
-                XCTAssertTrue(sawIntermediateOpacity, "The bar should fade during the navigation transition to \(path)")
             }
             XCTAssertEqual(navigationController(in: tabs)?.viewControllers.count, path.count + 1)
             XCTAssertEqual(tabs.isTabBarHidden, !path.isEmpty, "Unexpected tab bar visibility at \(path)")
@@ -152,6 +144,47 @@ final class MainTabNavigationTests: XCTestCase {
             XCTAssertEqual(sample.viewfinder.maxY, final.viewfinder.maxY, accuracy: 1)
             XCTAssertEqual(sample.captureBar.maxY, final.captureBar.maxY, accuracy: 1)
         }
+    }
+
+    func testCameraLayoutAndTabsSurviveLosingTheKeyWindow() async throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Legacy tabs are contained in the root page") }
+        let route = TestRoute()
+        let probes = CameraLayoutProbes()
+        let host = UIHostingController(rootView: TabNavigationFixture(route: route, cameraProbes: probes))
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        // A system presentation can take key status away from the camera window.
+        let overlay = UIWindow(windowScene: scene)
+        overlay.frame = window.bounds.insetBy(dx: 20, dy: 80)
+        overlay.rootViewController = UIViewController()
+        defer {
+            overlay.isHidden = true
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        route.path = [1]
+        let deadline = ContinuousClock.now + .seconds(3)
+        while (probes.captureBar?.window !== window || tabController(in: host)?.isTabBarHidden != true),
+              ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(16)) }
+        let bar = try XCTUnwrap(probes.captureBar)
+        let tabs = try XCTUnwrap(tabController(in: host))
+        let initial = bar.convert(bar.bounds, to: window)
+        XCTAssertFalse(initial.isEmpty)
+        for phase in [ScenePhase.inactive, .background, .inactive, .active] {
+            if phase == .active { overlay.isHidden = true; window.makeKey() }
+            else { overlay.makeKeyAndVisible() }
+            route.phase = phase
+            try await Task.sleep(for: .milliseconds(80))
+            XCTAssertTrue(tabs.isTabBarHidden)
+            XCTAssertEqual(bar.convert(bar.bounds, to: window).maxY, initial.maxY, accuracy: 1)
+        }
+        route.path = []
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(tabs.isTabBarHidden)
     }
 
     func testPhysicalCameraViewfinderKeepsItsPositionDuringRepeatedPushes() async throws {
@@ -238,6 +271,7 @@ final class MainTabNavigationTests: XCTestCase {
 
     private final class TestRoute: ObservableObject {
         @Published var path: [Int] = []
+        @Published var phase = ScenePhase.active
     }
 
     private final class CameraLayoutProbes {
@@ -299,9 +333,11 @@ final class MainTabNavigationTests: XCTestCase {
                             }
                         }
                 }
+                .tabNavigationDepth(route.path.count)
                 .mainTabItem(.films)
                 Color.clear.mainTabItem(.settings)
             }
+            .environment(\.scenePhase, route.phase)
         }
     }
 

@@ -14,7 +14,7 @@ final class CameraEntryCoordinator {
     private var entryPreparationTask: Task<Void, Never>?
     private var entryResourcesTask: Task<Void, Never>?
     private var entryTimer = CameraEntryPreparation.ActiveTimer()
-    private var entrySceneIsActive = true
+    private(set) var entrySceneIsActive = true
     private var isReviewingPhotos = false
     private var entryPipelineIsReady = false
     private var previewRendererIsUnavailable = false

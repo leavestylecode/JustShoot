@@ -12,6 +12,9 @@ struct CameraSessionIntent: Sendable {
     mutating func request(running: Bool) -> UInt64 {
         generation &+= 1
         wantsRunning = running
+        // An explicit stop releases the graph's implicit start request. AVFoundation
+        // need not send interruptionEnded for that earlier request.
+        isInterrupted = false
         isRecovering = false
         return generation
     }
@@ -35,9 +38,9 @@ struct CameraSessionIntent: Sendable {
     mutating func interrupt(reason: AVCaptureSession.InterruptionReason?) -> Bool {
         // The scene lifecycle explicitly stops the session in the background.
         // On iOS 17 that stop can prevent AVFoundation from posting interruptionEnded.
-        guard reason != .videoDeviceNotAvailableInBackground, !isInterrupted else { return false }
-        isInterrupted = true
+        guard wantsRunning, reason != .videoDeviceNotAvailableInBackground else { return false }
         _ = request(running: false)
+        isInterrupted = true
         return true
     }
 

@@ -4,6 +4,7 @@ import SwiftData
 struct MainTabView: View {
     let customFilters: [HomeCustomFilter]
     let isRevealed: Bool
+    @State private var libraryPath = NavigationPath()
     @SceneStorage("selectedTab") private var selectedTab = MainTab.films
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var capturePipeline = CapturePipeline.shared
@@ -20,7 +21,8 @@ struct MainTabView: View {
                 .mainTabItem(.films)
             NavigationStack { GalleryView(isRevealed: isRevealed) }
                 .mainTabItem(.photos)
-            NavigationStack { FilmCardLibraryView() }
+            NavigationStack(path: $libraryPath) { FilmCardLibraryView() }
+                .tabNavigationDepth(libraryPath.count)
                 .mainTabItem(.library)
             SettingsView()
                 .mainTabItem(.settings)
@@ -41,16 +43,6 @@ struct MainTabView: View {
             Button("OK") { capturePipeline.lastError = nil }
         } message: {
             Text(capturePipeline.lastError ?? "")
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
-                Task { await capturePipeline.enterBackground() }
-            } else if phase == .active, isRevealed {
-                Task(priority: .utility) {
-                    await CapturePipeline.shared.retryPending()
-                    await PhotoLibrarySync.shared.reconcile(container: modelContext.container)
-                }
-            }
         }
         .onChange(of: isRevealed, initial: true) { _, revealed in
             if revealed { DiagnosticTrace(id: "startup").event("app_home_interactive") }

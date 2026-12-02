@@ -189,7 +189,8 @@ final class PhotoDetailTransitionTests: XCTestCase {
             XCTAssertEqual(state.informationProgress, 1)
         }
         try await waitFor { state.informationPhase == .information }
-        XCTAssertEqual(scroll.contentOffset.y, anchor)
+        // UIScrollView can round its final offset to a physical pixel.
+        XCTAssertEqual(scroll.contentOffset.y, anchor, accuracy: 0.5 / window.screen.scale)
 
         scroll.contentOffset.y = anchor / 2
         scroll.reveal(false, releaseVelocity: -650)
@@ -293,6 +294,33 @@ final class PhotoDetailTransitionTests: XCTestCase {
         try await waitFor { closed }
         XCTAssertNil(source.currentPhotoID)
         withExtendedLifetime(coordinator) {}
+    }
+
+    func testSuspendingBeforeFirstDisplayCommitSettlesOpeningAndClosingOnce() async throws {
+        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let canvas = PhotoTransitionCanvas()
+        canvas.frame = root.view.bounds
+        root.view.addSubview(canvas)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        let match = GalleryPhotoExpansion.Match(image: image, tile: CGRect(x: 10, y: 10, width: 50, height: 50))
+        var events: [String] = []
+        XCTAssertTrue(canvas.move(match, opening: true) { events.append("opened") })
+        canvas.afterOpeningCommit { events.append("presented") }
+        canvas.finishTransition()
+        XCTAssertEqual(events, ["presented", "opened"])
+        XCTAssertTrue(canvas.move(match, opening: false) { events.append("closed") })
+        canvas.finishTransition()
+        canvas.finishTransition()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(events, ["presented", "opened", "closed"])
     }
 
     func testReducedMotionAndDeletionDuringOpeningCanCloseWithoutAMatch() async throws {

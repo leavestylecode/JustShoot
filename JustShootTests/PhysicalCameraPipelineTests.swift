@@ -839,6 +839,15 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             camera.setExposureBias(bias)
             // A mode switch may still own the photo output when the app is suspended.
             if attempt == 2 { camera.setPhotoCaptureMode(.hdr) }
+            if attempt == 3 {
+                NotificationCenter.default.post(name: AVCaptureSession.wasInterruptedNotification, object: session,
+                    userInfo: [AVCaptureSessionInterruptionReasonKey: AVCaptureSession.InterruptionReason.videoDeviceInUseByAnotherClient.rawValue])
+                let deadline = ContinuousClock.now + .seconds(2)
+                while camera.diagnosticGeneration == previousGeneration, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertGreaterThan(camera.diagnosticGeneration, previousGeneration)
+            }
             camera.setEntrySceneActive(false)
             camera.pauseSessionForBackground()
             await withCheckedContinuation { done in CameraManager.hardwareQueue.async { done.resume() } }

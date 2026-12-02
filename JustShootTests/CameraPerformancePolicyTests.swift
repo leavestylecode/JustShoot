@@ -63,6 +63,19 @@ final class CameraPerformancePolicyTests: XCTestCase {
         XCTAssertTrue(intent.permitsStart(resumedStart))
     }
 
+    func testBackgroundStopSupersedesUnfinishedInterruption() throws {
+        var intent = CameraSessionIntent()
+        let old = intent.request(running: true)
+        XCTAssertTrue(intent.interrupt(reason: .videoDeviceInUseByAnotherClient))
+        _ = intent.request(running: false)
+        XCTAssertFalse(intent.interrupt(reason: .videoDeviceInUseByAnotherClient))
+        XCTAssertTrue(intent.needsForegroundResume)
+        let resumed = intent.request(running: true)
+        XCTAssertFalse(intent.endInterruption())
+        XCTAssertFalse(intent.permitsStart(old))
+        XCTAssertTrue(intent.permitsStart(resumed))
+    }
+
     func testCameraInUseInterruptionInvalidatesQueuedStartAndWaitsForEnd() {
         var intent = CameraSessionIntent()
         let start = intent.request(running: true)

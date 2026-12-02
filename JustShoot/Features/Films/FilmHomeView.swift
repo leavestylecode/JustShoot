@@ -4,6 +4,7 @@ import AVFoundation
 import UniformTypeIdentifiers
 
 struct FilmHomeView: View {
+    @State private var path: [FilmSource] = []
     @StateObject private var settings: FilmPageSettings
     @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -52,7 +53,7 @@ struct FilmHomeView: View {
         let gridTextVisibility = FilmTileTextVisibility(showsTitle: textVisibility.showsTitle,
             showsSubtitle: textVisibility.showsSubtitle && hasOfficialFilms)
 
-        return NavigationStack {
+        return NavigationStack(path: $path) {
             GeometryReader { geometry in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -173,6 +174,7 @@ struct FilmHomeView: View {
             }
             .mainTabRoot(.films)
         }
+        .tabNavigationDepth(path.count)
         .task {
             // Keep the prepared rows until the live query actually has a result. An initial
             // empty delivery must not flash away already prepared custom filters.

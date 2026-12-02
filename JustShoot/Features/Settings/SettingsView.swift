@@ -2,6 +2,11 @@ import SwiftUI
 import UIKit
 
 struct SettingsView: View {
+    private enum Destination: Hashable {
+        case membership, capture, curves, appearance, author
+    }
+
+    @State private var path = NavigationPath()
     @ObservedObject private var capturePipeline = CapturePipeline.shared
     @Environment(\.openURL) private var openURL
     @Environment(MembershipStore.self) private var membership
@@ -22,7 +27,7 @@ struct SettingsView: View {
     private static let supportLinks = AppSupportLinks(info: Bundle.main.infoDictionary ?? [:])
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(spacing: 0) {
@@ -49,9 +54,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        MembershipView()
-                    } label: {
+                    NavigationLink(value: Destination.membership) {
                         Label("Lifetime Membership", systemImage: membership.isLifetimeMember ? "crown.fill" : "crown")
                             .labelStyle(.iconOnly)
                             .toolbarControlSurface()
@@ -63,7 +66,17 @@ struct SettingsView: View {
             }
             .softScrollEdges()
             .mainTabRoot(.settings)
+            .navigationDestination(for: Destination.self) { destination in
+                switch destination {
+                case .membership: MembershipView()
+                case .capture: CapturePreferencesView()
+                case .curves: FilmCurveLibraryView()
+                case .appearance: AppearanceSettingsView()
+                case .author: AboutAuthorView()
+                }
+            }
         }
+        .tabNavigationDepth(path.count)
         .sheet(isPresented: $showsReview) {
             AnimatedReviewSheet(reviewURL: Self.supportLinks.reviewURL)
         }
@@ -114,20 +127,14 @@ struct SettingsView: View {
                            chevron: .forward)
             }
             .accessibilityHint("Opens the language options in iOS Settings")
-            NavigationLink {
-                CapturePreferencesView()
-            } label: {
+            NavigationLink(value: Destination.capture) {
                 SettingRow(icon: .preferences, title: "Preferences", chevron: .forward)
             }
-            NavigationLink {
-                FilmCurveLibraryView()
-            } label: {
+            NavigationLink(value: Destination.curves) {
                 SettingRow(icon: SettingsIcon("chart.line.uptrend.xyaxis.circle.fill", color: .mint),
                            title: "Film Curves", chevron: .forward)
             }
-            NavigationLink {
-                AppearanceSettingsView()
-            } label: {
+            NavigationLink(value: Destination.appearance) {
                 SettingRow(icon: .appearance, title: "Appearance", chevron: .forward)
             }
         }
@@ -257,9 +264,7 @@ struct SettingsView: View {
 
     private var appLinksSection: some View {
         sectionCard(spacing: 4) {
-            NavigationLink {
-                AboutAuthorView()
-            } label: {
+            NavigationLink(value: Destination.author) {
                 SettingRow(icon: .author,
                            title: "About the Author", chevron: .forward)
             }

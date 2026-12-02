@@ -87,6 +87,7 @@ final class GalleryPhotoExpansion: Identifiable {
     private(set) var expanded = false
     private(set) var match: Match?
     private(set) var showsGridDuringReturn = false
+    private var closeCompletion: (() -> Void)?
 
     init(photo: Photo, catalog: PhotoGalleryCatalog, source: PhotoGridTransitionSource) {
         self.startID = photo.id
@@ -164,11 +165,8 @@ final class GalleryPhotoExpansion: Identifiable {
         }
         if match == nil { source.restoreThumbnail() }
         phase = .closing
-        let finish = {
-            self.source.restoreThumbnail()
-            self.source.currentPhotoID = nil
-            completion()
-        }
+        closeCompletion = completion
+        let finish = { self.finishClosing() }
         if let match, source.canvas?.move(match, opening: false, completion: finish) == true {
             withAnimation(.easeInOut(duration: PhotoTransitionCanvas.duration)) { expanded = false }
         } else {
@@ -177,6 +175,14 @@ final class GalleryPhotoExpansion: Identifiable {
                 expanded = false
             } completion: { finish() }
         }
+    }
+
+    func finishClosing() {
+        guard let completion = closeCompletion else { return }
+        closeCompletion = nil
+        source.restoreThumbnail()
+        source.currentPhotoID = nil
+        completion()
     }
 }
 
@@ -199,7 +205,7 @@ final class PhotoTransitionCanvas: UIView {
     private let crop = UIView()
     private let imageView = UIImageView()
     private var animator: UIViewPropertyAnimator?
-    private var cancelCommitObservation: (() -> Void)?
+    private var endOpeningCommit: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -222,14 +228,30 @@ final class PhotoTransitionCanvas: UIView {
             return
         }
         let link = UIUpdateLink(windowScene: scene)
-        cancelCommitObservation = { link.isEnabled = false }
-        link.addAction(to: .afterCATransactionCommit) { [weak self] link, _ in
+        endOpeningCommit = {
             link.isEnabled = false
-            self?.cancelCommitObservation = nil
             action()
+        }
+        link.addAction(to: .afterCATransactionCommit) { [weak self] _, _ in
+            self?.commitOpening()
         }
         link.requiresContinuousUpdates = true
         link.isEnabled = true
+    }
+
+    private func commitOpening() {
+        let action = endOpeningCommit
+        endOpeningCommit = nil
+        action?()
+    }
+
+    /// A suspended scene may stop delivering display-link ticks mid-transition.
+    /// Commit the selected photo and its final geometry before releasing input.
+    func finishTransition() {
+        commitOpening()
+        guard let animator, animator.state == .active else { return }
+        animator.stopAnimation(false)
+        animator.finishAnimation(at: .end)
     }
 
     func move(_ match: GalleryPhotoExpansion.Match, opening: Bool, completion: @escaping () -> Void) -> Bool {
@@ -262,6 +284,7 @@ final class PhotoTransitionCanvas: UIView {
         }
         animator = animation
         animation.addCompletion { [weak self] _ in
+            self?.commitOpening()
             self?.clear()
             completion()
         }
@@ -298,6 +321,7 @@ extension View {
 
 private struct GalleryViewerHost: ViewModifier {
     @State private var viewer = GalleryViewer()
+    @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         content
@@ -318,5 +342,11 @@ private struct GalleryViewerHost: ViewModifier {
                     .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
             }
             .environment(viewer)
+            .onChange(of: scenePhase) { _, phase in
+                guard phase != .active else { return }
+                viewer.source.canvas?.finishTransition()
+                // A return with no matching thumbnail uses a SwiftUI fade.
+                viewer.selection?.finishClosing()
+            }
     }
 }

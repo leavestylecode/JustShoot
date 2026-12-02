@@ -37,6 +37,7 @@ struct OOOApp: App {
     @StateObject private var startup = AppStartupPreparation()
     @State private var membership = MembershipStore()
     @State private var introFinished = false
+    @State private var wasBackgrounded = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var isRunningUnitTests: Bool {
@@ -81,6 +82,26 @@ struct OOOApp: App {
                         SettingsProfileStore.shared.accountDidChange()
                     }
                 }
+        }
+        // The capture worker and Photos index are process-wide. A permission
+        // panel, or a second window becoming inactive, doesn't suspend them.
+        .onChange(of: scenePhase) { _, phase in
+            guard !isRunningUnitTests else { return }
+            switch phase {
+            case .background:
+                wasBackgrounded = true
+                Task { await CapturePipeline.shared.enterBackground() }
+            case .active where wasBackgrounded:
+                wasBackgrounded = false
+                guard let container = startup.ready?.container, introFinished else { return }
+                Task(priority: .utility) {
+                    await CapturePipeline.shared.retryPending()
+                    guard UIApplication.shared.applicationState != .background else { return }
+                    await PhotoLibrarySync.shared.reconcile(container: container)
+                }
+            default:
+                break
+            }
         }
     }
 }
