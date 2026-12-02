@@ -112,14 +112,18 @@ struct SettingsHelpRow<Sheet: View>: View {
     var body: some View {
         HStack(spacing: 0) {
             if let isOn {
-                Button { isOn.wrappedValue.toggle() } label: { heading }
-                    .buttonStyle(.plain)
-                    .accessibilityHidden(true)
+                Button { isOn.wrappedValue.toggle() } label: {
+                    heading.frame(minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
             } else {
                 heading.accessibilityAddTraits(.isHeader)
             }
 
             SettingsHelpButton(title: title, identifier: isOn == nil ? identifier : identifier + ".help", sheet: sheet)
+                // Center the full tap target on the title without adding space above or below it.
+                .frame(height: 0)
             Spacer(minLength: 4)
             if let isOn {
                 Toggle(title, isOn: isOn)
@@ -138,8 +142,6 @@ struct SettingsHelpRow<Sheet: View>: View {
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(minHeight: 44)
-        .contentShape(.rect)
     }
 }
 

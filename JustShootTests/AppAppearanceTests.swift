@@ -5,6 +5,17 @@ import XCTest
 
 @MainActor
 final class AppAppearanceTests: XCTestCase {
+    func testCameraAppearanceHelpUsesTheSameHeightAsAPlainCardTitle() {
+        let title: LocalizedStringKey = "Camera Appearance"
+        let heading = UIHostingController(rootView: Text(title).font(.headline))
+        let row = UIHostingController(rootView: SettingsHelpRow(title: title, identifier: "help") {
+            EmptyView()
+        }.font(.headline))
+        let proposal = CGSize(width: 320, height: 200)
+        XCTAssertEqual(row.sizeThatFits(in: proposal).height, heading.sizeThatFits(in: proposal).height,
+                       accuracy: 0.5)
+    }
+
     func testPageContainersScrollWithTheirIndicatorsHidden() async throws {
         let window = UIWindow(windowScene: try await TestWindowScene.foreground())
         let rows = ForEach(0..<50) { index in Text(verbatim: String(index)) }
