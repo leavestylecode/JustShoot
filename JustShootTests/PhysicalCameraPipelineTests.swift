@@ -455,7 +455,13 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         throw XCTSkip("Physical device required")
         #else
         try XCTSkipUnless(LivePhotoEncoderConfiguration.isSupported, "Live Photo capture requires iOS 18")
-        if ProcessInfo.processInfo.environment["JUSTSHOOT_FRAMING_AUDIO"] == "1" {
+        let requestsAudio = ProcessInfo.processInfo.environment["JUSTSHOOT_FRAMING_AUDIO"] == "1"
+        let requiresMusic = ProcessInfo.processInfo.environment["JUSTSHOOT_FRAMING_WITH_MUSIC"] == "1"
+        let session = AVAudioSession.sharedInstance()
+        if requiresMusic {
+            try XCTSkipUnless(requestsAudio && session.isOtherAudioPlaying, "Play background music to validate silent Live Photo capture")
+        }
+        if requestsAudio && !requiresMusic {
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 _ = await AVCaptureDevice.requestAccess(for: .audio)
             }
@@ -532,13 +538,24 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             camera.setFocusAndExposure(normalizedPoint: CGPoint(x: 0.2, y: 0.5))
             try await Task.sleep(for: .seconds(1))
             let ordinaryFrame = try XCTUnwrap(camera.capturePreview(lutKey: key))
-            camera.setPhotoCaptureMode(.livePhoto, sound: ProcessInfo.processInfo.environment["JUSTSHOOT_FRAMING_AUDIO"] == "1")
+            let expectsAudio = requestsAudio && !session.isOtherAudioPlaying
+            let outputs = session.currentRoute.outputs.map(\.portType)
+            let rate = session.sampleRate
+            camera.setPhotoCaptureMode(.livePhoto, sound: requestsAudio)
             deadline = Date().addingTimeInterval(20)
             while (!camera.livePhotoCaptureState.canCapture || camera.capturePreview(lutKey: key) == nil), Date() < deadline {
                 try await Task.sleep(for: .milliseconds(50))
             }
             XCTAssertTrue(camera.livePhotoCaptureState.canCapture)
             try await Task.sleep(for: .seconds(1))
+            if requiresMusic {
+                XCTAssertFalse(expectsAudio)
+                XCTAssertTrue(session.isOtherAudioPlaying)
+                XCTAssertEqual(session.currentRoute.outputs.map(\.portType), outputs)
+                XCTAssertEqual(session.sampleRate, rate)
+                XCTAssertFalse(camera.session?.inputs.compactMap { $0 as? AVCaptureDeviceInput }
+                    .contains { $0.device.hasMediaType(.audio) } ?? true)
+            }
             if let expectedOrientation {
                 // Mode setup can span a physical turn. Retry that pose rather than
                 // counting an orientation that was never actually photographed.
@@ -587,7 +604,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             }
             XCTAssertGreaterThan((try FileManager.default.attributesOfItem(atPath: movie.path)[.size] as? Int) ?? 0, 0)
             if focal.value == 35 {
-                try await verifyLivePairWithoutSaving(captured, lut: lut)
+                try await verifyLivePairWithoutSaving(captured, lut: lut, expectsAudio: expectsAudio)
             }
             let stats = camera.livePhotoBufferStatistics
             XCTAssertLessThanOrEqual(stats.maximumPendingFrames, 2)
@@ -621,6 +638,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                 add(attachment)
             }
             completedFocals += 1
+            if requiresMusic { XCTAssertTrue(session.isOtherAudioPlaying) }
             if ProcessInfo.processInfo.environment["JUSTSHOOT_FRAMING_SKIP_ROUNDTRIP"] == "1" { continue }
             // Distinguish a mode-switch initialization error from steady-state proxy zoom.
             let alternate = camera.focalInfo.options.first { $0 != focal } ?? focal
@@ -645,13 +663,15 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         }
         if waitForRotation { XCTAssertEqual(observedOrientations, requestedOrientations) }
         if ProcessInfo.processInfo.environment["JUSTSHOOT_FRAMING_CHECK_LIFECYCLE"] == "1" {
-            try await verifyOverlappingCapturesAndImmediateClose(camera, key: key, lut: lut)
+            let microphoneAttached = camera.session?.inputs.compactMap { $0 as? AVCaptureDeviceInput }
+                .contains { $0.device.hasMediaType(.audio) } ?? false
+            try await verifyOverlappingCapturesAndImmediateClose(camera, key: key, lut: lut, expectsAudio: microphoneAttached)
         }
         #endif
     }
 
     @MainActor
-    private func verifyOverlappingCapturesAndImmediateClose(_ camera: CameraManager, key: String, lut: CubeLUT) async throws {
+    private func verifyOverlappingCapturesAndImmediateClose(_ camera: CameraManager, key: String, lut: CubeLUT, expectsAudio: Bool) async throws {
         let released = AsyncStream<Void>.makeStream()
         let firstAdmission = try XCTUnwrap(camera.beginCaptureAdmission())
         let firstPreview = await camera.waitForCapturePreview(lutKey: key, admission: firstAdmission)
@@ -705,13 +725,13 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         let closedURL = try XCTUnwrap(closed.livePhotoMovieURL)
         defer { try? FileManager.default.removeItem(at: closedURL) }
         XCTAssertNil(closed.warning)
-        try await verifyLivePairWithoutSaving(closed, lut: lut)
+        try await verifyLivePairWithoutSaving(closed, lut: lut, expectsAudio: expectsAudio)
         print("live_lifecycle_probe overlapping=true close_pair_playable=true")
     }
 
     /// Runs the existing production grade/pairing stages without importing anything into Photos.
     @MainActor
-    private func verifyLivePairWithoutSaving(_ captured: CaptureResult, lut: CubeLUT) async throws {
+    private func verifyLivePairWithoutSaving(_ captured: CaptureResult, lut: CubeLUT, expectsAudio: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("live-pair-validation-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -737,8 +757,8 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         }
         XCTAssertTrue(canPlay, "The graded resources must load as a Live Photo without a Photos import")
         let tracks = try await AVURLAsset(url: movie).loadTracks(withMediaType: .audio)
-        let wantsAudio = ProcessInfo.processInfo.environment["JUSTSHOOT_FRAMING_AUDIO"] == "1"
-        XCTAssertEqual(tracks.count, wantsAudio ? 1 : 0)
+        XCTAssertEqual(tracks.count, expectsAudio ? 1 : 0)
+        print("live_pair_audio tracks=\(tracks.count) expected=\(expectsAudio)")
     }
 
     /// Exercises production cold-start and mode switching without taking photos.
@@ -753,16 +773,33 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw XCTSkip("Camera permission must already be authorized")
         }
+        let verifyMusic = ProcessInfo.processInfo.environment["JUSTSHOOT_FRAMING_WITH_MUSIC"] == "1"
+        let session = AVAudioSession.sharedInstance()
+        if verifyMusic { try XCTSkipUnless(session.isOtherAudioPlaying, "Start background music before testing the route") }
+        let outputs = session.currentRoute.outputs.map(\.portType)
+        let rate = session.sampleRate
+        let monitor = Task.detached {
+            guard verifyMusic else { return 0 }
+            var samples = 0
+            while !Task.isCancelled {
+                if !session.isOtherAudioPlaying || session.sampleRate != rate ||
+                    session.currentRoute.outputs.map(\.portType) != outputs { return -1 }
+                samples += 1
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            return samples
+        }
+        defer { monitor.cancel() }
         for startsLive in [false, true] {
             let camera = CameraManager()
             defer { camera.stopSession() }
             let hdrEnabled = PhotoCaptureMode.hdrEnabledByDefault
             camera.setEntrySceneActive(true)
-            camera.setPhotoCaptureMode(.preferred(livePhoto: startsLive, hdrEnabled: hdrEnabled), sound: false)
+            camera.setPhotoCaptureMode(.preferred(livePhoto: startsLive, hdrEnabled: hdrEnabled), sound: verifyMusic)
             camera.requestCameraPermission()
             for live in [startsLive, !startsLive, startsLive] {
                 let expectsLive = live && LivePhotoEncoderConfiguration.isSupported
-                camera.setPhotoCaptureMode(.preferred(livePhoto: expectsLive, hdrEnabled: hdrEnabled), sound: false)
+                camera.setPhotoCaptureMode(.preferred(livePhoto: expectsLive, hdrEnabled: hdrEnabled), sound: verifyMusic)
                 let deadline = Date().addingTimeInterval(20)
                 var configured = false
                 while Date() < deadline {
@@ -782,7 +819,23 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                 XCTAssertEqual(camera.livePhotoCaptureState.canCapture, expectsLive)
                 print("configuration_probe cold_live=\(startsLive) requested_live=\(live) proxy=\(video.deliversPreviewSizedOutputBuffers) live=\(camera.livePhotoCaptureState.canCapture)")
             }
+            if verifyMusic && startsLive {
+                camera.pauseSessionForBackground()
+                await withCheckedContinuation { done in CameraManager.hardwareQueue.async { done.resume() } }
+                camera.resumeSessionIfPossible()
+                await withCheckedContinuation { done in CameraManager.hardwareQueue.async { done.resume() } }
+                XCTAssertEqual(camera.session?.isRunning, true)
+                XCTAssertFalse(camera.session?.inputs.compactMap { $0 as? AVCaptureDeviceInput }
+                    .contains { $0.device.hasMediaType(.audio) } ?? true)
+            }
             camera.stopSession()
+        }
+        await withCheckedContinuation { done in CameraManager.hardwareQueue.async { done.resume() } }
+        monitor.cancel()
+        if verifyMusic {
+            let samples = await monitor.value
+            XCTAssertGreaterThan(samples, 0, "Background playback, sample rate, or output route changed")
+            print("live_music_continuity samples=\(samples) rate=\(rate) outputs=\(outputs.map(\.rawValue))")
         }
         #endif
     }

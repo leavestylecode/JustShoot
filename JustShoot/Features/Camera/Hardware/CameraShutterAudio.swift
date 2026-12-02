@@ -4,7 +4,18 @@ import AudioToolbox
 /// Camera windows share one process-wide audio session. All accesses run on
 /// CameraManager.hardwareQueue. A second window must never take the microphone from a Live Photo.
 private final class ShutterAudioSession: @unchecked Sendable {
-    enum Use: Int { case idle, ambient, playback, recording }
+    enum Use: Int {
+        case idle, ambient, playback, recording
+
+        var category: AVAudioSession.Category? {
+            switch self {
+            case .idle: nil
+            case .ambient: .ambient
+            case .playback: .playback
+            case .recording: .playAndRecord
+            }
+        }
+    }
     private struct Requirement {
         let use: Use
         let followsSilentMode: Bool
@@ -18,6 +29,12 @@ private final class ShutterAudioSession: @unchecked Sendable {
     private var enabledRecordingFeedback = false
 
     var permitsSystemSound: Bool { use != .recording || session.allowHapticsAndSystemSoundsDuringRecording }
+
+    var hasExternalOutput: Bool {
+        session.currentRoute.outputs.contains { $0.portType != .builtInReceiver && $0.portType != .builtInSpeaker }
+    }
+
+    var usesAmbientCategory: Bool { session.category == .ambient }
 
     func update(owner: UUID, use requested: Use, followsSilentMode: Bool, refreshRecording: Bool = false) throws {
         if requested == .idle {
@@ -41,14 +58,13 @@ private final class ShutterAudioSession: @unchecked Sendable {
             try session.setCategory(previousCategory.0, mode: previousCategory.1, options: previousCategory.2)
             use = .idle
             self.previousCategory = nil
-        } else if next != use {
+        } else if next != use || session.category != next.category {
             if previousCategory == nil {
                 previousCategory = (session.category, session.mode, session.categoryOptions)
             }
             switch next {
             case .ambient:
-                // Capture may activate the shared session. Ambient mixes by default; the automatic
-                // shutter itself uses System Sound Services and needs no explicit activation.
+                // Ambient allows routed feedback to mix with music and honor the Ring/Silent switch.
                 try session.setCategory(.ambient, mode: .default)
                 if use == .playback || use == .recording { deactivate() }
             case .playback:
@@ -57,7 +73,8 @@ private final class ShutterAudioSession: @unchecked Sendable {
             case .recording:
                 // Enabling HFP alongside A2DP gives the hands-free profile priority on headphones.
                 // Keep an existing hands-free route, otherwise allow stereo playback with the phone mic.
-                var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
+                var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetoothA2DP, .allowAirPlay]
+                if !hasExternalOutput { options.insert(.defaultToSpeaker) }
                 if session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
                     options.insert(.allowBluetoothHFP)
                 }
@@ -70,8 +87,12 @@ private final class ShutterAudioSession: @unchecked Sendable {
             try session.setActive(true)
         }
         if needsFeedback && !session.allowHapticsAndSystemSoundsDuringRecording {
-            try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-            enabledRecordingFeedback = true
+            do {
+                try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                enabledRecordingFeedback = true
+            } catch {
+                Log.session.error("recording_feedback_unavailable error=\(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -89,29 +110,55 @@ final class CameraShutterAudio: @unchecked Sendable {
     private var active = false
     private var recording = false
     private var canReplace = false
-    private var ready = false
+    private var sessionReady = false
     private var mode = ShutterSoundMode.automatic
     private var uiSound: ShutterSystemSound?
     private var player: AVAudioPlayer?
 
+    enum Playback: String {
+        case silent
+        case systemSound = "system_sound"
+        case routedPlayer = "routed_player"
+
+        static func resolve(mode: ShutterSoundMode, externalOutput: @autoclosure () -> Bool,
+                            ambient: @autoclosure () -> Bool) -> Self {
+            switch mode {
+            case .off: return .silent
+            case .on: return .routedPlayer
+            case .automatic:
+                guard externalOutput() else { return .systemSound }
+                // Recording and forced playback ignore Ring/Silent. Keep automatic feedback
+                // silent on headphones while either owns the shared session.
+                return ambient() ? .routedPlayer : .silent
+            }
+        }
+    }
+
+    var playback: Playback {
+        .resolve(mode: mode, externalOutput: session.hasExternalOutput, ambient: session.usesAmbientCategory)
+    }
+
     func setMode(_ value: ShutterSoundMode) {
-        if mode == value, ready { return }
+        if mode == value, sessionReady { return }
         mode = value
         if active { reconcile() }
     }
 
-    func configure(recording: Bool, output: AVCapturePhotoOutput) {
+    @discardableResult
+    func configure(recording: Bool, output: AVCapturePhotoOutput) -> Bool {
         let supported: Bool
         if #available(iOS 18.0, *) { supported = output.isShutterSoundSuppressionSupported }
         else { supported = false }
-        configure(recording: recording, supportsCustomSound: supported)
+        return configure(recording: recording, supportsCustomSound: supported)
     }
 
-    func configure(recording: Bool, supportsCustomSound: Bool) {
+    @discardableResult
+    func configure(recording: Bool, supportsCustomSound: Bool) -> Bool {
         self.recording = recording
         canReplace = supportsCustomSound
         active = true
         reconcile(refreshRecording: recording)
+        return sessionReady
     }
 
     func stop() {
@@ -127,53 +174,67 @@ final class CameraShutterAudio: @unchecked Sendable {
         else if recording { requested = .recording }
         else if audible && mode == .on { requested = .playback }
         else { requested = .ambient }
-        if !audible || mode != .on {
-            player?.stop()
-            player = nil
-        }
-        ready = false
+        // Release a prepared player before deactivating or restoring the session.
+        player?.stop()
+        player = nil
+        sessionReady = false
         do {
             try session.update(owner: owner, use: requested, followsSilentMode: audible && mode == .automatic,
                                refreshRecording: refreshRecording)
-            guard audible, let url = Self.sampleURL else { return }
-            switch mode {
-            case .automatic:
-                if uiSound == nil { uiSound = ShutterSystemSound(url: url) }
-                ready = uiSound != nil
-            case .on:
-                if player == nil {
-                    let loaded = try AVAudioPlayer(contentsOf: url)
-                    if loaded.prepareToPlay() { player = loaded }
-                }
-                ready = player != nil
-            case .off: break
-            }
+            sessionReady = true
+            if audible { _ = prepare(playback) }
         } catch {
             Log.session.error("camera_audio_config_failed error=\(error.localizedDescription, privacy: .public)")
         }
     }
 
+    private func prepare(_ playback: Playback) -> Bool {
+        switch playback {
+        case .silent: return true
+        case .systemSound:
+            guard session.permitsSystemSound, let url = Self.sampleURL else { return false }
+            if uiSound == nil { uiSound = ShutterSystemSound(url: url) }
+            return uiSound != nil
+        case .routedPlayer:
+            if player != nil { return true }
+            guard let url = Self.sampleURL else { return false }
+            do {
+                let loaded = try AVAudioPlayer(contentsOf: url)
+                guard loaded.prepareToPlay() else { return false }
+                player = loaded
+                return true
+            } catch {
+                Log.session.error("shutter_sound_load_failed error=\(error.localizedDescription, privacy: .public)")
+                return false
+            }
+        }
+    }
+
     func canSuppressNativeSound(for requested: ShutterSoundMode, supported: Bool) -> Bool {
-        if active && canReplace != supported {
+        guard active else { return false }
+        if canReplace != supported || !sessionReady {
             canReplace = supported
             reconcile()
         }
-        guard active, supported else { return false }
+        guard supported else { return false }
         if requested == .off { return true }
-        guard ready, mode == requested else { return false }
-        return mode != .automatic || session.permitsSystemSound
+        // Recheck the route just before capture. Headphones can connect after camera entry.
+        return mode == requested && sessionReady && prepare(playback)
     }
 
-    func play(_ requested: ShutterSoundMode) -> Bool {
-        guard active, ready, mode == requested, mode != .off else { return false }
-        if mode == .automatic {
-            guard session.permitsSystemSound, let uiSound else { return false }
+    func play(_ requested: ShutterSoundMode) -> Playback? {
+        guard active, canReplace, sessionReady, mode == requested else { return nil }
+        switch playback {
+        case .silent: return .silent
+        case .systemSound:
+            guard session.permitsSystemSound, let uiSound else { return nil }
             uiSound.play()
-            return true
+            return .systemSound
+        case .routedPlayer:
+            guard let player else { return nil }
+            if player.currentTime > 0 { player.currentTime = 0 }
+            return player.play() ? .routedPlayer : nil
         }
-        guard let player else { return false }
-        if player.currentTime > 0 { player.currentTime = 0 }
-        return player.play()
     }
 }
 

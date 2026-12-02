@@ -176,15 +176,11 @@ final class CameraManager: NSObject, ObservableObject {
     private var photoDeliveryReconciliationPending = false
     private var rawFormatsObservation: NSKeyValueObservation?
 
-    // MARK: Live Photo 录音（麦克风）
-    //
-    // 只有 Live Photo 模式需要麦克风。授权后在 sessionQueue 上挂载音频输入。
-    //
-    // 音频会话用 .playAndRecord + .mixWithOthers（用户选定「保持背景音乐播放」），所以把
-    // session.automaticallyConfiguresApplicationAudioSession 关掉、自管 AVAudioSession——
-    // 否则 AVCapture 会按独占式 .record 抢占、把用户音乐掐断。
-    /// 期望录音状态。Session 配置完成后据此挂载音频输入。
-    private var livePhotoAudioDesired: Bool = false
+    // MARK: Live Photo audio
+
+    private var livePhotoAudio = LivePhotoAudioPolicy.disabled
+    private var liveMicrophoneAttached = false
+    private var includesLiveAudio: Bool { livePhotoAudio == .microphone && liveMicrophoneAttached }
     private var audioReconciliationPending = false
     private var audioPermissionRequestPending = false
     /// 相机据此提供权限恢复入口，仍可拍摄静音 Live Photo。
@@ -900,7 +896,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     // MARK: - 6b. Live Photo 录音（麦克风输入 + 混音音频会话）
 
-    /// Live Photo requests sound by default. Device tests can exercise silent capture explicitly.
+    /// Preserve any external playback already active when the user enters Live Photo.
     func setPhotoCaptureMode(_ mode: PhotoCaptureMode, sound: Bool = true) {
         diagnostics.event("capture_mode_requested", "mode=\(mode.rawValue) sound=\(sound)")
         switch mode {
@@ -908,7 +904,8 @@ final class CameraManager: NSObject, ObservableObject {
         case .hdr where PhotoCaptureMode.supportsHDR: photoCaptureModeDesired = .hdr
         default: photoCaptureModeDesired = .quality
         }
-        livePhotoAudioDesired = livePhotoCaptureDesired && sound
+        livePhotoAudio.select(sound: livePhotoCaptureDesired && sound,
+            otherAudioPlaying: AVAudioSession.sharedInstance().isOtherAudioPlaying)
         reconcilePhotoDelivery()
         reconcileAudioInput()
         updateLivePhotoBuffer()
@@ -983,13 +980,14 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// 把 session 的音频输入收敛到 `livePhotoAudioDesired`。session 未配置完成时 no-op
+    /// 把 session 的音频输入收敛到当前 Live Photo 的收音策略。session 未配置完成时 no-op
     /// （configureAndStartSession 末尾会再调一次）。需要麦克风但未授权时按需申请权限。
     private func reconcileAudioInput() {
         guard isCameraVisible, sessionConfigured, sessionIntent.withLock({ $0.wantsRunning }) else { return }
         guard inFlightCaptures.isEmpty else { audioReconciliationPending = true; return }
         audioReconciliationPending = false
-        guard livePhotoAudioDesired else {
+        guard livePhotoAudio == .microphone else {
+            microphonePermissionDenied = false
             applyAudioInput(enabled: false)
             return
         }
@@ -1007,6 +1005,9 @@ final class CameraManager: NSObject, ObservableObject {
                 self.audioPermissionRequestPending = false
                 self.updateEntryClock()
                 self.microphonePermissionDenied = !granted
+                if granted, self.livePhotoAudio == .microphone, AVAudioSession.sharedInstance().isOtherAudioPlaying {
+                    self.livePhotoAudio = .preservePlayback
+                }
                 Log.session.info("permission_mic_result granted=\(granted)")
                 // Permission can finish after navigation/backgrounding or during a capture.
                 // Re-enter the same lifecycle/in-flight gate instead of changing the graph here.
@@ -1029,57 +1030,54 @@ final class CameraManager: NSObject, ObservableObject {
         let generation = diagnosticGeneration
         let intent = sessionIntent
         let captureSession = graph.session
-        let output = graph.photo
         let trace = diagnostics
         let queuedAt = ProcessInfo.processInfo.systemUptime
-        // 设备解析放在主线程（与现有 video input 一致），再带进 sessionQueue。
-        let mic = enabled ? AVCaptureDevice.default(for: .audio) : nil
-        if enabled && mic == nil {
-            Log.session.error("audio_input_no_device")
-            entryAudioConfigurationFinished(generation: generation, requested: enabled, attached: false)
-            return
-        }
         sessionQueue.async { [weak self] in
-            guard let manager = self, intent.withLock({ $0.permitsStart(generation) }) else { return }
+            guard let self, intent.withLock({ $0.permitsStart(generation) }) else { return }
             let applying = trace.span("audio_input_apply", "enabled=\(enabled) queue_wait_ms=\(Diagnostics.milliseconds(since: queuedAt))")
-            defer {
-                let attached = Self.audioInput(in: captureSession) != nil
-                if enabled && !attached { manager.shutterAudio.configure(recording: false, output: output) }
-                applying.end("finished", "attached=\(attached)")
-                Task { @MainActor in
-                    manager.entryAudioConfigurationFinished(generation: generation, requested: enabled, attached: attached)
+            let existing = Self.audioInput(in: captureSession)
+            if (existing != nil) != enabled {
+                captureSession.beginConfiguration()
+                if let existing { captureSession.removeInput(existing) }
+                else { self.attachLiveMicrophone(to: graph) }
+                captureSession.commitConfiguration()
+                if Self.audioInput(in: captureSession) == nil {
+                    self.shutterAudio.configure(recording: false, output: graph.photo)
                 }
             }
-            let existing = Self.audioInput(in: captureSession)
-            if enabled {
-                guard let mic else { return }
-                manager.shutterAudio.configure(recording: true, output: output)
-                guard existing == nil else { return }
-                guard let input = try? AVCaptureDeviceInput(device: mic) else {
-                    trace.event("audio_input_failed", "reason=create_input")
-                    Log.session.error("audio_input_create_failed")
-                    return
-                }
-                captureSession.beginConfiguration()
-                let added = captureSession.canAddInput(input)
-                if added { captureSession.addInput(input) }
-                captureSession.commitConfiguration()
-                Log.session.info("audio_input_added ok=\(added) inputs=\(captureSession.inputs.count)")
-            } else {
-                guard let existing else { return }
-                captureSession.beginConfiguration()
-                captureSession.removeInput(existing)
-                captureSession.commitConfiguration()
-                manager.shutterAudio.configure(recording: false, output: output)
-                Log.session.info("audio_input_removed inputs=\(captureSession.inputs.count)")
+            let attached = Self.audioInput(in: captureSession) != nil
+            applying.end("finished", "attached=\(attached)")
+            Task { @MainActor in
+                self.entryAudioConfigurationFinished(generation: generation, requested: enabled, attached: attached)
             }
         }
     }
 
+    /// Called inside a graph configuration on the hardware queue. A failed recording
+    /// session leaves the Live Photo video-only.
+    nonisolated private func attachLiveMicrophone(to graph: CaptureGraph) {
+        guard shutterAudio.configure(recording: true, output: graph.photo),
+              let microphone = AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: microphone),
+              graph.session.canAddInput(input) else {
+            Log.session.error("audio_input_unavailable")
+            return
+        }
+        graph.session.addInput(input)
+    }
+
+    private func refreshLivePhotoAudioForSession() {
+        liveMicrophoneAttached = false
+        livePhotoAudio.select(sound: livePhotoAudio != .disabled, newSession: true,
+            otherAudioPlaying: AVAudioSession.sharedInstance().isOtherAudioPlaying)
+    }
+
     private func entryAudioConfigurationFinished(generation: UInt64, requested: Bool, attached: Bool) {
         guard !audioPermissionRequestPending, sessionIntent.withLock({ $0.permitsStart(generation) }) else { return }
-        let desired = livePhotoAudioDesired && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        let desired = livePhotoAudio == .microphone && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         guard desired == requested else { return }
+        liveMicrophoneAttached = attached
+        updateLivePhotoBuffer()
         diagnostics.event("camera_entry_audio_settled", "generation=\(generation) requested=\(requested) attached=\(attached) silent_fallback=\(requested && !attached)")
         var next = entryPreparation
         next.preparedAudio(generation: generation)
@@ -1172,7 +1170,8 @@ final class CameraManager: NSObject, ObservableObject {
         // 把 MainActor 上的 currentFocalLength 抓到 closure 里——sessionQueue 上不能跨回主 actor 读
         let initialFocal = currentFocalLength
         // 建图期挂麦克风的期望状态同样在 MainActor 上快照；快照后的变化由 reconcile 收敛。
-        let audioDesired = livePhotoAudioDesired
+        refreshLivePhotoAudioForSession()
+        let audioDesired = livePhotoAudio == .microphone
         let modeDesired = photoCaptureModeDesired
         let photosAuthorized = PhotoLibrary.isAuthorized
         let queuedAt = Log.now()
@@ -1205,20 +1204,8 @@ final class CameraManager: NSObject, ObservableObject {
                         trace.measure("session_input_add") { captureSession.addInput(videoInput) }
                     }
 
-                    // 麦克风在**初始建图期**一并挂上（Live+声音开且已授权）：此刻 session 尚未
-                    // startRunning，addInput 只是建图的一部分、不触发「运行中重配」断流——
-                    // 代价是启动到出画稍慢，但那时画面还没出来、无可感知窗口。首启权限
-                    // notDetermined 不在此等待：权限回调后由 session 就绪处的 reconcile 补挂。
                     if audioDesired, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
-                        if let microphone = AVCaptureDevice.default(for: .audio),
-                           let audioInput = try? AVCaptureDeviceInput(device: microphone),
-                           captureSession.canAddInput(audioInput) {
-                            self.shutterAudio.configure(recording: true, output: output)
-                            trace.measure("session_audio_input_add") { captureSession.addInput(audioInput) }
-                            trace.event("audio_input_builtin", "inputs=\(captureSession.inputs.count)")
-                        } else {
-                            trace.event("audio_input_builtin_failed", "reason=create_or_add")
-                        }
+                        trace.measure("session_audio_input_add") { self.attachLiveMicrophone(to: graph) }
                     }
 
                     trace.measure("session_format") {
@@ -1984,7 +1971,7 @@ final class CameraManager: NSObject, ObservableObject {
     private func updateLivePhotoBuffer() {
         guard isCameraVisible, sessionConfigured, !sessionInterrupted, sessionIntent.withLock({ $0.wantsRunning }) else { return }
         livePhotoBuffer.setEnabled(livePhotoCaptureDesired || inFlightCaptures.values.contains(where: \.expectsLiveMovie),
-            audio: livePhotoAudioDesired || inFlightCaptures.values.contains(where: \.includesLiveAudio))
+            audio: includesLiveAudio || inFlightCaptures.values.contains(where: \.includesLiveAudio))
     }
 
     private func finishLivePhotoRecording() {
@@ -2566,7 +2553,7 @@ final class CameraManager: NSObject, ObservableObject {
             let movieURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("livephoto_src_\(UUID().uuidString).mov")
             request.pendingMovieURL = movieURL
-            request.includesLiveAudio = livePhotoAudioDesired && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            request.includesLiveAudio = includesLiveAudio
         }
 
         // 闪光灯下恒定色彩（Constant Color）减少白平衡偏移。Live Photo 与 Constant Color（内部走
@@ -2782,12 +2769,21 @@ final class CameraManager: NSObject, ObservableObject {
         beginCameraPreparation()
         let captureSession = graph.session
         let output = graph.photo
+        refreshLivePhotoAudioForSession()
+        let needsMicrophone = livePhotoAudio == .microphone && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let shutterAudio = self.shutterAudio
         let resume = diagnostics.span("session_resume")
         sessionQueue.async { [weak self] in
             defer { resume.end() }
             guard intent.withLock({ $0.permitsStart(token) }) else { return }
             let timer = Log.perf("session_resume", logger: Log.session)
+            // A paused graph retains its inputs. Remove a stale microphone before
+            // startRunning can renegotiate the route of music started in the background.
+            if !needsMicrophone, let microphone = Self.audioInput(in: captureSession) {
+                captureSession.beginConfiguration()
+                captureSession.removeInput(microphone)
+                captureSession.commitConfiguration()
+            }
             shutterAudio.configure(recording: Self.audioInput(in: captureSession) != nil, output: output)
             if !captureSession.isRunning { captureSession.startRunning() }
             let running = captureSession.isRunning
@@ -2868,7 +2864,8 @@ final class CameraManager: NSObject, ObservableObject {
         observersRelease.end()
         // 麦克风输入随 session 一并释放（最后的 sessionQueue 块停用音频会话）；下次入页由
         // reconcileAudioInput 按当时开关重新挂。
-        livePhotoAudioDesired = false
+        livePhotoAudio = .disabled
+        liveMicrophoneAttached = false
         // 清空 buffer（避免 stopRunning 后 MTKView 还显示上次的 frame）
         previewFrames.clearFrames()
         // 取消 NotificationCenter observer（deinit 因 Swift 6 隔离规则无法访问这些属性）
@@ -3034,8 +3031,8 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
                 self.sessionQueue.async { [shutterAudio = self.shutterAudio, intent = self.sessionIntent, trace = request.trace] in
                     guard intent.withLock({ $0.permitsStart(generation) }) else { return }
                     let playback = trace.span("shutter_audio_feedback", "mode=\(mode.rawValue)")
-                    let submitted = shutterAudio.play(mode)
-                    playback.end(submitted ? "submitted" : "unavailable")
+                    let result = shutterAudio.play(mode)
+                    playback.end(result?.rawValue ?? "unavailable")
                 }
             }
             request.onWillCapture?()

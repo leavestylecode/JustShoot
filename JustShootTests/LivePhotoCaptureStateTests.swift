@@ -2,6 +2,22 @@ import XCTest
 @testable import JustShoot
 
 final class LivePhotoCaptureStateTests: XCTestCase {
+    func testMicrophoneDecisionIsStableUntilLiveModeIsReenteredOrTheCameraResumes() {
+        var policy = LivePhotoAudioPolicy.disabled
+        policy.select(sound: true, otherAudioPlaying: true)
+        XCTAssertEqual(policy, .preservePlayback)
+        policy.select(sound: true, otherAudioPlaying: false)
+        XCTAssertEqual(policy, .preservePlayback)
+        policy.select(sound: false, otherAudioPlaying: false)
+        XCTAssertEqual(policy, .disabled)
+        policy.select(sound: true, otherAudioPlaying: false)
+        XCTAssertEqual(policy, .microphone)
+        policy.select(sound: true, newSession: true, otherAudioPlaying: true)
+        XCTAssertEqual(policy, .preservePlayback)
+        policy.select(sound: true, newSession: true, otherAudioPlaying: false)
+        XCTAssertEqual(policy, .microphone)
+    }
+
     func testSupportIsNotInferredFromEnablement() {
         let state = LivePhotoCaptureState(supported: true, enabled: false)
         XCTAssertTrue(state.supported)

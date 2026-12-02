@@ -21,6 +21,19 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
         }
     }
 
+    func testShutterRoutingUsesTheSelectedOutputAndPreservesSilentMode() {
+        typealias Playback = CameraShutterAudio.Playback
+        XCTAssertEqual(Playback.resolve(mode: .automatic, externalOutput: true, ambient: true), .routedPlayer)
+        XCTAssertEqual(Playback.resolve(mode: .automatic, externalOutput: true, ambient: false), .silent)
+        for ambient in [false, true] {
+            XCTAssertEqual(Playback.resolve(mode: .automatic, externalOutput: false, ambient: ambient), .systemSound)
+            for external in [false, true] {
+                XCTAssertEqual(Playback.resolve(mode: .on, externalOutput: external, ambient: ambient), .routedPlayer)
+                XCTAssertEqual(Playback.resolve(mode: .off, externalOutput: external, ambient: ambient), .silent)
+            }
+        }
+    }
+
     func testSoundRoutesPreserveTheSystemFallbackAndReleasePlayback() async {
         await onCameraHardwareQueue {
             let audio = CameraShutterAudio()
@@ -35,17 +48,17 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
             audio.setMode(.automatic)
             XCTAssertTrue(audio.canSuppressNativeSound(for: .automatic, supported: true))
             XCTAssertEqual(session.category, .ambient)
-            XCTAssertTrue(audio.play(.automatic))
+            XCTAssertEqual(audio.play(.automatic), audio.playback)
             audio.setMode(.on)
             XCTAssertTrue(audio.canSuppressNativeSound(for: .on, supported: true))
             XCTAssertEqual(session.category, .playback)
             XCTAssertTrue(session.categoryOptions.contains(.mixWithOthers))
-            XCTAssertTrue(audio.play(.on))
+            XCTAssertEqual(audio.play(.on), .routedPlayer)
             audio.setMode(.off)
             XCTAssertTrue(audio.canSuppressNativeSound(for: .off, supported: true))
             XCTAssertFalse(audio.canSuppressNativeSound(for: .on, supported: true))
-            XCTAssertFalse(audio.play(.on))
-            XCTAssertFalse(audio.play(.off))
+            XCTAssertNil(audio.play(.on))
+            XCTAssertEqual(audio.play(.off), .silent)
             XCTAssertEqual(session.category, .ambient)
             audio.stop()
             XCTAssertEqual(session.category, original)
@@ -76,7 +89,7 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
         }
     }
 
-    func testAutomaticSystemSoundWorksAcrossWindowsWithoutDisplacingTheMicrophone() async {
+    func testAutomaticFeedbackAcrossWindowsPreservesSilentModeAndTheMicrophone() async {
         await onCameraHardwareQueue {
             let session = AVAudioSession.sharedInstance()
             let original = session.category
@@ -88,15 +101,16 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
             camera.configure(recording: true, supportsCustomSound: true)
             XCTAssertEqual(session.category, .playAndRecord)
             XCTAssertTrue(session.allowHapticsAndSystemSoundsDuringRecording)
-            XCTAssertTrue(secondCamera.play(.automatic))
+            XCTAssertTrue(secondCamera.canSuppressNativeSound(for: .automatic, supported: true))
+            XCTAssertEqual(secondCamera.play(.automatic), secondCamera.playback)
             secondCamera.setMode(.on)
-            XCTAssertTrue(secondCamera.play(.on))
+            XCTAssertEqual(secondCamera.play(.on), .routedPlayer)
             XCTAssertEqual(session.category, .playAndRecord)
             camera.stop()
             XCTAssertEqual(session.category, .playback)
             secondCamera.setMode(.automatic)
             XCTAssertEqual(session.category, .ambient)
-            XCTAssertTrue(secondCamera.play(.automatic))
+            XCTAssertEqual(secondCamera.play(.automatic), secondCamera.playback)
             secondCamera.stop()
             XCTAssertEqual(session.category, original)
         }
@@ -117,7 +131,7 @@ final class ShutterFeedbackPreferencesTests: XCTestCase {
                     XCTAssertTrue(session.category == .ambient || session.categoryOptions.contains(.mixWithOthers))
                     XCTAssertFalse(session.categoryOptions.contains(.duckOthers))
                     XCTAssertFalse(session.categoryOptions.contains(.interruptSpokenAudioAndMixWithOthers))
-                    XCTAssertEqual(audio.play(mode), mode != .off)
+                    XCTAssertEqual(audio.play(mode), audio.playback)
                 }
                 // Allow the complete 175 ms sample to play before changing the session category.
                 try? await Task.sleep(for: .milliseconds(220))

@@ -88,8 +88,7 @@ selection changes filter the cards again.
 
 Curve management displays larger response graphs and output strips. Startup shows a progress
 indicator with status available to VoiceOver. Settings keeps diagnostics collapsed until opened.
-Safe shutter applies automatically. Live Photo records sound when microphone access is granted
-and offers a link to system settings if access is denied.
+Safe shutter applies automatically. When Live Photo is enabled or the camera resumes, ongoing audio from another app takes priority and Live Photo captures motion without a microphone track. Otherwise Live Photo records ambient sound with microphone permission. On headphones, automatic shutter feedback follows Silent mode during playback-only capture and stays quiet during microphone recording. The On setting plays the same shutter sample on the selected output in both cases.
 
 Camera LUT texture allocation and CPU upload run on a dedicated serial queue before a new
 selection becomes available to preview or capture. The draw callback consumes an immutable
