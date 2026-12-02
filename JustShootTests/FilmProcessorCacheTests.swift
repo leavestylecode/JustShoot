@@ -20,6 +20,21 @@ final class FilmProcessorCacheTests: XCTestCase {
         return url
     }
 
+    func testSavedCompiledCustomLUTReloadsWithOriginalSamples() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let table = try CubeLUT.parse(identityText.replacingOccurrences(of: "1 1 1", with: "0.8 0.9 1"))
+        let url = root.appendingPathComponent(CustomLUTFiles.importFilename(for: UUID()))
+        try FilmProcessor.encodeCompiledLUT(table).write(to: url)
+
+        let processor = FilmProcessor()
+        let loaded = try processor.loadCubeLUTFromFile(url: url, cacheKey: "compiled")
+        XCTAssertEqual(loaded.dimension, table.dimension)
+        XCTAssertEqual(loaded.data, table.data)
+        processor.removeCachedLUT(cacheKey: "compiled")
+        XCTAssertEqual(try processor.loadCubeLUTFromFile(url: url, cacheKey: "compiled").data, table.data)
+    }
+
     func testEvictedFileLUTReloadsFromItsActualRegisteredURL() throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }

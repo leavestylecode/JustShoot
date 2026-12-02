@@ -59,7 +59,7 @@ original preset identifiers.
 Removing a built-in look only removes it from the selection, so it can be added again.
 Home and camera-picker covers prepare only the selected looks and load newly added covers on demand.
 Release bundles exclude textual `.cube` sources and retain their compiled `.jslut` resources.
-Debug bundles keep the sources for reference and hash tests. User `.cube` imports use the file-based loader.
+Debug bundles keep the sources for reference and hash tests. Previously imported custom films remain available in Films and the camera picker.
 
 ## Lifetime membership
 
@@ -140,7 +140,7 @@ JustShoot/
 │   │   ├── Hardware/            AVFoundation, location and rolling capture
 │   │   ├── Preview/             Renderer and bounded frame exchange
 │   │   └── Policies/            Value types and capture/readiness decisions
-│   ├── Films/                   Film home and LUT import UI
+│   ├── Films/                   Film list and display settings
 │   ├── Gallery/Detail/          Paging, zooming, scrubber and photo information
 │   ├── FilmLibrary/
 │   ├── Curves/
@@ -190,7 +190,7 @@ headers stay together under `Imaging/Metal`; bundled resource names and paths re
 - Photos exports use stable capture filenames for retry lookup. SwiftData stores an idempotent index using the original capture timestamp. Both original and processed Live Photo files remain until export and indexing succeed.
 - `PhotoLibrarySync` coalesces reconciliation across its entire async operation. Retained capture jobs are excluded from legacy-photo migration and orphan backfill. Storage initialization failures preserve the existing database and show a retry action.
 - `FilmImagePipeline` builds the shared static/Live Core Image graph. All render paths use sRGB, and Live writer settings and output buffers explicitly declare matching color primaries, transfer function and conversion matrix. Preview and export apply LUT, highlight processing, Gaussian light diffusion and grain in the same order. Preview drawables are capped at a 1280-pixel long edge, with diffusion computed at half resolution; export keeps full-resolution processing. Final photos include metadata in a single encoding pass. New shots use automatic efficient HEIC compression instead of quality 1.0; pending legacy jobs retain their frozen encoding quality.
-- LUT caches share a reusable byte-budget LRU (these limits cover cached data, excluding currently used capture bytes and in-flight GPU resources): raw/composed tables retain at most 64 MiB, color-adjusted tables 16 MiB and Metal textures 32 MiB. Evicted tables reload during background preparation; the Metal draw path consumes uploaded textures and never reads LUT files. Importing an unused LUT does not preload a second copy.
+- LUT caches share a reusable byte-budget LRU (these limits cover cached data, excluding currently used capture bytes and in-flight GPU resources): raw/composed tables retain at most 64 MiB, color-adjusted tables 16 MiB and Metal textures 32 MiB. Evicted tables reload during background preparation; the Metal draw path consumes uploaded textures and never reads LUT files.
 - `CaptureJournal` returns a recovery inventory that includes unreadable, unsupported and incomplete entries. Settings exposes their reasons, exact-copy original export and confirmed recovery-file deletion. Limited Photos access rejects deletion batches containing inaccessible assets, preserving their indexes.
 - Startup waits for its storage, home snapshot, decoded covers and preview pipelines. Camera entry also awaits its real rendering context and current capture configuration. LUT loading remains demand-driven; synthetic Live Photo/HEVC warm-up is disabled. Postprocessing uses low-priority Core Image requests to leave GPU capacity for the viewfinder.
 
@@ -249,7 +249,7 @@ memory still need measurement under rapid scrolling, paging and camera return.
 
 The launch screen follows the system appearance. If the app has a different appearance selected, the backdrop and ring blend into that palette as the ring begins to draw. Once the ring closes and home is ready, six aperture blades briefly meet and rotate open onto the page. Home preparation runs alongside the animation and offers Retry if preparation fails.
 
-Home preparation opens the existing store and reads a lightweight custom-filter snapshot. Visible film tiles load covers independently with the shared bounded image decoder. SwiftData Query updates continue to drive later imports, edits and deletions. After the reveal, pending-capture recovery, launch maintenance and renderer warmup start in the background. Photos authorization checks and observer registration use a dedicated worker queue. Opening the gallery or returning to the foreground still reconciles the local photo index.
+Home preparation opens the existing store and reads a lightweight custom-filter snapshot. Visible film tiles load covers independently with the shared bounded image decoder. SwiftData Query keeps the list in sync when saved custom filters change. After the reveal, pending-capture recovery, launch maintenance and renderer warmup start in the background. Photos authorization checks and observer registration use a dedicated worker queue. Opening the gallery or returning to the foreground still reconciles the local photo index.
 
 Camera preparation keeps the session and Metal view mounted behind a plain black cover, without a loading symbol or Back button. VoiceOver still identifies camera preparation. It waits for the current session, capture readiness, current LUT, rendering resources, native photo-template completion, current audio configuration and a successful GPU frame captured after initial device configuration. It adds no fixed delay after the first frame; lens/ZSL settling and GPU completion still gate entry. Normal filter and focal changes use their existing local gates without showing the full-screen entry screen again. A new session after backgrounding must prepare again; stale callbacks cannot reveal it.
 

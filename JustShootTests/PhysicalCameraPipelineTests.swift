@@ -1069,14 +1069,15 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         }
         let format = camera.rawCaptureFormat
 
-        // Exercise the real import normalizer and persisted index, then shoot with it.
+        // Exercise capture with a previously saved custom table and its index entry.
         let customID = UUID()
         let customName = "validation-\(customID).jslut"
         let customURL = CustomLUT.storageDirectory.appendingPathComponent(customName)
         defer { try? FileManager.default.removeItem(at: customURL) }
-        let imported = try await LUTImportPreparation.shared.read(try XCTUnwrap(Bundle.main.url(forResource: "KodakPortra400", withExtension: "cube")))
-        let dimension = try await LUTImportPreparation.shared.save(imported, encoding: .rec709Gamma24, to: customURL)
-        let custom = CustomLUT(displayName: "Imported Rec709 validation", fileName: customName, iso: 400, dimension: dimension)
+        let table = try FilmProcessor.shared.loadCubeLUT(resourceName: FilmPreset.kodakPortra400.lutResourceName)
+        try FileManager.default.createDirectory(at: CustomLUT.storageDirectory, withIntermediateDirectories: true)
+        try FilmProcessor.encodeCompiledLUT(table).write(to: customURL, options: .atomic)
+        let custom = CustomLUT(displayName: "Saved custom film", fileName: customName, iso: 400, dimension: table.dimension)
         container.mainContext.insert(custom)
         try container.mainContext.save()
         let customSource = FilmSource.from(custom)

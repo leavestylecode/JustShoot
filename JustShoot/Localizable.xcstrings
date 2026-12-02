@@ -255,9 +255,6 @@
         }
       }
     },
-    "200" : {
-
-    },
     "A saved photo could not be opened. Its original files have been kept." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -354,23 +351,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加曲线"
-          }
-        }
-      }
-    },
-    "Add Films" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add Films"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加胶片"
           }
         }
       }
@@ -1845,23 +1825,6 @@
         }
       }
     },
-    "Couldn't parse the .cube file: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn't parse the .cube file: %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法解析 .cube 文件：%@"
-          }
-        }
-      }
-    },
     "Couldn’t update the background photo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2037,23 +2000,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "曲线用于调整影调与色彩。"
-          }
-        }
-      }
-    },
-    "Custom" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Custom"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自定义"
           }
         }
       }
@@ -2994,23 +2940,6 @@
         }
       }
     },
-    "Filter name" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Filter name"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "滤镜名称"
-          }
-        }
-      }
-    },
     "Final Preview" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3447,73 +3376,6 @@
         }
       }
     },
-    "Import" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Import"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导入"
-          }
-        }
-      }
-    },
-    "Import a 3D .cube with a 0–1 input range. Input and output must both use the selected SDR color space. Camera Log, HDR and 1D shaper LUTs must first be converted to an sRGB-to-sRGB look in a color-managed editor. A .cube file cannot reliably identify its color space. Existing imports keep their sRGB interpretation. Film grain uses ISO values from 50 to 3200." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Import a 3D .cube with a 0–1 input range. Input and output must both use the selected SDR color space. Camera Log, HDR and 1D shaper LUTs must first be converted to an sRGB-to-sRGB look in a color-managed editor. A .cube file cannot reliably identify its color space. Existing imports keep their sRGB interpretation. Film grain uses ISO values from 50 to 3200."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请导入输入范围为 0–1 的 3D .cube，输入和输出均需使用所选 SDR 颜色空间。相机 Log、HDR 及带 1D 整形的 LUT，需先在支持色彩管理的编辑器中转换为 sRGB 输入、sRGB 输出的风格 LUT。仅凭 .cube 文件无法可靠识别颜色空间。已有导入继续按 sRGB 处理。颗粒按 ISO 50–3200 计算，超出范围时取对应边界值。"
-          }
-        }
-      }
-    },
-    "Import failed" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Import failed"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导入失败"
-          }
-        }
-      }
-    },
-    "Import LUT" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Import LUT"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导入 LUT"
-          }
-        }
-      }
-    },
     "In-app purchases are disabled on this device." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3586,23 +3448,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "横轴从左向右表示输入，纵轴从下向上表示输出，范围均为 0 到 255。%@"
-          }
-        }
-      }
-    },
-    "ISO" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ISO"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ISO"
           }
         }
       }
@@ -4071,38 +3916,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "LUT + 曲线"
-          }
-        }
-      }
-    },
-    "LUT color space" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "LUT color space"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "LUT 颜色空间"
-          }
-        }
-      }
-    },
-    "LUT compatibility" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "LUT compatibility"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "LUT 兼容性"
           }
         }
       }
@@ -4740,23 +4553,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "我的曲线"
-          }
-        }
-      }
-    },
-    "Name" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Name"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "名称"
           }
         }
       }
@@ -5487,23 +5283,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "待保存照片"
-          }
-        }
-      }
-    },
-    "Pick a .cube file to use as a custom filter" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pick a .cube file to use as a custom filter"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择一个 .cube 文件作为自定义滤镜"
           }
         }
       }
@@ -8356,23 +8135,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未知"
-          }
-        }
-      }
-    },
-    "Unknown error" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown error"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知错误"
           }
         }
       }

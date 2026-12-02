@@ -367,7 +367,8 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         let film = FilmSource.custom(id: uuid, displayName: "Review", iso: 100, fileName: fileName)
         let url = CustomLUTFiles.directory.appendingPathComponent(fileName)
         let cube = try CubeLUT.parse("LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0")
-        _ = try await LUTImportPreparation.shared.save(cube, encoding: .sRGB, to: url)
+        try FileManager.default.createDirectory(at: CustomLUTFiles.directory, withIntermediateDirectories: true)
+        try FilmProcessor.encodeCompiledLUT(cube).write(to: url, options: .atomic)
         defer { try? FileManager.default.removeItem(at: url) }
         let session = try await PhotoEditSession.open(id: id, films: [film])
         var recipe = PhotoEditRecipe(filmID: film.id, curve: .preset(.matte), exposure: 0.3)
