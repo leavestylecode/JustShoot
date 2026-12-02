@@ -1836,6 +1836,16 @@
         }
       }
     },
+    "Cover Corners" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "封面边角"
+          }
+        }
+      }
+    },
     "Cover shape" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1843,6 +1853,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "封面形状"
+          }
+        }
+      }
+    },
+    "Cover Size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "封面大小"
           }
         }
       }
@@ -3515,7 +3535,6 @@
       }
     },
     "Large" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -6384,6 +6403,16 @@
         }
       }
     },
+    "Rounded Corners" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圆角"
+          }
+        }
+      }
+    },
     "S-Curve" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -6938,7 +6967,6 @@
       }
     },
     "Small" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7057,6 +7085,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正方形"
+          }
+        }
+      }
+    },
+    "Square Corners" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直角"
           }
         }
       }

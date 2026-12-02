@@ -6,10 +6,10 @@ import XCTest
 @MainActor
 final class FilmTileLayoutTests: XCTestCase {
     private let visibilityOptions = [
-        FilmTileTextVisibility(),
-        FilmTileTextVisibility(showsTitle: true, showsSubtitle: false),
-        FilmTileTextVisibility(showsTitle: false, showsSubtitle: true),
-        FilmTileTextVisibility(showsTitle: false, showsSubtitle: false)
+        FilmTileStyle(),
+        FilmTileStyle(showsTitle: true, showsSubtitle: false),
+        FilmTileStyle(showsTitle: false, showsSubtitle: true),
+        FilmTileStyle(showsTitle: false, showsSubtitle: false)
     ]
 
     func testAllFilmTextFitsOneLineOnCompactPhones() {
@@ -21,7 +21,7 @@ final class FilmTileLayoutTests: XCTestCase {
                 for pointWidth in 320...480 {
                     let width = CGFloat(pointWidth)
                     let columns = PageLayout.homeColumns(width: width, isRegular: false,
-                        minimumTileWidth: FilmTileLayout.minimumWidth(locale: locale, textVisibility: visibility))
+                        minimumTileWidth: FilmTileLayout.minimumWidth(locale: locale, style: visibility))
                     let tileWidth = (width - 28 - CGFloat(columns - 1) * 14) / CGFloat(columns)
                     assertFilmTextFits(width: tileWidth, labels: labels, visibility: visibility)
                 }
@@ -39,7 +39,7 @@ final class FilmTileLayoutTests: XCTestCase {
                 for pointWidth in stride(from: 375, through: 1390, by: 5) {
                     let width = CGFloat(pointWidth)
                     let columns = PageLayout.homeColumns(width: width, isRegular: true,
-                        minimumTileWidth: FilmTileLayout.minimumWidth(locale: locale, textVisibility: visibility))
+                        minimumTileWidth: FilmTileLayout.minimumWidth(locale: locale, style: visibility))
                     let tileWidth = (width - 48 - CGFloat(columns - 1) * 14) / CGFloat(columns)
                     assertFilmTextFits(width: tileWidth, labels: labels, visibility: visibility)
                 }
@@ -71,10 +71,28 @@ final class FilmTileLayoutTests: XCTestCase {
         for width in [CGFloat(375), 393, 402, 430, 440] {
             for visibility in visibilityOptions {
                 let columns = PageLayout.homeColumns(width: width, isRegular: false,
-                    minimumTileWidth: FilmTileLayout.minimumWidth(locale: locale, textVisibility: visibility))
+                    minimumTileWidth: FilmTileLayout.minimumWidth(locale: locale, style: visibility))
                 XCTAssertEqual(columns, visibility.showsSubtitle ? 2 : 3)
             }
         }
+    }
+
+    func testSizeChoicesChangeGridDensityOnPhoneAndTablet() {
+        for language in ["en", "zh-Hans"] {
+            for visibility in visibilityOptions {
+                let minimum = FilmTileLayout.minimumWidth(locale: Locale(identifier: language), style: visibility)
+                for (width, regular) in [(CGFloat(393), false), (834, true)] {
+                    let sizes: [FilmTileSize] = [.small, .medium, .large]
+                    let columns = sizes.map {
+                        PageLayout.homeColumns(width: width, isRegular: regular, minimumTileWidth: minimum, size: $0)
+                    }
+                    XCTAssertGreaterThan(columns[0], columns[1])
+                    XCTAssertGreaterThan(columns[1], columns[2])
+                    XCTAssertGreaterThanOrEqual(columns[2], 1)
+                }
+            }
+        }
+        XCTAssertEqual(PageLayout.homeColumns(width: 320, isRegular: false, scale: 3, size: .small), 1)
     }
 
     func testHiddenTextDoesNotReserveTileHeight() {
@@ -82,7 +100,7 @@ final class FilmTileLayoutTests: XCTestCase {
         for width in [CGFloat(106), 160, 214] {
             var heights: [CGFloat] = []
             for visibility in visibilityOptions {
-                let tile = FilmPresetTile(preset: .fujiRawClassicChrome, textVisibility: visibility)
+                let tile = FilmPresetTile(preset: .fujiRawClassicChrome, style: visibility)
                 let height = fittingHeight(tile, width: width)
                 heights.append(height)
                 if visibility.showsText {
@@ -91,7 +109,7 @@ final class FilmTileLayoutTests: XCTestCase {
                     XCTAssertEqual(height, width, accuracy: 0.5, "Cover-only tiles must remain square")
                 }
 
-                let customHeight = fittingHeight(CustomLUTTile(lut: custom, textVisibility: visibility), width: width)
+                let customHeight = fittingHeight(CustomLUTTile(lut: custom, style: visibility), width: width)
                 if visibility.showsTitle {
                     XCTAssertGreaterThan(customHeight, width + 8)
                 } else {
@@ -135,7 +153,7 @@ final class FilmTileLayoutTests: XCTestCase {
         }
     }
 
-    private func assertFilmTextFits(width: CGFloat, labels: [LabelWidths], visibility: FilmTileTextVisibility,
+    private func assertFilmTextFits(width: CGFloat, labels: [LabelWidths], visibility: FilmTileStyle,
                                     file: StaticString = #filePath, line: UInt = #line) {
         for label in labels {
             if visibility.showsTitle {

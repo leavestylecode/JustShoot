@@ -24,7 +24,7 @@ final class FilmPageSettingsTests: XCTestCase {
         try withDefaults { defaults in
             let settings = FilmPageSettings(defaults: defaults)
             let sources = FilmPreset.allCases.map(FilmSource.preset) + [custom()]
-            XCTAssertEqual(settings.textVisibility, FilmTileTextVisibility())
+            XCTAssertEqual(settings.preferences.tileStyle, FilmTileStyle())
             let visible = settings.preferences.ordered(sources).filter(settings.preferences.isVisible)
             XCTAssertEqual(visible, FilmPagePreferences.defaultPresets.map(FilmSource.preset) + [sources.last!])
             XCTAssertEqual(FilmPagePreferences.defaultPresets.count, 9)
@@ -36,14 +36,14 @@ final class FilmPageSettingsTests: XCTestCase {
         try withDefaults { defaults in
             let settings = settingsShowingAllPresets(defaults)
             let sources: [FilmSource] = [.preset(.fujiRawVelvia), .preset(.fujiRawASTIA), custom()]
-            settings.preferences.showsTitle = false
-            settings.preferences.showsSubtitle = false
+            settings.preferences.tileStyle.showsTitle = false
+            settings.preferences.tileStyle.showsSubtitle = false
             settings.setVisible(.fujiRawASTIA, false)
             settings.move(from: [2], to: 0, in: sources)
 
             let restored = FilmPageSettings(defaults: defaults)
             XCTAssertEqual(restored.preferences, settings.preferences)
-            XCTAssertEqual(restored.textVisibility, FilmTileTextVisibility(showsTitle: false, showsSubtitle: false))
+            XCTAssertEqual(restored.preferences.tileStyle, FilmTileStyle(showsTitle: false, showsSubtitle: false))
             XCTAssertEqual(restored.preferences.ordered(sources).map(\.id), [sources[2].id, sources[0].id, sources[1].id])
             XCTAssertEqual(restored.preferences.ordered(sources).filter(restored.preferences.isVisible), [sources[2], sources[0]])
         }
@@ -93,8 +93,10 @@ final class FilmPageSettingsTests: XCTestCase {
     func testOlderPayloadUsesDefaultsForNewFieldsAndInvalidDataDoesNotCrash() throws {
         let oldData = Data(#"{"showsTitle":false,"orderedFilmIDs":["fujiRawASTIA"]}"#.utf8)
         let preferences = try JSONDecoder().decode(FilmPagePreferences.self, from: oldData)
-        XCTAssertFalse(preferences.showsTitle)
-        XCTAssertTrue(preferences.showsSubtitle)
+        XCTAssertFalse(preferences.tileStyle.showsTitle)
+        XCTAssertTrue(preferences.tileStyle.showsSubtitle)
+        XCTAssertEqual(preferences.tileStyle.size, .medium)
+        XCTAssertTrue(preferences.tileStyle.roundedCorners)
         XCTAssertEqual(preferences.orderedFilmIDs.first, "fujiRawASTIA")
         XCTAssertEqual(preferences.addedPresetIDs.count, 9)
         try withDefaults { defaults in
@@ -103,12 +105,21 @@ final class FilmPageSettingsTests: XCTestCase {
         }
     }
 
+    func testUnknownCoverSizePreservesSavedFilmListAndOtherDisplayOptions() throws {
+        let data = Data(#"{"addedPresetIDs":[],"tileSize":"future","roundedCorners":false,"showsSubtitle":false}"#.utf8)
+        let preferences = try JSONDecoder().decode(FilmPagePreferences.self, from: data)
+        XCTAssertEqual(preferences.tileStyle.size, .medium)
+        XCTAssertEqual(preferences.tileStyle.cornerRadius, 0)
+        XCTAssertFalse(preferences.tileStyle.showsSubtitle)
+        XCTAssertTrue(preferences.addedPresetIDs.isEmpty)
+    }
+
     func testResetOrderPersistsDefaultOrderAndKeepsAppearanceAndHiddenFilms() throws {
         try withDefaults { defaults in
             let settings = settingsShowingAllPresets(defaults)
             let sources: [FilmSource] = [.preset(.fujiRawVelvia), .preset(.fujiRawASTIA), custom(), custom()]
-            settings.preferences.showsTitle = false
-            settings.preferences.showsSubtitle = false
+            let style = FilmTileStyle(showsTitle: false, showsSubtitle: true, size: .large, roundedCorners: false)
+            settings.preferences.tileStyle = style
             settings.setVisible(.fujiRawASTIA, false)
             settings.move(from: [2, 3], to: 0, in: sources)
             XCTAssertNotEqual(settings.preferences.ordered(sources), sources)
@@ -117,7 +128,7 @@ final class FilmPageSettingsTests: XCTestCase {
 
             let restored = FilmPageSettings(defaults: defaults)
             XCTAssertEqual(restored.preferences.ordered(sources), sources)
-            XCTAssertEqual(restored.textVisibility, FilmTileTextVisibility(showsTitle: false, showsSubtitle: false))
+            XCTAssertEqual(restored.preferences.tileStyle, style)
             XCTAssertEqual(restored.preferences.ordered(sources).filter(restored.preferences.isVisible),
                 [sources[0], sources[2], sources[3]])
         }

@@ -1,28 +1,20 @@
 import SwiftUI
 
-/// Visual preferences only; a cover always retains its accessible film name.
-struct FilmTileTextVisibility: Equatable, Sendable {
-    var showsTitle = true
-    var showsSubtitle = true
-
-    var showsText: Bool { showsTitle || showsSubtitle }
-}
-
 // MARK: - Grid tiles
 
 /// Cover-art tile for a built-in film preset. The image is sourced from the
 /// bundled film-card library via `FilmPreset.libraryCardImage`.
 struct FilmPresetTile: View {
     let preset: FilmPreset
-    let textVisibility: FilmTileTextVisibility
+    let style: FilmTileStyle
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.locale) private var locale
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .caption) private var captionScale = 1.0
 
-    init(preset: FilmPreset, textVisibility: FilmTileTextVisibility = .init()) {
+    init(preset: FilmPreset, style: FilmTileStyle = .init()) {
         self.preset = preset
-        self.textVisibility = textVisibility
+        self.style = style
     }
 
     var body: some View {
@@ -32,27 +24,27 @@ struct FilmPresetTile: View {
             coverArt
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: .infinity)
-                .clipShape(.rect(cornerRadius: 10))
+                .clipShape(.rect(cornerRadius: style.cornerRadius))
 
-            if textVisibility.showsText {
+            if style.showsText {
                 VStack(alignment: .leading, spacing: 3) {
-                    if textVisibility.showsTitle {
+                    if style.showsTitle {
                         Text(preset.tileTitle)
                             .font(.system(size: (sizeClass == .regular ? 15 : 13) * captionScale, weight: .semibold))
                             .foregroundColor(.primary)
-                            .lineLimit(1)
+                            .lineLimit(style.size == .small ? 2 : 1)
                             .minimumScaleFactor(sizeClass == .regular ? 13.0 / 15.0 : 11.0 / 13.0)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    if textVisibility.showsSubtitle {
+                    if style.showsSubtitle {
                         ViewThatFits(in: .horizontal) {
                             Text(verbatim: subtitles.full).fixedSize()
                             Text(verbatim: subtitles.compact)
                         }
                         .font(.system(size: (sizeClass == .regular ? 12 : 11) * captionScale))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(style.size == .small ? nil : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -66,7 +58,7 @@ struct FilmPresetTile: View {
 
     @ViewBuilder private var coverArt: some View {
         if let filename = preset.libraryCardImage {
-            VaultImage(filename: filename, maxPixel: FilmPresetCoverPreparation.homePixel(displayScale: displayScale),
+            VaultImage(filename: filename, maxPixel: FilmPresetCoverPreparation.homePixel(displayScale: displayScale, size: style.size),
                 placeholderSystemImage: "film")
                 .font(.title3)
         } else {
@@ -81,10 +73,10 @@ struct FilmPresetTile: View {
 
 enum FilmTileLayout {
     /// Allow room for complete scene names in English at the grid's caption size.
-    static func minimumWidth(locale: Locale, textVisibility: FilmTileTextVisibility = .init()) -> CGFloat {
-        if textVisibility.showsSubtitle, locale.language.languageCode?.identifier != "zh" { return 160 }
+    static func minimumWidth(locale: Locale, style: FilmTileStyle = .init()) -> CGFloat {
+        if style.showsSubtitle, locale.language.languageCode?.identifier != "zh" { return 160 }
         // Keep CLASSIC CHROME complete at the minimum 11 pt title size.
-        return textVisibility.showsTitle ? 106 : 100
+        return style.showsTitle ? 106 : 100
     }
 
     static func rowSpacing(showsText: Bool) -> CGFloat {
@@ -96,13 +88,13 @@ enum FilmTileLayout {
 /// render an accent-tinted icon in the same square cell shape.
 struct CustomLUTTile: View {
     let lut: HomeCustomFilter
-    let textVisibility: FilmTileTextVisibility
+    let style: FilmTileStyle
     @Environment(\.horizontalSizeClass) private var sizeClass
     @ScaledMetric(relativeTo: .caption) private var captionScale = 1.0
 
-    init(lut: HomeCustomFilter, textVisibility: FilmTileTextVisibility = .init()) {
+    init(lut: HomeCustomFilter, style: FilmTileStyle = .init()) {
         self.lut = lut
-        self.textVisibility = textVisibility
+        self.style = style
     }
 
     var body: some View {
@@ -111,11 +103,11 @@ struct CustomLUTTile: View {
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: .infinity)
 
-            if textVisibility.showsTitle {
+            if style.showsTitle {
                 Text(lut.displayName)
                     .font(.system(size: (sizeClass == .regular ? 15 : 13) * captionScale, weight: .semibold))
                     .foregroundColor(.primary)
-                    .lineLimit(1)
+                    .lineLimit(style.size == .small ? 2 : 1)
                     .minimumScaleFactor(sizeClass == .regular ? 13.0 / 15.0 : 11.0 / 13.0)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -127,7 +119,7 @@ struct CustomLUTTile: View {
 
     private var coverArt: some View {
         CustomLUTCover(symbolSize: 26)
-            .clipShape(.rect(cornerRadius: 10))
+            .clipShape(.rect(cornerRadius: style.cornerRadius))
     }
 }
 

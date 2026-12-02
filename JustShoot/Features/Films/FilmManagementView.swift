@@ -14,14 +14,6 @@ struct FilmManagementView: View {
 
         NavigationStack {
             List {
-                Section("Text Display") {
-                    Toggle("Show Titles", isOn: $settings.preferences.showsTitle)
-                        .tint(.green)
-                        .accessibilityIdentifier("films.showTitles")
-                    Toggle("Show Subtitles", isOn: $settings.preferences.showsSubtitle)
-                        .tint(.green)
-                        .accessibilityIdentifier("films.showSubtitles")
-                }
                 Section {
                     ForEach(orderedSources) { source in
                         filmRow(source)

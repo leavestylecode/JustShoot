@@ -14,12 +14,10 @@ struct FilmHomeView: View {
     @State private var showsManagement = false
     @State private var pendingDelete: FilmSource?
 
-    private var textVisibility: FilmTileTextVisibility { settings.textVisibility }
-
-    private func gridColumns(availableWidth: CGFloat, textVisibility: FilmTileTextVisibility) -> [GridItem] {
+    private func gridColumns(availableWidth: CGFloat, style: FilmTileStyle) -> [GridItem] {
         let isRegular = sizeClass == .regular
         let count = PageLayout.homeColumns(width: availableWidth, isRegular: isRegular, scale: gridScale,
-            minimumTileWidth: FilmTileLayout.minimumWidth(locale: locale, textVisibility: textVisibility))
+            minimumTileWidth: FilmTileLayout.minimumWidth(locale: locale, style: style), size: style.size)
         return Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
     }
 
@@ -36,8 +34,8 @@ struct FilmHomeView: View {
         let sources = FilmPreset.allCases.map(FilmSource.preset) + visibleCustomFilters.map(\.source)
         let visibleFilms = settings.preferences.ordered(sources).filter(settings.preferences.isVisible)
         let hasOfficialFilms = visibleFilms.contains { if case .preset = $0 { return true }; return false }
-        let gridTextVisibility = FilmTileTextVisibility(showsTitle: textVisibility.showsTitle,
-            showsSubtitle: textVisibility.showsSubtitle && hasOfficialFilms)
+        var style = settings.preferences.tileStyle
+        style.showsSubtitle = style.showsSubtitle && hasOfficialFilms
 
         return NavigationStack(path: $path) {
             GeometryReader { geometry in
@@ -47,16 +45,16 @@ struct FilmHomeView: View {
                             PageNotice(title: "No films shown", systemImage: "camera.filters")
                                 .frame(maxWidth: .infinity)
                         } else {
-                            LazyVGrid(columns: gridColumns(availableWidth: geometry.size.width, textVisibility: gridTextVisibility),
-                                spacing: FilmTileLayout.rowSpacing(showsText: gridTextVisibility.showsText)) {
+                            LazyVGrid(columns: gridColumns(availableWidth: geometry.size.width, style: style),
+                                spacing: FilmTileLayout.rowSpacing(showsText: style.showsText)) {
                                 ForEach(visibleFilms) { source in
                                     NavigationLink(value: source) {
                                         switch source {
                                         case .preset(let preset):
-                                            FilmPresetTile(preset: preset, textVisibility: textVisibility)
+                                            FilmPresetTile(preset: preset, style: style)
                                         case .custom(let id, let name, let iso, let fileName):
                                             CustomLUTTile(lut: HomeCustomFilter(id: id, displayName: name, iso: iso, fileName: fileName),
-                                                textVisibility: textVisibility)
+                                                style: style)
                                         }
                                     }
                                     .buttonStyle(ThumbnailButtonStyle())
@@ -88,12 +86,16 @@ struct FilmHomeView: View {
                 .softScrollEdges()
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
+                        appearanceMenu
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button { showsManagement = true } label: {
-                            Image(systemName: "slider.horizontal.3")
+                            Image(systemName: "arrow.up.arrow.down")
                                 .toolbarControlSurface()
                         }
                         .accessibilityLabel("Manage Films")
                         .accessibilityIdentifier("films.manage")
+                        .disabled(visibleFilms.isEmpty)
                     }
                 }
                 .navigationDestination(for: FilmSource.self) { source in
@@ -119,6 +121,34 @@ struct FilmHomeView: View {
         .onChange(of: customLUTs.filter { !$0.isDeleted }.map(\.id)) { oldIDs, newIDs in
             if !newIDs.isEmpty || !oldIDs.isEmpty || initialCustomFilters.isEmpty { usesLiveCustomFilters = true }
         }
+    }
+
+    private var appearanceMenu: some View {
+        Menu {
+            Section("Text Display") {
+                Toggle("Show Titles", isOn: $settings.preferences.tileStyle.showsTitle)
+                    .accessibilityIdentifier("films.showTitles")
+                Toggle("Show Subtitles", isOn: $settings.preferences.tileStyle.showsSubtitle)
+                    .accessibilityIdentifier("films.showSubtitles")
+            }
+            Picker("Cover Size", selection: $settings.preferences.tileStyle.size) {
+                Text("Small").tag(FilmTileSize.small)
+                Text("Medium").tag(FilmTileSize.medium)
+                Text("Large").tag(FilmTileSize.large)
+            }
+            .pickerStyle(.menu)
+            Picker("Cover Corners", selection: $settings.preferences.tileStyle.roundedCorners) {
+                Text("Rounded Corners").tag(true)
+                Text("Square Corners").tag(false)
+            }
+            .pickerStyle(.menu)
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .toolbarControlSurface()
+        }
+        .menuActionDismissBehavior(.disabled)
+        .accessibilityLabel("View Options")
+        .accessibilityIdentifier("films.appearance")
     }
 
     private func deleteCustomLUT(_ id: UUID) throws {

@@ -5,8 +5,13 @@ import UIKit
 enum FilmPresetCoverPreparation {
     enum PreparationError: Error { case missingCover(FilmPreset) }
 
-    static func homePixel(displayScale: CGFloat) -> Int {
-        max(Int(220 * scale(displayScale)), 300)
+    static func homePixel(displayScale: CGFloat, size: FilmTileSize = .medium) -> Int {
+        let width: CGFloat = switch size {
+        case .small: 140
+        case .medium: 220
+        case .large: 400
+        }
+        return max(Int(width * scale(displayScale)), 300)
     }
 
     static func pickerPixel(displayScale: CGFloat) -> Int {

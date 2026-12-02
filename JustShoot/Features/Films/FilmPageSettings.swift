@@ -1,6 +1,20 @@
 import Foundation
 import Combine
 
+enum FilmTileSize: String, Codable, Sendable {
+    case small, medium, large
+}
+
+struct FilmTileStyle: Equatable, Sendable {
+    var showsTitle = true
+    var showsSubtitle = true
+    var size: FilmTileSize = .medium
+    var roundedCorners = true
+
+    var showsText: Bool { showsTitle || showsSubtitle }
+    var cornerRadius: CGFloat { roundedCorners ? 10 : 0 }
+}
+
 /// Membership and ordering use stable IDs, independently of packaging-card variants.
 struct FilmPagePreferences: Codable, Equatable, Sendable {
     // Keep the original preset IDs and LUTs readable for photos and frozen capture recipes.
@@ -20,21 +34,23 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
         .fujiRawACROS, .fujiC200, .fujiPro400H, .fujiProvia100F, .kodakPortra400
     ]
 
-    var showsTitle = true
-    var showsSubtitle = true
+    var tileStyle = FilmTileStyle()
     var addedPresetIDs = Set(defaultPresets.map(\.rawValue))
     var orderedFilmIDs: [String] = []
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case showsTitle, showsSubtitle, addedPresetIDs, hiddenPresetIDs, orderedFilmIDs
+        case showsTitle, showsSubtitle, tileSize, roundedCorners
+        case addedPresetIDs, hiddenPresetIDs, orderedFilmIDs
     }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        showsTitle = try values.decodeIfPresent(Bool.self, forKey: .showsTitle) ?? true
-        showsSubtitle = try values.decodeIfPresent(Bool.self, forKey: .showsSubtitle) ?? true
+        tileStyle.showsTitle = try values.decodeIfPresent(Bool.self, forKey: .showsTitle) ?? true
+        tileStyle.showsSubtitle = try values.decodeIfPresent(Bool.self, forKey: .showsSubtitle) ?? true
+        tileStyle.size = (try? values.decode(FilmTileSize.self, forKey: .tileSize)) ?? .medium
+        tileStyle.roundedCorners = (try? values.decode(Bool.self, forKey: .roundedCorners)) ?? true
         orderedFilmIDs = try values.decodeIfPresent([String].self, forKey: .orderedFilmIDs) ?? []
         if let added = try values.decodeIfPresent(Set<String>.self, forKey: .addedPresetIDs) {
             addedPresetIDs = added
@@ -63,8 +79,10 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
 
     func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(showsTitle, forKey: .showsTitle)
-        try values.encode(showsSubtitle, forKey: .showsSubtitle)
+        try values.encode(tileStyle.showsTitle, forKey: .showsTitle)
+        try values.encode(tileStyle.showsSubtitle, forKey: .showsSubtitle)
+        try values.encode(tileStyle.size, forKey: .tileSize)
+        try values.encode(tileStyle.roundedCorners, forKey: .roundedCorners)
         try values.encode(addedPresetIDs, forKey: .addedPresetIDs)
         try values.encode(orderedFilmIDs, forKey: .orderedFilmIDs)
     }
@@ -119,10 +137,6 @@ final class FilmPageSettings: ObservableObject {
             .flatMap { try? JSONDecoder().decode(FilmPagePreferences.self, from: $0) } ?? FilmPagePreferences()
         // Freeze the initial selection and upgrade the old visibility payload once.
         if let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: Self.storageKey) }
-    }
-
-    var textVisibility: FilmTileTextVisibility {
-        FilmTileTextVisibility(showsTitle: preferences.showsTitle, showsSubtitle: preferences.showsSubtitle)
     }
 
     func setVisible(_ preset: FilmPreset, _ visible: Bool) {
