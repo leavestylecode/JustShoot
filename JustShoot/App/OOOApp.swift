@@ -121,6 +121,9 @@ private struct AppStartupContent: View {
                         .transition(.opacity.animation(.easeOut(duration: 0.18)))
                 }
             }
+            .onChange(of: CameraLaunchRequest.shared.pending, initial: true) { _, pending in
+                if pending { introFinished = true }
+            }
             .statusBarHidden(showsIntro)
             .onChange(of: startup.hasFailed) { _, failed in
                 if failed { introFinished = true }

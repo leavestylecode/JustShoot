@@ -6,7 +6,19 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		1A30C700D78814A2446360D3 /* CameraControlWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 0BE61D9E1F46438A25A9B5AB /* CameraControlWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		95748D216FCE34C1B987A465 /* LockedCamera.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = C33B5D536A73C236D7FF3895 /* LockedCamera.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
+		982E159398B0A89ADE21C6C7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA953D302E43195100B6FA72 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 593AEB30D2839871119E4D30;
+			remoteInfo = LockedCamera;
+		};
 		99D5C2628AF74E29A973F813 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = EA953D302E43195100B6FA72 /* Project object */;
@@ -14,14 +26,62 @@
 			remoteGlobalIDString = EA953D372E43195100B6FA72;
 			remoteInfo = JustShoot;
 		};
+		B837D9A7A3C6B5E10F4C4AF0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA953D302E43195100B6FA72 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B5D14D9A36D6320A8385EA31;
+			remoteInfo = CameraControlWidget;
+		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		CAAF4A32145A74EC1854D40E /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				1A30C700D78814A2446360D3 /* CameraControlWidget.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DD9085D7A554C8F4CF5BE1C7 /* Embed ExtensionKit Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				95748D216FCE34C1B987A465 /* LockedCamera.appex in Embed ExtensionKit Extensions */,
+			);
+			name = "Embed ExtensionKit Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		0BE61D9E1F46438A25A9B5AB /* CameraControlWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CameraControlWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		ABEE1FAA1938477B97048B47 /* JustShootTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = JustShootTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C33B5D536A73C236D7FF3895 /* LockedCamera.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = LockedCamera.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		EA953D382E43195100B6FA72 /* JustShoot.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = JustShoot.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		38830A10B3BAC413DEBC022B /* Exceptions for "LockedCamera" folder in "LockedCamera" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 593AEB30D2839871119E4D30 /* LockedCamera */;
+		};
+		8C9619225E7B6D509BCB27A1 /* Exceptions for "CameraControlWidget" folder in "CameraControlWidget" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = B5D14D9A36D6320A8385EA31 /* CameraControlWidget */;
+		};
 		EA953D452E43195200B6FA72 /* Exceptions for "JustShoot" folder in "JustShoot" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
@@ -32,9 +92,34 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		0437E53E57EDAF97EFA13C34 /* CameraControlShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			path = CameraControlShared;
+			sourceTree = "<group>";
+		};
+		74EEEF109DD1CF2DF9D0F195 /* LockedCamera */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				38830A10B3BAC413DEBC022B /* Exceptions for "LockedCamera" folder in "LockedCamera" target */,
+			);
+			path = LockedCamera;
+			sourceTree = "<group>";
+		};
 		8692765B572A45F29425C69D /* JustShootTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
 			path = JustShootTests;
+			sourceTree = "<group>";
+		};
+		9097BDC46C83D2F92F6CCDC3 /* CameraControlWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				8C9619225E7B6D509BCB27A1 /* Exceptions for "CameraControlWidget" folder in "CameraControlWidget" target */,
+			);
+			path = CameraControlWidget;
 			sourceTree = "<group>";
 		};
 		EA953D3A2E43195100B6FA72 /* JustShoot */ = {
@@ -48,7 +133,21 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		748F63CD522130C5F5CFFE96 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		80DC12621B284395A70595C3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		92B16FE920523E54875E8173 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -71,6 +170,9 @@
 				EA953D3A2E43195100B6FA72 /* JustShoot */,
 				8692765B572A45F29425C69D /* JustShootTests */,
 				EA953D392E43195100B6FA72 /* Products */,
+				0437E53E57EDAF97EFA13C34 /* CameraControlShared */,
+				74EEEF109DD1CF2DF9D0F195 /* LockedCamera */,
+				9097BDC46C83D2F92F6CCDC3 /* CameraControlWidget */,
 			);
 			sourceTree = "<group>";
 		};
@@ -79,6 +181,8 @@
 			children = (
 				EA953D382E43195100B6FA72 /* JustShoot.app */,
 				ABEE1FAA1938477B97048B47 /* JustShootTests.xctest */,
+				C33B5D536A73C236D7FF3895 /* LockedCamera.appex */,
+				0BE61D9E1F46438A25A9B5AB /* CameraControlWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -86,6 +190,27 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		593AEB30D2839871119E4D30 /* LockedCamera */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EF357802CB3D054D910882A4 /* Build configuration list for PBXNativeTarget "LockedCamera" */;
+			buildPhases = (
+				10FAB8CDEFA7B0AB1B8C606F /* Sources */,
+				92B16FE920523E54875E8173 /* Frameworks */,
+				83C438C080830268C368AAB6 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				74EEEF109DD1CF2DF9D0F195 /* LockedCamera */,
+				0437E53E57EDAF97EFA13C34 /* CameraControlShared */,
+			);
+			name = LockedCamera;
+			productName = LockedCamera;
+			productReference = C33B5D536A73C236D7FF3895 /* LockedCamera.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
 		A27DA0F89AB34ACABFD4FB86 /* JustShootTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 7357D68E92904032A6366E48 /* Build configuration list for PBXNativeTarget "JustShootTests" */;
@@ -107,6 +232,27 @@
 			productReference = ABEE1FAA1938477B97048B47 /* JustShootTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		B5D14D9A36D6320A8385EA31 /* CameraControlWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 29AF3262867A4A962B7025FA /* Build configuration list for PBXNativeTarget "CameraControlWidget" */;
+			buildPhases = (
+				716059B3BC3729072C8FF691 /* Sources */,
+				748F63CD522130C5F5CFFE96 /* Frameworks */,
+				5D093B768C001F5D0DF6F0D4 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				9097BDC46C83D2F92F6CCDC3 /* CameraControlWidget */,
+				0437E53E57EDAF97EFA13C34 /* CameraControlShared */,
+			);
+			name = CameraControlWidget;
+			productName = CameraControlWidget;
+			productReference = 0BE61D9E1F46438A25A9B5AB /* CameraControlWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		EA953D372E43195100B6FA72 /* JustShoot */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = EA953D462E43195200B6FA72 /* Build configuration list for PBXNativeTarget "JustShoot" */;
@@ -114,13 +260,18 @@
 				EA953D342E43195100B6FA72 /* Sources */,
 				EA953D352E43195100B6FA72 /* Frameworks */,
 				EA953D362E43195100B6FA72 /* Resources */,
+				DD9085D7A554C8F4CF5BE1C7 /* Embed ExtensionKit Extensions */,
+				CAAF4A32145A74EC1854D40E /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				2965C550BD38DAFD75370494 /* PBXTargetDependency */,
+				907E2C9ECB332EC0262D9491 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				EA953D3A2E43195100B6FA72 /* JustShoot */,
+				0437E53E57EDAF97EFA13C34 /* CameraControlShared */,
 			);
 			name = JustShoot;
 			packageProductDependencies = (
@@ -169,11 +320,27 @@
 			targets = (
 				EA953D372E43195100B6FA72 /* JustShoot */,
 				A27DA0F89AB34ACABFD4FB86 /* JustShootTests */,
+				593AEB30D2839871119E4D30 /* LockedCamera */,
+				B5D14D9A36D6320A8385EA31 /* CameraControlWidget */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		5D093B768C001F5D0DF6F0D4 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		83C438C080830268C368AAB6 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		EA953D362E43195100B6FA72 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -191,7 +358,21 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		10FAB8CDEFA7B0AB1B8C606F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		4E28C275544F4574A0E9A85F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		716059B3BC3729072C8FF691 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -208,14 +389,108 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		2965C550BD38DAFD75370494 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = LockedCamera;
+			target = 593AEB30D2839871119E4D30 /* LockedCamera */;
+			targetProxy = 982E159398B0A89ADE21C6C7 /* PBXContainerItemProxy */;
+		};
 		5165674B37414C2D84BA966E /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = EA953D372E43195100B6FA72 /* JustShoot */;
 			targetProxy = 99D5C2628AF74E29A973F813 /* PBXContainerItemProxy */;
 		};
+		907E2C9ECB332EC0262D9491 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = CameraControlWidget;
+			target = B5D14D9A36D6320A8385EA31 /* CameraControlWidget */;
+			targetProxy = B837D9A7A3C6B5E10F4C4AF0 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		51C6AD6EFEA760BA325FCE0F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CameraControlWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "OOO Cam";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = leavestylecode.JustShoot.CameraControlWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) CAMERA_EXTENSION";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		5459C67A2DBB5EE3DD8B8F6D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CameraControlWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "OOO Cam";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = leavestylecode.JustShoot.CameraControlWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) CAMERA_EXTENSION";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		5F013CAA9F69DD1FD3533C3D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LockedCamera/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "OOO Cam";
+				INFOPLIST_KEY_NSCameraUsageDescription = "OOO Cam needs camera access to capture photos.";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = leavestylecode.JustShoot.LockedCamera;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) CAMERA_EXTENSION";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		96EA5ADC960E438180FA9066 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -284,6 +559,11 @@
 				);
 				MARKETING_VERSION = 1.0.0;
 				MTLLINKER_FLAGS = "$(inherited) -framework CoreImage";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					LockedCameraCapture,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = leavestylecode.JustShoot;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -335,6 +615,11 @@
 				);
 				MARKETING_VERSION = 1.0.0;
 				MTLLINKER_FLAGS = "$(inherited) -framework CoreImage";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					LockedCameraCapture,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = leavestylecode.JustShoot;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -476,9 +761,46 @@
 			};
 			name = Release;
 		};
+		EB8DB375354EAB7748FEF1F5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LockedCamera/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "OOO Cam";
+				INFOPLIST_KEY_NSCameraUsageDescription = "OOO Cam needs camera access to capture photos.";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = leavestylecode.JustShoot.LockedCamera;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) CAMERA_EXTENSION";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		29AF3262867A4A962B7025FA /* Build configuration list for PBXNativeTarget "CameraControlWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5459C67A2DBB5EE3DD8B8F6D /* Debug */,
+				51C6AD6EFEA760BA325FCE0F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		7357D68E92904032A6366E48 /* Build configuration list for PBXNativeTarget "JustShootTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -502,6 +824,15 @@
 			buildConfigurations = (
 				EA953D472E43195200B6FA72 /* Debug */,
 				EA953D482E43195200B6FA72 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		EF357802CB3D054D910882A4 /* Build configuration list for PBXNativeTarget "LockedCamera" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EB8DB375354EAB7748FEF1F5 /* Debug */,
+				5F013CAA9F69DD1FD3533C3D /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

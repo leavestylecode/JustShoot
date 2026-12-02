@@ -125,6 +125,14 @@ private struct ActiveCameraView: View {
             cameraManager.setPhotoCaptureMode(captureMode)
             cameraManager.requestCameraPermission()
         }
+        .task(id: source.id) {
+            UserDefaults.standard.set(source.id, forKey: CameraLaunchRequest.lastFilmKey)
+            if #available(iOS 18, *) {
+                let presetID: String?
+                if case .preset(let preset) = source { presetID = preset.id } else { presetID = nil }
+                try? await OpenCameraIntent.updateAppContext(presetID)
+            }
+        }
         .onChange(of: shutterSound) { _, mode in cameraManager.setShutterSound(mode) }
         .onChange(of: shutterAnimationEnabled) { _, enabled in
             if !enabled { shutterExposure = nil }

@@ -28,6 +28,7 @@ struct MainTabView: View {
         .environment(\.capsuleTabSelection, capsuleSelection)
         .keepTabBarExpanded()
         .galleryViewerHost()
+        .modifier(CameraLaunchHost(isReady: isRevealed))
         .tint(.primary)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             ImageLoader.shared.clearCache()
@@ -58,6 +59,11 @@ struct MainTabView: View {
             guard isRevealed else { return }
             await CapturePipeline.shared.configure(container: modelContext.container)
             await PhotoLibrarySync.shared.bootstrap(container: modelContext.container)
+        }
+        .task(id: isRevealed && capturePipeline.isPrepared && scenePhase == .active, priority: .utility) {
+            if #available(iOS 18, *), isRevealed, capturePipeline.isPrepared, scenePhase == .active {
+                await capturePipeline.observeLockedCaptures()
+            }
         }
         .task(id: isRevealed, priority: .utility) {
             guard isRevealed else { return }

@@ -13,14 +13,21 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var launchedCameraPresentation: Binding<Bool>? = nil
+}
+
 struct CameraBackButton: View {
+    @Environment(\.launchedCameraPresentation) private var launchedCameraPresentation
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     var hitSize: CGFloat = 44
 
     var body: some View {
-        Button { dismiss() } label: {
+        Button {
+            if let launchedCameraPresentation { launchedCameraPresentation.wrappedValue = false } else { dismiss() }
+        } label: {
             NavigationBackLabel(interactive: true)
                 .frame(width: hitSize, height: hitSize)
                 .contentShape(Circle())

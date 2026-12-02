@@ -1,3 +1,4 @@
+import LockedCameraCapture
 import SwiftUI
 import SwiftData
 import AVFoundation
@@ -108,6 +109,37 @@ final class CapturePipeline: ObservableObject {
         self.worker = worker
         await worker.resume(allowProcessing: UIApplication.shared.applicationState != .background)
         isReady = true
+    }
+
+    @available(iOS 18, *)
+    func observeLockedCaptures() async {
+        guard let worker else { return }
+        let manager = LockedCameraCaptureManager.shared
+        for await update in manager.sessionContentUpdates {
+            let sessions: [URL]
+            switch update {
+            case .initial(let urls): sessions = urls
+            case .added(let url): sessions = [url]
+            case .removed: continue
+            @unknown default: continue
+            }
+            for url in sessions {
+                while !Task.isCancelled {
+                    do {
+                        try await worker.importLockedSession(at: url)
+                        try await manager.invalidateSessionContent(at: url)
+                        break
+                    } catch CaptureJournal.JournalError.full where pendingCount > 0 {
+                        // Let the bounded save queue drain before importing the next still.
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    } catch {
+                        if Task.isCancelled { return }
+                        lastError = error.localizedDescription
+                        break
+                    }
+                }
+            }
+        }
     }
 
     func reserve(lutBytes: Int, id: UUID = UUID()) async -> UUID? {
@@ -400,6 +432,21 @@ private actor CaptureWorker {
         self.saveDeferredAdjustment = saveDeferredAdjustment
         self.finalStillTimeout = finalStillTimeout
         self.owner = owner
+    }
+
+    func importLockedSession(at directory: URL) async throws {
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.creationDateKey],
+                                                              options: .skipsHiddenFiles)
+        for file in files {
+            try Task.checkCancellation()
+            let job = try journal.stageLockedPhoto(at: file, container: container)
+            if let job {
+                await publishRecovery(try journal.inventory())
+                await schedule([job])
+            }
+            // From this point either the journal or the committed photo owns the capture.
+            try FileManager.default.removeItem(at: file)
+        }
     }
 
     func hasRoom(for bytes: Int64, trace: DiagnosticTrace) async -> Bool {

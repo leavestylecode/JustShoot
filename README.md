@@ -10,6 +10,12 @@ length EXIF. SDR capture and large imported LUTs remain supported. Standalone PQ
 inputs require iOS 18's headroom mapping; iOS 17 retains unsupported source files for recovery.
 Implementation and validation: [iOS 17 compatibility](research/ios17-compatibility/IMPLEMENTATION.txt).
 
+On iPhones with Camera Control, choose **OOO Cam** in **Settings → Camera → Camera Control**.
+A press opens the viewfinder with the last film still in the Films list, falling back to the first
+visible film or Portra 400. While locked, the system viewfinder takes stills using the last
+bundled film selection (Portra 400 for a custom LUT). Open OOO Cam after unlocking to develop
+these photos and add them to the gallery through the usual save queue.
+
 New Portra 400 captures use a versioned Portra/Endura material pipeline: developed-sRGB input
 adjustment → exposure diffusion → film layer-density LUT → density-domain grain → print/scan LUT
 → bounded portrait refinement → user curve and output headroom. Preview, stills and Live Photo
@@ -120,8 +126,9 @@ actions; permission guidance remains explicit.
 
 ## Source structure and ownership
 
-The app remains a single target with filesystem-synchronized source groups. Folders express
-ownership; they do not introduce packages, inheritance layers or additional runtime workers.
+The main app uses filesystem-synchronized source groups. The iOS 18+ `LockedCamera` and
+`CameraControlWidget` extension targets share their launch intent with the app through
+`CameraControlShared/`.
 
 ```text
 JustShoot/
