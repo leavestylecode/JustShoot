@@ -424,6 +424,9 @@ struct PhotoReviewNavigation<Content: View>: View {
             }
         }
         .tint(.primary)
+        // The camera controls can be disabled while Photos dismisses its confirmation
+        // and the covered viewfinder waits for a frame. The review owns its controls.
+        .environment(\.isEnabled, true)
         .environment(\.colorScheme, appearance.scheme ?? appScheme ?? inheritedScheme)
     }
 }

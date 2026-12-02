@@ -21,6 +21,38 @@ private actor ReviewFlowGate {
 
 @MainActor
 final class RecentPhotoReviewFlowTests: XCTestCase {
+    func testReviewControlsStayEnabledWhenPresentingCameraControlsBecomeDisabled() async throws {
+        let container = try container()
+        let photos = try makePhotos(in: container)
+        let ids = photos.map(\.id)
+        var reviewEnabledByCameraState: [Bool: Bool] = [:]
+        func camera(disabled: Bool) -> some View {
+            Color.black
+                .fullScreenCover(isPresented: .constant(true)) {
+                    PhotoReviewNavigation(onClose: {}) {
+                        PhotoDetailView(photo: photos[2], allPhotos: photos)
+                            .background {
+                                EnabledProbe { reviewEnabledByCameraState[disabled] = $0 }.id(disabled)
+                            }
+                    }
+                }
+                .disabled(disabled)
+                .modelContainer(container)
+        }
+        let root = UIHostingController(rootView: camera(disabled: false))
+        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { cleanUp(window: window, ids: ids) }
+        try await waitFor {
+            reviewEnabledByCameraState[false] == true && root.presentedViewController?.isBeingPresented == false
+        }
+
+        root.rootView = camera(disabled: true)
+        try await waitFor { reviewEnabledByCameraState[true] != nil }
+        XCTAssertEqual(reviewEnabledByCameraState[true], true, "Preparing the camera must leave the photo controls interactive")
+    }
+
     func testExternalDeletionStaysAdjacentAndClosingLastPhotoReturnsToCamera() async throws {
         let container = try container()
         let photos = try makePhotos(in: container)
@@ -258,5 +290,14 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).png")
         try XCTUnwrap(image.pngData()).write(to: url)
         print("photo_review_snapshot path=\(url.path)")
+    }
+}
+
+private struct EnabledProbe: View {
+    @Environment(\.isEnabled) private var isEnabled
+    let changed: (Bool) -> Void
+
+    var body: some View {
+        Color.clear.onChange(of: isEnabled, initial: true) { _, enabled in changed(enabled) }
     }
 }
