@@ -12,7 +12,6 @@ struct IPadCameraLayoutGeometry {
     let toolsAxis: Axis
     let permissions: CGRect
     let picker: CGRect
-    private let size: CGSize
 
     fileprivate static let pickerRowSpacing: CGFloat = 10
     fileprivate static let pickerVerticalPadding: CGFloat = 12
@@ -22,8 +21,7 @@ struct IPadCameraLayoutGeometry {
     }
 
     init(size: CGSize, aspect: CGFloat, pickerHeight: CGFloat = IPadCameraLayoutGeometry.pickerHeight(for: .regular),
-        toolCount: Int = 4, zoomCount: Int = 4, permissionCount: Int = 0) {
-        self.size = size
+        toolCount: Int = 3, zoomCount: Int = 4, permissionCount: Int = 0) {
         let bounds = CGRect(origin: .zero, size: size)
         preview = CameraFraming.centeredCrop(in: bounds, aspect: aspect)
         let bottomPickerHeight = min(pickerHeight, max(0, size.height - 32))
@@ -64,22 +62,9 @@ struct IPadCameraLayoutGeometry {
             y: needsSecondRow ? tools.maxY + 8 : 16, width: permissionWidth, height: 44)
     }
 
-    func adjustmentFrame(showsPicker: Bool) -> CGRect {
-        let width = min(380, max(146, size.width - 208))
-        let bottom = min(preview.maxY - 6, showsPicker ? picker.minY - 6 : size.height - 6)
-        // Tint belongs at the top of the viewfinder. Temperature stays at the
-        // lower edge and rises above the look picker when it opens.
-        // WhiteBalanceControl adds 10 pt internally: both visible rows sit
-        // 16 pt inside the image. Short windows reserve the top tools row.
+    var exposurePosition: CGPoint {
         let minimumTop: CGFloat = toolsAxis == .horizontal ? max(64, permissions.maxY + 4) : 6
-        let top = max(minimumTop, min(preview.minY + 6, bottom - 164))
-        return CGRect(x: (size.width - width) / 2, y: top, width: width, height: max(164, bottom - top))
-    }
-
-    func exposurePosition(showsColorControls: Bool, showsPicker: Bool) -> CGPoint {
-        let frame = adjustmentFrame(showsPicker: showsPicker)
-        // Keep the EV badge just below Tint, away from the center of the scene.
-        return CGPoint(x: frame.midX, y: frame.minY + (showsColorControls ? 84 : 22))
+        return CGPoint(x: preview.midX, y: max(minimumTop, preview.minY + 6) + 22)
     }
 }
 
@@ -88,11 +73,11 @@ struct IPadCameraLayout<Preview: View, Tools: View, Shutter: View, RecentPhoto: 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let aspect: CGFloat
     let showsPicker: Bool
-    var toolCount = 4
+    var toolCount = 3
     var zoomCount = 4
     var permissionCount = 0
     var shutterTransition: CameraShutterTransition?
-    @ViewBuilder var preview: Preview
+    @ViewBuilder var preview: (IPadCameraLayoutGeometry) -> Preview
     @ViewBuilder var tools: (Axis) -> Tools
     @ViewBuilder var shutter: Shutter
     @ViewBuilder var recentPhoto: RecentPhoto
@@ -107,7 +92,7 @@ struct IPadCameraLayout<Preview: View, Tools: View, Shutter: View, RecentPhoto: 
                 pickerHeight: IPadCameraLayoutGeometry.pickerHeight(for: sizeClass),
                 toolCount: toolCount, zoomCount: zoomCount, permissionCount: permissionCount)
             ZStack {
-                preview
+                preview(layout)
                     .frame(width: layout.preview.width, height: layout.preview.height)
                     .position(x: layout.preview.midX, y: layout.preview.midY)
 

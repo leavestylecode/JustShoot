@@ -50,10 +50,10 @@ final class CameraExposurePolicyTests: XCTestCase {
     func testContinuousMeteringAndAdjustmentEndPreserveUserEV() {
         let manager = CameraManager()
         manager.exposureBias = 0.8
-        manager.beginExposureAdjustment()
+        manager.beginFocusAdjustment()
         manager.restoreContinuousFocus()
         XCTAssertEqual(manager.exposureBias, 0.8)
-        manager.endExposureAdjustment()
+        manager.endFocusAdjustment()
         manager.restoreContinuousFocus()
         XCTAssertEqual(manager.exposureBias, 0.8)
     }

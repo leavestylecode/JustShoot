@@ -22,34 +22,48 @@ actor ColorTemperatureLUT {
         guard let resolved = ResolvedCameraColorAdjustment.resolve(temperature: selection, tint: tint, reading: reference) else {
             return baseKey + "#white-balance-unavailable"
         }
-        guard !resolved.isNeutral else { return baseKey }
-        return baseKey + "#wb-\(Int(resolved.temperature))-\(Int(resolved.tint))-ref-\(Int(resolved.reference.temperature))-\(Int(resolved.reference.tint))"
+        return cacheKey(baseKey: baseKey, adjustment: resolved)
+    }
+
+    nonisolated static func cacheKey(baseKey: String, adjustment: ResolvedCameraColorAdjustment?) -> String {
+        guard let adjustment, !adjustment.isNeutral else { return baseKey }
+        return baseKey + "#wb-\(adjustment.temperature)-\(adjustment.tint)-ref-\(adjustment.reference.temperature)-\(adjustment.reference.tint)"
     }
 
     func prepare(source: FilmSource, curve: FilmCurve, selection: CameraWhiteBalanceSelection,
                  tint: CameraTintSelection = .automatic,
                  reference: CameraWhiteBalanceReading? = CameraWhiteBalanceReading.neutral) throws -> CubeLUT {
+        guard let adjustment = ResolvedCameraColorAdjustment.resolve(temperature: selection, tint: tint, reading: reference) else {
+            throw CubeLUT.ParseError.malformed
+        }
+        return try prepare(source: source, curve: curve, adjustment: adjustment)
+    }
+
+    func prepare(source: FilmSource, curve: FilmCurve, adjustment: ResolvedCameraColorAdjustment?) throws -> CubeLUT {
         try Task.checkCancellation()
         let processor = FilmProcessor.shared
         let base = try processor.loadLUT(source: source, curve: curve)
         let baseKey = processor.composedLUTCacheKey(source.lutCacheKey, curve: curve)
-        return try prepare(base: base, baseKey: baseKey, selection: selection, tint: tint, reference: reference)
+        return try prepare(base: base, baseKey: baseKey, adjustment: adjustment)
     }
 
     func prepare(base: CubeLUT, baseKey: String, selection: CameraWhiteBalanceSelection,
                  tint: CameraTintSelection = .automatic,
                  reference: CameraWhiteBalanceReading? = CameraWhiteBalanceReading.neutral) throws -> CubeLUT {
-        try Task.checkCancellation()
         guard let resolved = ResolvedCameraColorAdjustment.resolve(temperature: selection, tint: tint, reading: reference) else {
             throw CubeLUT.ParseError.malformed
         }
-        // Automatic axes keep the camera's current values; no-op recipes use the original bytes.
-        guard !resolved.isNeutral else { return base }
-        let key = Self.cacheKey(baseKey: baseKey, selection: selection, tint: tint, reference: reference)
+        return try prepare(base: base, baseKey: baseKey, adjustment: resolved)
+    }
+
+    func prepare(base: CubeLUT, baseKey: String, adjustment: ResolvedCameraColorAdjustment?) throws -> CubeLUT {
+        try Task.checkCancellation()
+        guard let adjustment, !adjustment.isNeutral else { return base }
+        let key = Self.cacheKey(baseKey: baseKey, adjustment: adjustment)
         if let existing = cache.value(forKey: key) {
             return existing
         }
-        let result = try autoreleasepool { try bake(base: base, adjustment: resolved) }
+        let result = try autoreleasepool { try bake(base: base, adjustment: adjustment) }
         cache.insert(result, forKey: key, cost: result.byteCount)
         return result
     }

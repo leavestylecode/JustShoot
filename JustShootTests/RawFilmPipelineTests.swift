@@ -299,10 +299,12 @@ final class RawFilmPipelineTests: XCTestCase {
         let input = try XCTUnwrap(decoder.outputImage)
         let context = CIContext(options: [.workingColorSpace: FilmImagePipeline.colorSpace,
             .outputColorSpace: FilmImagePipeline.colorSpace, .workingFormat: CIFormat.RGBAf])
+        var compensation = CameraWhiteBalanceCompensation()
+        compensation.setTemperature(-1.4)
+        compensation.setTint(1)
         for preset in FilmPreset.allCases {
             let cube = try await ColorTemperatureLUT.shared.prepare(source: .preset(preset), curve: .builtIn(.none),
-                selection: .temperature(5_100), tint: .value(8),
-                reference: CameraWhiteBalanceReading(temperature: 4_800, tint: 2))
+                adjustment: compensation.adjustment)
             let recipe = RawCaptureRecipe(unifiedLUT: cube)
             XCTAssertEqual(recipe.version, 4)
             XCTAssertTrue(recipe.isValid)

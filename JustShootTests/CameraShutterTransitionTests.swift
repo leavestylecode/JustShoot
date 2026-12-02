@@ -330,7 +330,7 @@ final class CameraShutterTransitionTests: XCTestCase {
         let feedback = CameraShutterTransition(exposure: ShutterExposure(id: UUID(), startedAt: CACurrentMediaTime() + 30),
             image: image, viewfinderCorner: 0, badgeRotation: .zero, reduceMotion: false)
         let layout = IPadCameraLayout(aspect: 0.75, showsPicker: false, toolCount: 3, zoomCount: 4,
-            permissionCount: 0, shutterTransition: feedback) {
+            permissionCount: 0, shutterTransition: feedback) { _ in
             Color.gray
         } tools: { _ in EmptyView() } shutter: { Color.white.frame(width: 72, height: 72) } recentPhoto: {
             Color.gray.frame(width: 56, height: 56)

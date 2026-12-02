@@ -51,9 +51,10 @@ private struct ActiveCameraView: View {
     @State private var preparedLUT: (key: String, lut: CubeLUT, texture: PreviewLUTTexture,
         profile: FilmRenderProfile, adjustment: ResolvedCameraColorAdjustment?)?
     @State private var lutPreparationCadence = CameraLUTPreparationCadence()
+    @State private var previewLUTRequests: AsyncStream<Void>.Continuation?
     @State private var entryRetryRevision: UInt64 = 0
     @State private var preparedPickerCovers: [FilmPreset: UIImage] = [:]
-    @State private var colorControls = CameraColorControlsState()
+    @State private var whiteBalanceCompensation = CameraWhiteBalanceCompensation()
     @State private var shutterPressed = false
     /// 拍照 pipeline 完成时立即 push 进来的 成片缩略图 hint（避免等 @Query 通知链 ~300-500ms）。
     /// RecentPhotosBadge 观察全部拍摄记录；切换胶片保留最新缩略图。
@@ -64,23 +65,18 @@ private struct ActiveCameraView: View {
     @State private var focusReticleRevision = 0
     /// tap+drag 手势状态：值为 nil 表示当前没有进行中的手势——onEnded 时清空。
     @State private var dragStartLocation: CGPoint? = nil
-    /// 当前手势是否已进入"上下滑动调 EV"模式。一旦进入，后续移动只调 bias，不再切回对焦。
-    @State private var isAdjustingExposure = false
     /// 进入 EV 模式时记录的基线 bias。新 bias = 基线 + drag delta，让"活动对焦下继续微调"是连续的，
     /// 而不是每次手势从 0 开始（否则用户拖到 +0.8 后再来一次小调整就被打回 0 附近，体感很糟）。
     @State private var biasAtDragStart: Float = 0
-    /// 本次手势是否由触摸落下时主动展示了 reticle。关键用途：onEnded 判定为非 tap 非 EV 时，
+    /// 本次手势是否由触摸落下时主动展示了 reticle。关键用途：onEnded 未判定为点按或补偿时，
     /// 仅在 didShowReticleThisGesture==true 才撤销 reticle——避免把上一次活动对焦的 reticle 误抹掉。
     @State private var didShowReticleThisGesture = false
     /// 胶片与曲线面板展开状态。选择后保持展开，以便连续比较。
     @State private var showFilmPicker = false
     /// 从相机曲线条直接进入管理页；保存后曲线条和实时预览由 EnvironmentObject 自动刷新。
     @State private var showCurveManager = false
-    /// 预览左右滑动切胶片：手势开始时的 allFilmSources 索引基线。每次 onChanged 累加 delta
-    /// 后映射到目标 index，与 iPhone 原相机滤镜横滑切换同手感。nil = 当前没有 swipe 进行中。
-    @State private var dragStartFilmIndex: Int? = nil
     @State private var previewGestureRouting = PreviewGestureRouting()
-    @State private var gestureAllowsFilmSwipe = false
+    @State private var temperatureDrag: TemperatureCompensationDrag?
     @State private var gestureOrientation: UIDeviceOrientation = .portrait
     @GestureState private var previewGestureActive = false
 
@@ -92,6 +88,9 @@ private struct ActiveCameraView: View {
     }
 
     var body: some View {
+        let lookKey = previewLUTKey
+        let preparationID = previewLUTPreparationID
+        let presentationKey = preparedLUT?.key == lookKey ? lookKey : nil
         Group {
             if isIPad {
                 cameraContent.overlay { iPadBackButton }
@@ -104,7 +103,6 @@ private struct ActiveCameraView: View {
                         }
                         if LivePhotoEncoderConfiguration.isSupported { livePhotoControl(compact: true) }
                         flashControl(compact: true)
-                        colorControl(compact: true)
                     }
                     .disabled(!isCaptureInterfaceReady)
                     .animation(.easeOut(duration: 0.18), value: permissionControlCount)
@@ -156,8 +154,9 @@ private struct ActiveCameraView: View {
         .onChange(of: previewGestureActive) { _, active in
             if !active { resetPreviewGesture() }
         }
-        .onChange(of: previewLUTKey) { _, key in
+        .onChange(of: lookKey) { _, key in
             cameraManager.updateEntryLUT(expectedKey: key, preparedKey: preparedLUT?.key)
+            previewLUTRequests?.yield(())
         }
         .onChange(of: capturePipeline.isPrepared) { _, ready in
             cameraManager.updateEntryPipelineReady(ready)
@@ -178,67 +177,11 @@ private struct ActiveCameraView: View {
                 cameraManager.diagnostics.event("camera_picker_covers_failed", Diagnostics.errorFields(error))
             }
         }
-        // 编辑当前用户曲线时 ID 不变、内容指纹会变化；监听完整后缀可确保新 LUT 立即预热。
-        .task(id: previewLUTKey + "#retry-\(entryRetryRevision)") {
-            let key = previewLUTKey
-            cameraManager.updateEntryLUT(expectedKey: key, preparedKey: preparedLUT?.key)
-            guard preparedLUT?.key != key else { return }
-            let requestedSource = source
-            let requestedProfile = requestedSource.captureRenderProfile
-            let curve = selectedCurve
-            let curveFields = curveDiagnosticFields(curve)
-            let selection = colorControls.temperature
-            let tint = colorControls.tint
-            let reference = cameraManager.automaticWhiteBalanceReading
-            guard ResolvedCameraColorAdjustment.resolve(temperature: selection, tint: tint, reading: reference) != nil else {
-                cameraManager.diagnostics.event("color_adjustment_waiting", "reason=automatic_reading_unavailable")
-                return
-            }
-            let requestedAt = ProcessInfo.processInfo.systemUptime
-            let delay = lutPreparationCadence.delay(at: requestedAt)
-            do {
-                if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
-                try Task.checkCancellation()
-            } catch { return }
-            guard key == previewLUTKey else { return }
-            lutPreparationCadence.started(at: ProcessInfo.processInfo.systemUptime)
-            let lutWait = cameraManager.diagnostics.span("camera_lut_prepare",
-                "\(curveFields) \(colorAdjustmentDiagnosticFields) cadence_wait_ms=\(Diagnostics.milliseconds(since: requestedAt))")
-            do {
-                let adjustedLUT = try await ColorTemperatureLUT.shared.prepare(source: requestedSource, curve: curve, selection: selection, tint: tint, reference: reference)
-                let lut = try await FilmCapturePreparation.shared.prepareRendering(for: adjustedLUT)
-                try Task.checkCancellation()
-                let texture = try await PreviewLUTTextureCache.shared.prepare(key: key, lut: lut)
-                lutWait.end("ok", "cancelled=\(Task.isCancelled)")
-                guard !Task.isCancelled, key == previewLUTKey else { return }
-                let adjustment = selection.isAutomatic && tint.isAutomatic ? nil
-                    : ResolvedCameraColorAdjustment.resolve(temperature: selection, tint: tint, reading: reference)
-                preparedLUT = (key, lut, texture, requestedProfile, adjustment)
-                cameraManager.updateEntryLUT(expectedKey: key, preparedKey: key)
-                cameraManager.diagnostics.event("camera_lut_ready", "dimension=\(lut.dimension) \(curveFields) \(colorAdjustmentDiagnosticFields)")
-                await waitForCurrentLookPresentation(key: key)
-            } catch is CancellationError {
-                lutWait.end("cancelled")
-            } catch let error as PreviewLUTTextureCache.PreparationError {
-                lutWait.end("error", Diagnostics.errorFields(error))
-                guard !Task.isCancelled, key == previewLUTKey else { return }
-                if cameraManager.entryPreparation.isRevealed {
-                    coordinator.error = String(localized: "The camera preview could not be prepared. Please try again.")
-                } else {
-                    cameraManager.previewRendererUnavailable()
-                }
-            } catch {
-                lutWait.end("error", Diagnostics.errorFields(error))
-                guard !Task.isCancelled, key == previewLUTKey else { return }
-                if !selection.isAutomatic || !tint.isAutomatic {
-                    colorControls.resetAutomatic()
-                    coordinator.error = String(localized: "Color adjustments could not be applied. Auto has been restored.")
-                } else {
-                    if !cameraManager.entryLUTPreparationFailed(key: key) {
-                        coordinator.error = String(localized: "This LUT is invalid or unsupported.")
-                    }
-                }
-            }
+        .task(id: preparationID) {
+            await preparePreviewLUTs(id: preparationID)
+        }
+        .task(id: presentationKey) {
+            if let presentationKey { await waitForCurrentLookPresentation(key: presentationKey) }
         }
         .onReceive(capturePipeline.$lastCompletion) { completion in
             guard let completion,
@@ -349,7 +292,7 @@ private struct ActiveCameraView: View {
 
     private var iPhoneCameraContent: some View {
         IPhoneCameraLayout(showsPicker: showFilmPicker) {
-            viewfinder
+            viewfinder()
         } focalLengths: {
             focalLengthControl
         } pickerRows: {
@@ -376,15 +319,15 @@ private struct ActiveCameraView: View {
             zoomCount: cameraManager.focalInfo.options.count,
             permissionCount: permissionControlCount,
             shutterTransition: CameraShutterTransition(exposure: shutterExposure, image: shutterImage,
-                viewfinderCorner: 0, badgeRotation: controlRotationAngle, reduceMotion: reduceMotion)) {
-            viewfinder
+                viewfinderCorner: 0, badgeRotation: controlRotationAngle, reduceMotion: reduceMotion)) { layout in
+            viewfinder(obscuredBy: showFilmPicker
+                ? layout.picker.offsetBy(dx: -layout.preview.minX, dy: -layout.preview.minY) : nil)
         } tools: { axis in
             IPadCameraTools(axis: axis) {
                 flashControl(compact: axis == .horizontal)
                 if LivePhotoEncoderConfiguration.isSupported {
                     livePhotoControl(compact: axis == .horizontal)
                 }
-                colorControl(compact: axis == .horizontal)
                 filmPickerButton(size: axis == .horizontal ? 44 : 56)
             }
             .buttonStyle(.plain)
@@ -402,22 +345,13 @@ private struct ActiveCameraView: View {
             }
         } overlays: { layout in
             Group {
-                if colorControls.isVisible {
-                    let frame = layout.adjustmentFrame(showsPicker: showFilmPicker)
-                    whiteBalanceControls
-                        .frame(width: frame.width, height: frame.height)
-                        .position(x: frame.midX, y: frame.midY)
-                        .transition(.opacity)
-                }
                 if showsExposureControl {
                     exposureControl
-                        .position(layout.exposurePosition(showsColorControls: colorControls.isVisible, showsPicker: showFilmPicker))
-                        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: colorControls.isVisible)
+                        .position(layout.exposurePosition)
                         .transition(.opacity)
                 }
             }
             .animation(.easeOut(duration: 0.16), value: showsExposureControl)
-            .animation(.easeOut(duration: 0.16), value: colorControls.isVisible)
 
             if !layout.permissions.isEmpty {
                 permissionControls
@@ -442,8 +376,8 @@ private struct ActiveCameraView: View {
         }
     }
 
-    private var viewfinder: some View {
-        return GeometryReader { geometry in
+    private func viewfinder(obscuredBy picker: CGRect? = nil) -> some View {
+        GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 // Give the iris a full viewport before the async LUT mounts the renderer.
                 Color.clear
@@ -464,46 +398,41 @@ private struct ActiveCameraView: View {
                         .clipShape(RoundedRectangle(cornerRadius: isIPad ? 0 : 12, style: .continuous))
                         .contentShape(Rectangle())
                         .gesture(unifiedPreviewGesture(viewportSize: geometry.size))
+                        .accessibilityElement()
+                        .accessibilityLabel("Color temperature compensation")
+                        .accessibilityValue(whiteBalanceCompensation.temperature == 0
+                            ? String(localized: "Auto") : CameraFocusOverlay.reading(whiteBalanceCompensation.temperature))
+                        .accessibilityHint("Double-tap to focus and reset color temperature.")
+                        .accessibilityAction {
+                            let size = geometry.size
+                            focusPreview(at: CGPoint(x: size.width / 2, y: size.height / 2), in: size)
+                        }
+                        .accessibilityAdjustableAction { direction in
+                            guard !coordinator.isShutterBusy else { return }
+                            let step = CameraWhiteBalanceCompensation.step
+                            switch direction {
+                            case .increment: whiteBalanceCompensation.setTemperature(whiteBalanceCompensation.temperature + step)
+                            case .decrement: whiteBalanceCompensation.setTemperature(whiteBalanceCompensation.temperature - step)
+                            @unknown default: break
+                            }
+                        }
                 }
 
                 if showFocusIndicator, let point = focusPoint {
-                    FocusIndicatorView()
-                        .id(focusReticleRevision)
-                        .transition(.opacity)
-                        .position(point)
-                        .allowsHitTesting(false)
-
-                    // 曝光补偿 sun rail（iPhone Camera 风格）：靠近预览右边缘时翻到对焦框左侧,
-                    // 永远保持在可视区域内。allowsHitTesting(false) 让手势穿透到下层预览,
-                    // 用户可以直接在 sun 图标上继续拖动。
-                    ExposureSunRail(
-                        bias: cameraManager.exposureBias,
-                        range: cameraManager.exposureRange,
-                        isAdjusting: isAdjustingExposure
-                    )
-                    // 长轴始终沿用户视角竖直——controlRotationAngle 把内容旋转到用户上方为正。
-                    // sunYOffset(bias>0) 在旋转后的局部坐标里 = "用户视角向上"，与上滑变亮的手势同向。
-                    .rotationEffect(controlRotationAngle)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
-                    .position(sunRailPosition(focus: point, viewport: geometry.size))
-                    .allowsHitTesting(false)
+                    CameraFocusOverlay(point: point, viewport: geometry.size,
+                        orientation: cameraManager.controlsOrientation, picker: picker, revision: focusReticleRevision,
+                        exposure: cameraManager.exposureBias, exposureRange: cameraManager.exposureRange,
+                        temperature: whiteBalanceCompensation.temperature,
+                        showsTemperature: cameraManager.isFocusLocked || isAdjustingTemperature,
+                        adjustingExposure: isAdjustingExposure, adjustingTemperature: isAdjustingTemperature)
                 }
-            }
-            .overlay {
-                Group {
-                    if !isIPad && colorControls.isVisible {
-                        whiteBalanceControls.transition(.opacity)
-                    }
-                }
-                .animation(.easeOut(duration: 0.16), value: colorControls.isVisible)
             }
             .overlay(alignment: .topLeading) {
                 Group {
                     if !isIPad && showsExposureControl {
                         exposureControl
                             .padding(.horizontal, 10)
-                            .padding(.top, colorControls.isVisible ? 64 : 10)
-                            .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: colorControls.isVisible)
+                            .padding(.top, 10)
                             .transition(.opacity)
                     }
                 }
@@ -651,59 +580,13 @@ private struct ActiveCameraView: View {
         .accessibilityHint("Toggle flash")
     }
 
-    private func colorControl(compact: Bool) -> some View {
-        let tint = colorControls.isVisible ? controlAccent : controlForeground
-        return Button {
-            cameraManager.hapticSoft.impactOccurred()
-            let visible = !colorControls.isVisible
-            colorControls.setVisible(visible)
-            cameraManager.diagnostics.event("color_controls_visibility_changed",
-                "visible=\(visible) \(colorAdjustmentDiagnosticFields)")
-        } label: {
-            Image(systemName: "drop.halffull")
-                .foregroundStyle(tint)
-                .animation(.easeOut(duration: 0.18), value: colorControls.isVisible)
-                .rotationEffect(controlRotationAngle)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
-                .cameraTool(compact: compact, interactive: true)
-                .contentShape(.circle)
-        }
-        .buttonBorderShape(.circle)
-        .tint(tint)
-        .disabled(coordinator.isShutterBusy)
-        .accessibilityLabel("Color controls")
-        .accessibilityHint("Show color controls; hiding restores Auto")
-        .accessibilityAddTraits(colorControls.isVisible ? [.isSelected] : [])
-        .accessibilityIdentifier("camera.white_balance.toggle")
-    }
-
+    private var isAdjustingExposure: Bool { previewGestureRouting.intent == .exposure }
+    private var isAdjustingTemperature: Bool { previewGestureRouting.intent == .temperature }
     private var showsExposureControl: Bool { abs(cameraManager.exposureBias) > 0.01 || isAdjustingExposure }
 
     private var exposureControl: some View {
         ExposureCompensationControl(bias: cameraManager.exposureBias, setBias: cameraManager.setExposureBias)
         .disabled(coordinator.isShutterBusy || cameraManager.readiness != .ready)
-    }
-
-    private var whiteBalanceControls: some View {
-        WhiteBalanceControl(
-            selection: colorControls.temperature,
-            tint: colorControls.tint,
-            automaticReading: cameraManager.automaticWhiteBalanceReading,
-            onTemperature: { value in
-                if let kelvin = CameraWhiteBalancePolicy.temperature(value) {
-                    colorControls.temperature = .temperature(kelvin)
-                }
-            },
-            onTint: { value in
-                if let tint = CameraWhiteBalancePolicy.tint(value) { colorControls.tint = .value(tint) }
-            },
-            onAutomaticTemperature: { colorControls.temperature = .automatic },
-            onAutomaticTint: { colorControls.tint = .automatic },
-            onEditingEnded: {
-                cameraManager.diagnostics.event("color_adjustment_selected", colorAdjustmentDiagnosticFields)
-            }
-        )
-        .disabled(coordinator.isShutterBusy)
     }
 
     /// Initial entry has its own readiness timeout. A later look change also
@@ -808,7 +691,7 @@ private struct ActiveCameraView: View {
         savedCaptureMode == .livePhoto && LivePhotoEncoderConfiguration.isSupported
     }
     private var iPadToolCount: Int {
-        LivePhotoEncoderConfiguration.isSupported ? 4 : 3
+        LivePhotoEncoderConfiguration.isSupported ? 3 : 2
     }
 
     private func cameraPreparationError(_ failure: CameraEntryPreparation.Failure) -> some View {
@@ -844,10 +727,80 @@ private struct ActiveCameraView: View {
         cameraManager.retryEntryPreparation()
         cameraManager.setPhotoCaptureMode(captureMode)
     }
+    private var basePreviewLUTKey: String {
+        FilmProcessor.shared.composedLUTCacheKey(source.lutCacheKey, curve: selectedCurve)
+    }
+
+    private var previewLUTPreparationID: String { "\(basePreviewLUTKey)#retry-\(entryRetryRevision)" }
+
     private var previewLUTKey: String {
-        let baseKey = FilmProcessor.shared.composedLUTCacheKey(source.lutCacheKey, curve: selectedCurve)
-        return ColorTemperatureLUT.cacheKey(baseKey: baseKey, selection: colorControls.temperature,
-            tint: colorControls.tint, reference: cameraManager.automaticWhiteBalanceReading)
+        ColorTemperatureLUT.cacheKey(baseKey: basePreviewLUTKey, adjustment: whiteBalanceCompensation.adjustment)
+    }
+
+    private func preparePreviewLUTs(id: String) async {
+        guard !Task.isCancelled, id == previewLUTPreparationID else { return }
+        // A drag keeps one preparation in flight and one wakeup pending. Changes to the
+        // film, curve contents, or retry revision replace the entire preparation task.
+        let (requests, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        previewLUTRequests = continuation
+        continuation.yield(())
+        defer { continuation.finish() }
+
+        for await _ in requests {
+            guard !Task.isCancelled, id == previewLUTPreparationID else { return }
+            guard preparedLUT?.key != previewLUTKey else { continue }
+            let requestedAt = ProcessInfo.processInfo.systemUptime
+            let delay = lutPreparationCadence.delay(at: requestedAt)
+            do {
+                if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                try Task.checkCancellation()
+            } catch { return }
+            guard id == previewLUTPreparationID else { return }
+            await prepareLatestPreviewLUT(id: id, requestedAt: requestedAt)
+        }
+    }
+
+    private func prepareLatestPreviewLUT(id: String, requestedAt: TimeInterval) async {
+        let key = previewLUTKey
+        guard preparedLUT?.key != key else { return }
+        let requestedSource = source
+        let requestedProfile = requestedSource.captureRenderProfile
+        let curve = selectedCurve
+        let curveFields = curveDiagnosticFields(curve)
+        let adjustment = whiteBalanceCompensation.adjustment
+        let colorFields = colorAdjustmentDiagnosticFields
+        lutPreparationCadence.started(at: ProcessInfo.processInfo.systemUptime)
+        let lutWait = cameraManager.diagnostics.span("camera_lut_prepare",
+            "\(curveFields) \(colorFields) cadence_wait_ms=\(Diagnostics.milliseconds(since: requestedAt))")
+        do {
+            let adjustedLUT = try await ColorTemperatureLUT.shared.prepare(source: requestedSource, curve: curve, adjustment: adjustment)
+            let lut = try await FilmCapturePreparation.shared.prepareRendering(for: adjustedLUT)
+            let texture = try await PreviewLUTTextureCache.shared.prepare(key: key, lut: lut)
+            lutWait.end("ok", "cancelled=\(Task.isCancelled)")
+            let expectedKey = previewLUTKey
+            guard !Task.isCancelled, id == previewLUTPreparationID,
+                  key == expectedKey || (isAdjustingTemperature && preparedLUT?.key != expectedKey) else { return }
+            preparedLUT = (key, lut, texture, requestedProfile, adjustment)
+            cameraManager.updateEntryLUT(expectedKey: expectedKey, preparedKey: key)
+            cameraManager.diagnostics.event("camera_lut_ready", "dimension=\(lut.dimension) \(curveFields) \(colorFields)")
+        } catch is CancellationError {
+            lutWait.end("cancelled")
+        } catch {
+            lutWait.end("error", Diagnostics.errorFields(error))
+            guard !Task.isCancelled, id == previewLUTPreparationID, key == previewLUTKey else { return }
+            if error is PreviewLUTTextureCache.PreparationError {
+                if cameraManager.entryPreparation.isRevealed {
+                    coordinator.error = String(localized: "The camera preview could not be prepared. Please try again.")
+                } else {
+                    cameraManager.previewRendererUnavailable()
+                }
+            } else if adjustment != nil {
+                whiteBalanceCompensation = CameraWhiteBalanceCompensation()
+                coordinator.error = String(localized: "Color temperature could not be applied. Auto has been restored.")
+            } else if !cameraManager.entryLUTPreparationFailed(key: key) {
+                coordinator.error = String(localized: "This LUT is invalid or unsupported.")
+            }
+        }
     }
 
     private func curveDiagnosticFields(_ curve: FilmCurve) -> String {
@@ -857,10 +810,9 @@ private struct ActiveCameraView: View {
 
     private var colorAdjustmentDiagnosticFields: String {
         let reading = cameraManager.automaticWhiteBalanceReading
-        let resolved = reading.flatMap { ResolvedCameraColorAdjustment.resolve(temperature: colorControls.temperature, tint: colorControls.tint, reading: $0) }
-        return "temperature_backend=lut temperature_auto=\(colorControls.temperature.isAutomatic) tint_auto=\(colorControls.tint.isAutomatic) " +
-            "kelvin=\(resolved.map { String($0.temperature) } ?? "unavailable") tint=\(resolved.map { String($0.tint) } ?? "unavailable") " +
-            "reference_kelvin=\(reading.map { String($0.temperature) } ?? "unavailable") reference_tint=\(reading.map { String($0.tint) } ?? "unavailable")"
+        let compensation = whiteBalanceCompensation
+        return "white_balance_backend=lut temperature_bias=\(compensation.temperature) " +
+            "auto_kelvin=\(reading.map { String($0.temperature) } ?? "unavailable") auto_tint=\(reading.map { String($0.tint) } ?? "unavailable")"
     }
 
     private func capturePhoto() async {
@@ -902,8 +854,7 @@ private struct ActiveCameraView: View {
     }
 
     /// 视觉反馈：reticle 立刻在 location 弹出 + 轻触感。**不**触发 AVF 对焦——
-    /// 真正的对焦/AE 提交延迟到手势意图明确后（onEnded 判定为 tap，或 onChanged 进 EV 模式）。
-    /// 这样横向滑动 / 斜向滑动不会平白触发一次对焦动作和 bias 清零。
+    /// 真正的对焦/AE 提交延迟到手势意图明确后。仅点按时清零补偿。
     private func showFocusReticle(at location: CGPoint) {
         cameraManager.hapticLight.impactOccurred()
         focusPoint = location
@@ -932,7 +883,7 @@ private struct ActiveCameraView: View {
         }
     }
 
-    /// 手势被判定为"非 tap、非 EV"（横向滑动 / 大幅斜向移动）时撤销已弹出的 reticle。
+    /// 斜向移动或手势取消时，撤销这次触摸显示的 reticle。
     /// AVF 还没提交，所以无需 restore 任何相机状态。
     private func cancelFocusReticle() {
         withAnimation(.easeOut(duration: 0.18)) {
@@ -940,155 +891,92 @@ private struct ActiveCameraView: View {
         }
     }
 
-    /// tap-to-focus + 上下滑动调曝光补偿（iPhone Camera 风格）。
-    ///
-    /// **核心分流**：按"是否已有活动对焦"(cameraManager.isFocusLocked) 走两条路径，
-    /// 让"刚 tap 完想继续微调 EV"和"全新 tap 选个新焦点"都各自顺滑。
-    ///
-    /// **无活动对焦**（reticle 已隐藏）：
-    /// - 触摸落下：立即展示 reticle 在触摸位置（视觉反馈），但**不**提交 AVF。
-    /// - 垂直主导拖动：进 EV 模式 → 提交 AVF 到起始点，bias 从 0 起调。
-    /// - 松手判 tap（位移 < 10pt）：提交 AVF。
-    /// - 松手非 tap 非 EV：撤销刚展示的 reticle，相机状态零侧效。
-    ///
-    /// **有活动对焦**（前次 tap 后 hold timer 仍未过期，reticle 在原位）：
-    /// - 触摸落下：**不**移动 reticle、**不**触发 haptic（与 iPhone Camera 一致）。
-    /// - 垂直主导拖动：直接进 EV 模式，从**当前 bias 累加**（biasAtDragStart + delta），
-    ///   不重新提交 AVF（焦点不变），refreshFocusHold 续期可见时长。
-    /// - 松手判 tap：把 reticle 移到新位置 + 提交 AVF（重新对焦，bias 清零）。
-    /// - 松手非 tap 非 EV：原 reticle 安然不动，AVF 状态零侧效。
-    ///
-    /// **进 EV 双条件**：|dy| > 14pt **且** |dy| > |dx| × 1.5。挡住手抖与斜向滑动。
-    /// **EV 灵敏度**：100pt = 1 EV；配合 ±1 EV 上限，满程 ±100pt 即触底。
-    ///
-    /// Picker 展开时仍保留点按对焦和垂直 EV；水平主导手势才切胶片。
-    /// 一次手势锁定一个用途，两个方向都按手势开始时的持机方向解释。
+    /// Both axes work across the viewfinder in the orientation at touch-down.
     private func unifiedPreviewGesture(viewportSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .updating($previewGestureActive) { _, active, _ in active = true }
             .onChanged { value in
                 guard !coordinator.isShutterBusy else { return }
-                if dragStartLocation == nil {
-                    gestureAllowsFilmSwipe = showFilmPicker
-                    gestureOrientation = cameraManager.controlsOrientation
-                    handleFocusEvChanged(value: value, viewportSize: viewportSize)
-                    handleFilmSwipeChanged(value)
-                }
-                let movement = perceivedTranslation(value.translation)
-                switch previewGestureRouting.update(horizontal: movement.horizontal, vertical: movement.vertical,
-                    allowsFilmSwipe: gestureAllowsFilmSwipe) {
-                case .film:
-                    if didShowReticleThisGesture { cancelFocusReticle(); didShowReticleThisGesture = false }
-                case .exposure, .undecided:
-                    handleFocusEvChanged(value: value, viewportSize: viewportSize)
-                }
+                updatePreviewGesture(value, viewportSize: viewportSize)
             }
             .onEnded { value in
                 defer { resetPreviewGesture() }
                 guard !coordinator.isShutterBusy else { return }
-                let movement = perceivedTranslation(value.translation)
-                let intent = previewGestureRouting.update(horizontal: movement.horizontal, vertical: movement.vertical,
-                    allowsFilmSwipe: gestureAllowsFilmSwipe)
-                if intent == .film {
-                    if didShowReticleThisGesture { cancelFocusReticle() }
-                    handleFilmSwipeEnded(value)
-                } else {
-                    if intent == .exposure { handleFocusEvChanged(value: value, viewportSize: viewportSize) }
-                    handleFocusEvEnded(value: value, viewportSize: viewportSize)
+                updatePreviewGesture(value, viewportSize: viewportSize)
+                if previewGestureRouting.shouldFocus {
+                    focusPreview(at: value.startLocation, in: viewportSize)
                 }
-                cameraManager.diagnostics.event("preview_gesture_ended", "film_picker=\(gestureAllowsFilmSwipe) intent=\(intent) ev=\(cameraManager.exposureBias)")
+                cameraManager.diagnostics.event("preview_gesture_ended",
+                    "intent=\(previewGestureRouting.intent) ev=\(cameraManager.exposureBias) temperature_bias=\(whiteBalanceCompensation.temperature)")
             }
     }
 
-    private func resetPreviewGesture() {
-        cameraManager.endExposureAdjustment()
-        if dragStartLocation != nil, didShowReticleThisGesture, !cameraManager.isFocusLocked { cancelFocusReticle() }
-        previewGestureRouting = PreviewGestureRouting()
-        dragStartLocation = nil
-        dragStartFilmIndex = nil
-        isAdjustingExposure = false
-        didShowReticleThisGesture = false
-        gestureAllowsFilmSwipe = false
-    }
-
-    private func handleFocusEvChanged(value: DragGesture.Value, viewportSize: CGSize) {
-        // Freeze device controls from admission through the durable still checkpoint.
-        guard !coordinator.isShutterBusy else { return }
-
+    private func updatePreviewGesture(_ value: DragGesture.Value, viewportSize: CGSize) {
         if dragStartLocation == nil {
             dragStartLocation = value.startLocation
-            isAdjustingExposure = false
             biasAtDragStart = cameraManager.exposureBias
-            if cameraManager.isFocusLocked {
-                // 已有活动对焦：reticle 留原位，等手势意图明确再行动
-                didShowReticleThisGesture = false
-            } else {
+            gestureOrientation = cameraManager.controlsOrientation
+            if !cameraManager.isFocusLocked {
                 didShowReticleThisGesture = true
                 showFocusReticle(at: value.startLocation)
             }
-            return
         }
 
-        let perceived = perceivedTranslation(value.translation)
-
-        if isAdjustingExposure {
-            // 已进 EV 模式：忽略用户感知的横向晃动，沿用户感知的竖轴从 biasAtDragStart 累加
-            let evDelta = Float(perceived.vertical) / 100.0
-            cameraManager.setExposureBias(biasAtDragStart + evDelta)
-            return
-        }
-
-        if abs(perceived.vertical) > 14 && abs(perceived.vertical) > abs(perceived.horizontal) * 1.5 {
-            isAdjustingExposure = true
-            cameraManager.beginExposureAdjustment()
-            cameraManager.hapticSoft.impactOccurred()
-            if cameraManager.isFocusLocked {
-                // 活动对焦下继续微调：保留焦点，从当前 bias 累加，续期 hold timer
-                cameraManager.refreshFocusHold()
-            } else {
-                // A fresh EV drag can establish a point without resetting the retained EV.
-                commitFocusToDevice(at: value.startLocation, in: viewportSize, resetExposure: false)
-            }
-            let evDelta = Float(perceived.vertical) / 100.0
-            cameraManager.setExposureBias(biasAtDragStart + evDelta)
-        }
-    }
-
-    private func handleFocusEvEnded(value: DragGesture.Value, viewportSize: CGSize) {
-        let dy = value.translation.height
-        let dx = value.translation.width
-        let distance = sqrt(dx * dx + dy * dy)
-
-        if isAdjustingExposure {
-            // EV 模式自然结束：续期 hold 给用户操作余裕，再安排 reticle 淡出
-            cameraManager.refreshFocusHold()
-            scheduleHideFocusReticle()
-        } else if distance < 10 {
-            // 纯 tap：触摸落下未弹 reticle（活动对焦路径）→ 此刻把 reticle 移到新位置
-            if !didShowReticleThisGesture {
+        let movement = PreviewGestureRouting.axes(for: value.translation, orientation: gestureOrientation)
+        let previousIntent = previewGestureRouting.intent
+        let intent = previewGestureRouting.update(horizontal: movement.horizontal, vertical: movement.vertical)
+        if previousIntent == .undecided, intent != .undecided {
+            if !cameraManager.isFocusLocked, !didShowReticleThisGesture {
+                didShowReticleThisGesture = true
                 showFocusReticle(at: value.startLocation)
             }
-            commitFocusToDevice(at: value.startLocation, in: viewportSize)
-            scheduleHideFocusReticle()
-        } else if didShowReticleThisGesture {
-            // 非 tap 非 EV，且本次手势自己弹过 reticle → 撤销
-            cancelFocusReticle()
+            cameraManager.beginFocusAdjustment()
+            if !cameraManager.isFocusLocked {
+                commitFocusToDevice(at: value.startLocation, in: viewportSize, resetExposure: false)
+            }
+            cameraManager.hapticSoft.impactOccurred()
         }
-        // 活动对焦路径下的非 tap 非 EV 手势：reticle 与 AVF 状态都不动
-
-        dragStartLocation = nil
-        isAdjustingExposure = false
-        didShowReticleThisGesture = false
+        switch intent {
+        case .exposure:
+            cameraManager.setExposureBias(biasAtDragStart + Float(movement.vertical) / 100)
+        case .temperature:
+            updateTemperatureDrag(movement.horizontal)
+        case .undecided:
+            break
+        }
     }
 
-    /// Picker 展开时预览的左右滑动手感：**单挡切换**——一次完整手势最多切一档胶片，
-    /// 与 iOS 系统级 swipe（分页、滤镜栏、状态切换）的离散切换语义一致。决策放在 onEnded：
-    /// 取实际位移与 predictedEndTranslation 的较大者，让"快 flick 短距离"也能触发，
-    /// 同时挡住"慢拖到一半又松手"的误操作。
-    ///
-    /// **方向**：perceived horizontal < 0（左滑）→ 下一张，> 0（右滑）→ 上一张。
-    /// **阈值**：50pt——比单 cell 宽度（52pt）略小，让"瞄准一格距离的快滑"稳定触发。
-    private static let filmSwipeThreshold: CGFloat = 50
+    private func updateTemperatureDrag(_ horizontal: CGFloat) {
+        let previous = whiteBalanceCompensation.temperature
+        let entered = temperatureDrag == nil
+        let drag = temperatureDrag ?? TemperatureCompensationDrag(bias: previous)
+        if entered { temperatureDrag = drag }
+        var compensation = whiteBalanceCompensation
+        compensation.setTemperature(drag.update(horizontal: horizontal))
+        let current = compensation.temperature
+        if current != previous { whiteBalanceCompensation = compensation }
+        if !entered, current != previous, current == 0 || current * previous < 0 {
+            cameraManager.hapticSoft.impactOccurred()
+        }
+    }
+
+    private func focusPreview(at location: CGPoint, in viewportSize: CGSize) {
+        guard !coordinator.isShutterBusy else { return }
+        if !didShowReticleThisGesture { showFocusReticle(at: location) }
+        whiteBalanceCompensation.setTemperature(0)
+        commitFocusToDevice(at: location, in: viewportSize)
+        scheduleHideFocusReticle()
+    }
+
+    private func resetPreviewGesture() {
+        cameraManager.endFocusAdjustment()
+        if previewGestureRouting.intent != .undecided { scheduleHideFocusReticle() }
+        if dragStartLocation != nil, didShowReticleThisGesture, !cameraManager.isFocusLocked { cancelFocusReticle() }
+        previewGestureRouting = PreviewGestureRouting()
+        dragStartLocation = nil
+        temperatureDrag = nil
+        didShowReticleThisGesture = false
+    }
 
     private var pickerCoverPresets: [FilmPreset] {
         guard showFilmPicker else { return [] }
@@ -1098,87 +986,10 @@ private struct ActiveCameraView: View {
         }
     }
 
-    /// The strip and swipe gesture share the user's library membership and order.
     private var allFilmSources: [FilmSource] {
         filmSettings.preferences.cameraSources(
             FilmPreset.allCases.map(FilmSource.preset) + customLUTs.filter { !$0.isDeleted }.map(FilmSource.from),
             current: source)
     }
 
-    private func handleFilmSwipeChanged(_ value: DragGesture.Value) {
-        // 单挡模式：onChanged 仅落基线，不实时切换。
-        if dragStartFilmIndex == nil {
-            dragStartFilmIndex = allFilmSources.firstIndex(of: source) ?? 0
-        }
-    }
-
-    private func handleFilmSwipeEnded(_ value: DragGesture.Value) {
-        defer { dragStartFilmIndex = nil }
-        let sources = allFilmSources
-        guard sources.count > 1, let baseIndex = dragStartFilmIndex else { return }
-
-        // Use orthogonal perceived axes for film and exposure, including landscape holding.
-        let actual = perceivedTranslation(value.translation).horizontal
-        let predicted = perceivedTranslation(value.predictedEndTranslation).horizontal
-        // 取绝对值更大者作为"有效位移"：慢拖需要够 50pt；快 flick 即便实际只走 20pt，
-        // 预测落点也可能 > 50pt，照样切换。这是 UIKit UIScrollView paging 同款手感。
-        let effectiveDx = abs(actual) >= abs(predicted) ? actual : predicted
-
-        if abs(effectiveDx) <= Self.filmSwipeThreshold {
-            // 未达切换阈值。picker 保持展开——列表由胶片封面开关，
-            // 预览区 tap / 短滑不再作为关闭手势（选定胶片后要连读对比）。
-            return
-        }
-
-        // 左滑（dx < 0）= 下一张；右滑（dx > 0）= 上一张
-        let direction = effectiveDx < 0 ? 1 : -1
-        let targetIndex = baseIndex + direction
-
-        guard targetIndex >= 0 && targetIndex < sources.count else {
-            // 已在两端继续滑动：rigid haptic 提示"撞墙"。
-            cameraManager.hapticLight.impactOccurred(intensity: 0.6)
-            return
-        }
-
-        let newSource = sources[targetIndex]
-        cameraManager.hapticSoft.impactOccurred()
-        source = newSource
-        // FilmHomeView 启动时已 preload；这里命中 cache 零开销，冷路径下也只是 LUT 解析一次。
-    }
-
-    /// 把 SwiftUI translation（设备屏幕坐标）映射到**用户感知**的轴：
-    /// `vertical` 正向 = 用户视角向上（→ 调亮），`horizontal` 正向 = 用户视角向右。
-    ///
-    /// 窗口已跟随设备旋转时直接使用窗口坐标；方向锁定时补偿剩余旋转，
-    /// 让横握设备时的上滑也能正确调亮。
-    @MainActor
-    private func perceivedTranslation(_ t: CGSize) -> (vertical: CGFloat, horizontal: CGFloat) {
-        PreviewGestureRouting.axes(for: t, orientation: gestureOrientation)
-    }
-
-    /// Sun rail 在预览中的位置：以对焦框为锚点，沿"用户感知右侧"偏移 60pt；
-    /// 越界时翻到对侧。所有持机方向下 sun 都浮在对焦框侧旁、视觉与 EV 手势竖轴一致。
-    /// edgePad = 12（rail 宽 22pt 的半宽 + 余量）—— 与旧实现一致，不动调校手感。
-    private func sunRailPosition(focus: CGPoint, viewport: CGSize) -> CGPoint {
-        let offset: CGFloat = 60
-        let edgePad: CGFloat = 12
-        switch cameraManager.controlsOrientation {
-        case .portraitUpsideDown:  // 用户右 = 屏幕 -X
-            let pref = focus.x - offset
-            let x = pref - edgePad < 0 ? focus.x + offset : pref
-            return CGPoint(x: x, y: focus.y)
-        case .landscapeLeft:       // 用户右 = 屏幕 +Y
-            let pref = focus.y + offset
-            let y = pref + edgePad > viewport.height ? focus.y - offset : pref
-            return CGPoint(x: focus.x, y: y)
-        case .landscapeRight:      // 用户右 = 屏幕 -Y
-            let pref = focus.y - offset
-            let y = pref - edgePad < 0 ? focus.y + offset : pref
-            return CGPoint(x: focus.x, y: y)
-        default:                   // .portrait: 用户右 = 屏幕 +X
-            let pref = focus.x + offset
-            let x = pref + edgePad > viewport.width ? focus.x - offset : pref
-            return CGPoint(x: x, y: focus.y)
-        }
-    }
 }

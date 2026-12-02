@@ -435,8 +435,11 @@ final class FilmMaterialTests: XCTestCase {
     }
 
     func testMetalPreviewMatchesStillAndLiveFilterIncludingWhiteBalanceCurveAndDensityGrain() async throws {
+        var compensation = CameraWhiteBalanceCompensation()
+        compensation.setTemperature(1.2)
+        compensation.setTint(-0.6)
         let adjusted = try await ColorTemperatureLUT.shared.prepare(source: .preset(.kodakPortra400),
-            curve: .builtIn(.matte), selection: .temperature(4700), tint: .value(8))
+            curve: .builtIn(.matte), adjustment: compensation.adjustment)
         let plain = try FilmProcessor.shared.loadLUT(source: .preset(.kodakPortra400))
         var historical = FilmMaterial.identity().cube
         historical.material = try FilmMaterial.decode(historicalSpectralPayload())

@@ -1648,6 +1648,7 @@
       }
     },
     "Color controls" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -1681,6 +1682,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "色温"
+          }
+        }
+      }
+    },
+    "Color temperature compensation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色温补偿"
           }
         }
       }
@@ -2421,6 +2432,16 @@
     },
     "Done selecting" : {
 
+    },
+    "Double-tap to focus and reset color temperature." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点两下重新对焦并重置色温。"
+          }
+        }
+      }
     },
     "Drag a point vertically. Points stay ordered automatically to keep the result photographic and free of tone reversals." : {
       "extractionState" : "stale",
@@ -6924,6 +6945,7 @@
       }
     },
     "Show color controls; hiding restores Auto" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {

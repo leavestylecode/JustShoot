@@ -14,7 +14,7 @@ final class CameraAdjustmentPolicyTests: XCTestCase {
         var cadence = CameraLUTPreparationCadence()
         cadence.started(at: 10)
         let deadline = 10 + CameraLUTPreparationCadence.minimumInterval
-        // Three cancelled tasks are replaced by newer slider positions before the next frame.
+        // New slider positions arrive before the pending preparation can begin.
         for arrival in [10.005, 10.015, 10.030] {
             XCTAssertEqual(arrival + cadence.delay(at: arrival), deadline, accuracy: 0.000_001)
         }
@@ -40,39 +40,38 @@ final class CameraAdjustmentPolicyTests: XCTestCase {
         XCTAssertEqual(cadence.delay(at: endedAt + finalWait), 0, accuracy: 0.000_001)
     }
 
-    func testOpenFilmPickerStillRoutesVerticalDragToExposure() {
+    func testVerticalDragAdjustsExposureAndLocksItsAxis() {
         var routing = PreviewGestureRouting()
-        XCTAssertEqual(routing.update(horizontal: 3, vertical: 30, allowsFilmSwipe: true), .exposure)
-        XCTAssertEqual(routing.update(horizontal: 100, vertical: 40, allowsFilmSwipe: true), .exposure)
+        XCTAssertEqual(routing.update(horizontal: 3, vertical: 30), .exposure)
+        XCTAssertEqual(routing.update(horizontal: 100, vertical: 40), .exposure)
     }
 
-    func testFilmSwipeCannotTurnIntoExposureDuringDiagonalTail() {
-        var routing = PreviewGestureRouting()
-        XCTAssertEqual(routing.update(horizontal: -30, vertical: 3, allowsFilmSwipe: true), .film)
-        XCTAssertEqual(routing.update(horizontal: -35, vertical: 100, allowsFilmSwipe: true), .film)
+    func testHorizontalDragAdjustsTemperatureImmediatelyAndLocksItsAxis() {
+        for horizontal in [-15.0, 15.0] as [CGFloat] {
+            var routing = PreviewGestureRouting()
+            XCTAssertEqual(routing.update(horizontal: horizontal, vertical: 3), .temperature)
+            XCTAssertEqual(routing.update(horizontal: horizontal, vertical: 100), .temperature)
+        }
     }
 
     func testTapJitterAndAmbiguousDiagonalDoNotSelectAnAdjustment() {
         var routing = PreviewGestureRouting()
-        XCTAssertEqual(routing.update(horizontal: 4, vertical: 5, allowsFilmSwipe: true), .undecided)
-        XCTAssertEqual(routing.update(horizontal: 20, vertical: 20, allowsFilmSwipe: true), .undecided)
-        XCTAssertEqual(routing.update(horizontal: 20, vertical: 40, allowsFilmSwipe: true), .exposure)
+        XCTAssertEqual(routing.update(horizontal: 4, vertical: 5), .undecided)
+        XCTAssertEqual(routing.update(horizontal: 20, vertical: 20), .undecided)
+        XCTAssertEqual(routing.update(horizontal: 20, vertical: 40), .exposure)
     }
 
-    func testClosedPickerDoesNotConsumeHorizontalGestureAsFilmSwipe() {
-        var routing = PreviewGestureRouting()
-        XCTAssertEqual(routing.update(horizontal: 80, vertical: 1, allowsFilmSwipe: false), .undecided)
-    }
-
-    func testLandscapeAxesKeepFilmAndExposureOrthogonal() {
-        let up = PreviewGestureRouting.axes(for: CGSize(width: 30, height: 0), orientation: .landscapeLeft)
-        let sideways = PreviewGestureRouting.axes(for: CGSize(width: 0, height: 30), orientation: .landscapeLeft)
-        var exposure = PreviewGestureRouting()
-        var film = PreviewGestureRouting()
-        XCTAssertEqual(exposure.update(horizontal: up.horizontal, vertical: up.vertical, allowsFilmSwipe: true), .exposure)
-        XCTAssertEqual(film.update(horizontal: sideways.horizontal, vertical: sideways.vertical, allowsFilmSwipe: true), .film)
-        let opposite = PreviewGestureRouting.axes(for: CGSize(width: -30, height: 0), orientation: .landscapeRight)
-        XCTAssertEqual(opposite.vertical, up.vertical)
+    func testLandscapeAxesKeepTemperatureAndExposureOrthogonal() {
+        for (orientation, sign) in [(UIDeviceOrientation.landscapeLeft, CGFloat(1)), (.landscapeRight, -1)] {
+            let up = PreviewGestureRouting.axes(for: CGSize(width: 30 * sign, height: 0), orientation: orientation)
+            let right = PreviewGestureRouting.axes(for: CGSize(width: 0, height: 30 * sign), orientation: orientation)
+            var exposure = PreviewGestureRouting()
+            var temperature = PreviewGestureRouting()
+            XCTAssertEqual(up.vertical, 30)
+            XCTAssertEqual(right.horizontal, 30)
+            XCTAssertEqual(exposure.update(horizontal: up.horizontal, vertical: up.vertical), .exposure)
+            XCTAssertEqual(temperature.update(horizontal: right.horizontal, vertical: right.vertical), .temperature)
+        }
     }
 
     func testTemperatureIsFiniteBoundedAndQuantized() {
@@ -85,31 +84,72 @@ final class CameraAdjustmentPolicyTests: XCTestCase {
         XCTAssertEqual(CameraWhiteBalancePolicy.temperature(5_249), 5_200)
     }
 
-    func testColorControlsStartHiddenAndOpeningKeepsBothAxesAutomatic() {
-        var controls = CameraColorControlsState()
-        XCTAssertFalse(controls.isVisible)
-        XCTAssertTrue(controls.temperature.isAutomatic)
-        XCTAssertTrue(controls.tint.isAutomatic)
-        controls.setVisible(true)
-        XCTAssertTrue(controls.isVisible)
-        XCTAssertTrue(controls.temperature.isAutomatic)
-        XCTAssertTrue(controls.tint.isAutomatic)
+    func testOnlyATapRefocusesAndResetsCompensation() {
+        var tap = PreviewGestureRouting()
+        _ = tap.update(horizontal: 2, vertical: 5)
+        XCTAssertTrue(tap.shouldFocus)
+
+        var shortSwipe = PreviewGestureRouting()
+        _ = shortSwipe.update(horizontal: 11, vertical: 0)
+        XCTAssertFalse(shortSwipe.shouldFocus)
+
+        var diagonal = PreviewGestureRouting()
+        _ = diagonal.update(horizontal: 8, vertical: 8)
+        _ = diagonal.update(horizontal: 0, vertical: 0)
+        XCTAssertFalse(diagonal.shouldFocus, "Returning to the starting point is still a drag")
+
+        var temperature = PreviewGestureRouting()
+        _ = temperature.update(horizontal: 26, vertical: 0)
+        _ = temperature.update(horizontal: 0, vertical: 0)
+        XCTAssertFalse(temperature.shouldFocus, "A temperature drag cannot reset compensation on release")
     }
 
-    func testHidingColorControlsResetsBothAxesAndReopeningDoesNotRestoreManualValues() {
-        var controls = CameraColorControlsState()
-        controls.setVisible(true)
-        controls.temperature = .temperature(2_000)
-        controls.tint = .value(25)
-        controls.setVisible(false)
-        XCTAssertFalse(controls.isVisible)
-        XCTAssertTrue(controls.temperature.isAutomatic)
-        XCTAssertTrue(controls.tint.isAutomatic)
-        XCTAssertEqual(ColorTemperatureLUT.cacheKey(baseKey: "film", selection: controls.temperature,
-            tint: controls.tint, reference: nil), "film")
-        controls.setVisible(true)
-        XCTAssertTrue(controls.temperature.isAutomatic)
-        XCTAssertTrue(controls.tint.isAutomatic)
+    @MainActor func testTemperatureDragUsesInitialTravelAndReversesImmediatelyAtBothLimits() {
+        for sign in [1.0, -1.0] as [CGFloat] {
+            var compensation = CameraWhiteBalanceCompensation()
+            compensation.setTemperature(Float(sign))
+            let drag = TemperatureCompensationDrag(bias: compensation.temperature)
+            compensation.setTemperature(drag.update(horizontal: 15 * sign))
+            XCTAssertEqual(compensation.temperature, 1.4 * Float(sign), accuracy: 0.001)
+            compensation.setTemperature(drag.update(horizontal: 200 * sign))
+            XCTAssertEqual(compensation.temperature, 3 * Float(sign))
+            compensation.setTemperature(drag.update(horizontal: 192 * sign))
+            XCTAssertEqual(compensation.temperature, 2.8 * Float(sign), accuracy: 0.001)
+        }
+    }
+
+    func testWhiteBalanceBiasIsFiniteBoundedAndQuantized() {
+        var compensation = CameraWhiteBalanceCompensation()
+        compensation.setTemperature(1.24)
+        compensation.setTint(-1.36)
+        XCTAssertEqual(compensation.temperature, 1.2)
+        XCTAssertEqual(compensation.tint, -1.4)
+        compensation.setTemperature(.nan)
+        compensation.setTint(.infinity)
+        XCTAssertEqual(compensation.temperature, 1.2)
+        XCTAssertEqual(compensation.tint, -1.4)
+        compensation.setTemperature(.greatestFiniteMagnitude)
+        compensation.setTint(-10)
+        XCTAssertEqual(compensation.temperature, 3)
+        XCTAssertEqual(compensation.tint, -3)
+    }
+
+    func testResettingEachBiasRestoresItsAutomaticAxis() throws {
+        var compensation = CameraWhiteBalanceCompensation()
+        compensation.setTemperature(2)
+        compensation.setTint(1)
+        compensation.setTemperature(0)
+        let tintOnly = try XCTUnwrap(compensation.adjustment)
+        XCTAssertEqual(tintOnly.temperature, tintOnly.reference.temperature)
+        XCTAssertEqual(tintOnly.tint, 5)
+        compensation.setTemperature(2)
+        compensation.setTint(0)
+        let warmOnly = try XCTUnwrap(compensation.adjustment)
+        XCTAssertGreaterThan(warmOnly.temperature, warmOnly.reference.temperature)
+        XCTAssertEqual(warmOnly.tint, warmOnly.reference.tint)
+        compensation.setTemperature(-0.01)
+        XCTAssertTrue(compensation.isNeutral)
+        XCTAssertNil(compensation.adjustment)
     }
 
     func testTintIsFiniteBoundedAndQuantized() {

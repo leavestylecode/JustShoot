@@ -33,7 +33,8 @@ struct CameraWhiteBalanceReading: Codable, Equatable, Sendable {
     static let neutral = CameraWhiteBalanceReading(temperature: 6_500, tint: 0)!
 }
 
-/// Values used by the software correction: desired white point -> camera's current AWB white point.
+/// The white points used to bake a software correction. Keep the stored shape
+/// stable so capture journals from earlier versions remain readable.
 struct ResolvedCameraColorAdjustment: Codable, Equatable, Sendable {
     let temperature: Float
     let tint: Float
@@ -63,6 +64,45 @@ struct ResolvedCameraColorAdjustment: Codable, Equatable, Sendable {
             resolvedTint = value
         }
         return Self(temperature: resolvedTemperature, tint: resolvedTint, reference: reference)
+    }
+}
+
+struct CameraWhiteBalanceCompensation: Equatable, Sendable {
+    private static let stepsPerUnit: Float = 5
+    static let range: ClosedRange<Float> = -3...3
+    static let step: Float = 1 / stepsPerUnit
+
+    private(set) var temperature: Float = 0
+    private(set) var tint: Float = 0
+
+    var isNeutral: Bool { temperature == 0 && tint == 0 }
+
+    mutating func setTemperature(_ value: Float) {
+        if let value = Self.normalized(value) { temperature = value }
+    }
+
+    mutating func setTint(_ value: Float) {
+        if let value = Self.normalized(value) { tint = value }
+    }
+
+    static func normalized(_ value: Float) -> Float? {
+        guard value.isFinite else { return nil }
+        let clamped = min(range.upperBound, max(range.lowerBound, value))
+        let steps = (clamped * stepsPerUnit).rounded()
+        return steps == 0 ? 0 : steps / stepsPerUnit
+    }
+
+    var adjustment: ResolvedCameraColorAdjustment? {
+        guard !isNeutral else { return nil }
+        // The image has already received the camera's automatic white balance.
+        // Work in a fixed color reference so AWB changes don't invalidate the look.
+        // Use reciprocal temperature for even steps in warming and cooling strength.
+        let reference = CameraWhiteBalanceReading.neutral
+        let mired = 1_000_000 / reference.temperature - 8 * temperature
+        let targetTemperature = temperature == 0 ? reference.temperature : 1_000_000 / mired
+        // Core Image can collapse sub-unit tint changes into identical corrections.
+        let targetTint = (tint * Self.stepsPerUnit).rounded()
+        return ResolvedCameraColorAdjustment(temperature: targetTemperature, tint: targetTint, reference: reference)
     }
 }
 

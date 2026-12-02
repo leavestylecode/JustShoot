@@ -88,7 +88,6 @@ struct FilmSourcePickerStrip: View {
                 proxy.scrollTo(current.id, anchor: .center)
             }
             .onChange(of: current.id) { _, newId in
-                // 预览区左右滑动切胶片时 picker 条同步把新选中胶片滚到中心。
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) {
                     proxy.scrollTo(newId, anchor: .center)
                 }

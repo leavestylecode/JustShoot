@@ -79,7 +79,7 @@ private struct CameraAppearanceSample: View {
 
     private func tablet(aspect: CGFloat) -> some View {
         IPadCameraLayout(aspect: aspect, showsPicker: false,
-            toolCount: LivePhotoEncoderConfiguration.isSupported ? 4 : 3, zoomCount: focalInfo.options.count) {
+            toolCount: LivePhotoEncoderConfiguration.isSupported ? 3 : 2, zoomCount: focalInfo.options.count) { _ in
             viewfinder
         } tools: { axis in
             let compact = axis == .horizontal
@@ -88,7 +88,6 @@ private struct CameraAppearanceSample: View {
                 if LivePhotoEncoderConfiguration.isSupported {
                     Image(systemName: "livephoto.slash").cameraTool(compact: compact)
                 }
-                Image(systemName: "drop.halffull").cameraTool(compact: compact)
                 filmCover(size: compact ? 44 : 56)
             }
         } shutter: {

@@ -161,7 +161,9 @@ final class CameraManager: NSObject, ObservableObject {
     private let deferredFinalExpectations = DeferredFinalExpectations()
     private let captureTraces = OSAllocatedUnfairLock<[Int64: DiagnosticTrace]>(initialState: [:])
     @Published var flashMode: FlashMode = .off
-    @Published private(set) var automaticWhiteBalanceReading: CameraWhiteBalanceReading?
+    // The renderer and capture recipe pull the latest reading. A metering
+    // update does not change the controls or rebuild the SwiftUI page.
+    private(set) var automaticWhiteBalanceReading: CameraWhiteBalanceReading?
     private var whiteBalanceReadingObservation: NSKeyValueObservation?
     private let whiteBalanceReadingGate = OSAllocatedUnfairLock(initialState: WhiteBalanceReadingGate())
     /// Keep support and actual session enablement separate. Neither changes the saved user preference.
@@ -287,7 +289,7 @@ final class CameraManager: NSObject, ObservableObject {
     private var captureGeneration: UInt64 = 0
     private var captureWatchdogs: [Int64: Task<Void, Never>] = [:]
     private let exposureApplication = OSAllocatedUnfairLock(initialState: CameraExposureApplication())
-    private var isEditingExposure = false
+    private var isAdjustingAtFocusPoint = false
     @Published private(set) var exposureRange = CameraExposureRange()
     /// 正常情况下的目标帧率；由 sessionQueue 写入、压力回调 KVO 读取，用锁保护避免数据竞争
     private let nominalFPSLock = OSAllocatedUnfairLock<Double>(initialState: 30.0)
@@ -762,15 +764,15 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    func beginExposureAdjustment() {
-        isEditingExposure = true
+    func beginFocusAdjustment() {
+        isAdjustingAtFocusPoint = true
         focusHoldTimer?.invalidate()
         focusHoldTimer = nil
     }
 
-    func endExposureAdjustment() {
-        guard isEditingExposure else { return }
-        isEditingExposure = false
+    func endFocusAdjustment() {
+        guard isAdjustingAtFocusPoint else { return }
+        isAdjustingAtFocusPoint = false
         refreshFocusHold()
     }
 
@@ -811,7 +813,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func startFocusHoldTimer() {
         focusHoldTimer?.invalidate()
-        guard !isEditingExposure else { return }
+        guard !isAdjustingAtFocusPoint else { return }
         focusHoldTimer = Timer.scheduledTimer(withTimeInterval: tapFocusHoldDuration, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.restoreContinuousFocus()
@@ -819,7 +821,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// 用户结束 EV 调整后重置 3s 保持计时器，
+    /// 用户结束对焦点调整后重置 3s 保持计时器，
     /// 让 reticle 不会在用户还在交互时突然消失。仅在已锁定状态下生效，避免无端续期。
     func refreshFocusHold() {
         guard isFocusLocked else { return }
@@ -828,7 +830,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Restore continuous AF/AE after the temporary point hold, preserving the user EV.
     func restoreContinuousFocus() {
-        guard !isExposing, !isEditingExposure else { startFocusHoldTimer(); return }
+        guard !isExposing, !isAdjustingAtFocusPoint else { startFocusHoldTimer(); return }
         focusHoldTimer?.invalidate()
         focusHoldTimer = nil
         isFocusLocked = false
@@ -2844,7 +2846,7 @@ final class CameraManager: NSObject, ObservableObject {
         diagnostics.measure("main_location_stop") { stopLocationServices() }
         focusHoldTimer?.invalidate()
         focusHoldTimer = nil
-        isEditingExposure = false
+        isAdjustingAtFocusPoint = false
         exposureApplication.withLock { $0.reset() }
         // 及早失效所有 KVO，避免 session 停止期间仍有回调被派发到已释放的闭包
         let observersRelease = diagnostics.span("main_camera_observers_release")

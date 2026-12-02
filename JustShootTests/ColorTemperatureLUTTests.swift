@@ -46,6 +46,48 @@ final class ColorTemperatureLUTTests: XCTestCase {
         XCTAssertEqual(neutral.data, base.data)
     }
 
+    func testCompensationUsesTheBaseLUTAtZeroAndAdjustsBothAxesInTheExpectedDirections() async throws {
+        let builder = ColorTemperatureLUT()
+        let base = try identity()
+        var compensation = CameraWhiteBalanceCompensation()
+        let automatic = try await builder.prepare(base: base, baseKey: "identity", adjustment: compensation.adjustment)
+        XCTAssertEqual(automatic.data, base.data)
+        XCTAssertEqual(ColorTemperatureLUT.cacheKey(baseKey: "identity", adjustment: compensation.adjustment), "identity")
+
+        for bias: Float in [-3, 3] {
+            compensation.setTemperature(bias)
+            let temperature = sample(try await builder.prepare(base: base, baseKey: "identity", adjustment: compensation.adjustment))
+            XCTAssertGreaterThan((temperature[0] - temperature[2]) * bias, 0)
+        }
+
+        compensation.setTemperature(0)
+        for bias: Float in [-3, 3] {
+            compensation.setTint(bias)
+            let tint = sample(try await builder.prepare(base: base, baseKey: "identity", adjustment: compensation.adjustment))
+            XCTAssertGreaterThan(((tint[0] + tint[2]) / 2 - tint[1]) * bias, 0)
+        }
+    }
+
+    func testSmallestCompensationStepsProduceDistinctCorrections() async throws {
+        let builder = ColorTemperatureLUT()
+        let base = try identity()
+        for step: Float in [-1, 1] {
+            var compensation = CameraWhiteBalanceCompensation()
+            compensation.setTint(step * CameraWhiteBalanceCompensation.step)
+            let first = sample(try await builder.prepare(base: base, baseKey: "identity", adjustment: compensation.adjustment))
+            compensation.setTint(step * CameraWhiteBalanceCompensation.step * 2)
+            let second = sample(try await builder.prepare(base: base, baseKey: "identity", adjustment: compensation.adjustment))
+            func magenta(_ pixel: [Float]) -> Float { (pixel[0] + pixel[2]) / 2 - pixel[1] }
+            XCTAssertGreaterThan(magenta(first) * step, 0)
+            XCTAssertGreaterThan((magenta(second) - magenta(first)) * step, 0)
+
+            compensation.setTint(0)
+            compensation.setTemperature(step * CameraWhiteBalanceCompensation.step)
+            let temperature = sample(try await builder.prepare(base: base, baseKey: "identity", adjustment: compensation.adjustment))
+            XCTAssertGreaterThan((temperature[0] - temperature[2]) * step, 0)
+        }
+    }
+
     func testIncreasingKelvinWarmsAndDecreasingKelvinCools() async throws {
         let builder = ColorTemperatureLUT()
         let base = try identity()

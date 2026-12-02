@@ -1,8 +1,8 @@
 import CoreGraphics
 import UIKit
 
-/// Keep slider-driven LUT work within the camera's 30 fps cadence. Waiting requests may be
-/// cancelled/replaced without moving the deadline, so continuous dragging still updates live.
+/// Keep gesture-driven LUT work within the camera's 30 fps cadence. New values can
+/// replace the pending value without interrupting work or moving the next deadline.
 struct CameraLUTPreparationCadence: Sendable {
     static let minimumInterval: TimeInterval = 1.0 / 30.0
     private var lastStartedAt: TimeInterval?
@@ -15,9 +15,12 @@ struct CameraLUTPreparationCadence: Sendable {
     mutating func started(at now: TimeInterval) { lastStartedAt = now }
 }
 
-/// Classify once per gesture so a diagonal tail cannot change a film swipe into an EV drag.
+/// Lock the intent for the rest of the gesture once its dominant axis is clear.
 struct PreviewGestureRouting: Sendable {
-    enum Intent: Sendable { case undecided, exposure, film }
+    enum Intent: Sendable { case undecided, exposure, temperature }
+    private static let dragThreshold: CGFloat = 14
+    private static let tapSlop: CGFloat = 10
+    private var exceededTapSlop = false
     private(set) var intent: Intent = .undecided
 
     static func axes(for translation: CGSize, orientation: UIDeviceOrientation) -> (vertical: CGFloat, horizontal: CGFloat) {
@@ -29,31 +32,17 @@ struct PreviewGestureRouting: Sendable {
         }
     }
 
-    mutating func update(horizontal: CGFloat, vertical: CGFloat, allowsFilmSwipe: Bool) -> Intent {
+    var shouldFocus: Bool { intent == .undecided && !exceededTapSlop }
+
+    mutating func update(horizontal: CGFloat, vertical: CGFloat) -> Intent {
         guard intent == .undecided else { return intent }
-        if abs(vertical) > 14, abs(vertical) > abs(horizontal) * 1.5 {
+        if !exceededTapSlop { exceededTapSlop = hypot(horizontal, vertical) >= Self.tapSlop }
+        if abs(vertical) > Self.dragThreshold, abs(vertical) > abs(horizontal) * 1.5 {
             intent = .exposure
-        } else if allowsFilmSwipe, abs(horizontal) > 14, abs(horizontal) > abs(vertical) * 1.5 {
-            intent = .film
+        } else if abs(horizontal) > Self.dragThreshold, abs(horizontal) > abs(vertical) * 1.5 {
+            intent = .temperature
         }
         return intent
-    }
-}
-
-/// Hiding the controls also removes both manual corrections from preview and capture.
-struct CameraColorControlsState: Equatable, Sendable {
-    private(set) var isVisible = false
-    var temperature: CameraWhiteBalanceSelection = .automatic
-    var tint: CameraTintSelection = .automatic
-
-    mutating func setVisible(_ visible: Bool) {
-        isVisible = visible
-        if !visible { resetAutomatic() }
-    }
-
-    mutating func resetAutomatic() {
-        temperature = .automatic
-        tint = .automatic
     }
 }
 
@@ -73,23 +62,23 @@ struct WhiteBalanceReadingGate: Sendable {
     mutating func finish() { pending = false }
 }
 
-/// Drag from the indicator's visible position, including midway through an automatic animation.
-/// Keep this continuous; only the value sent to the color pipeline is quantized.
-struct CameraColorSliderDrag: Sendable {
-    let startX: CGFloat
-    let startFraction: CGFloat
+/// Accumulate movement from the current bias and clamp the running value for immediate reversal.
+@MainActor
+final class TemperatureCompensationDrag {
+    private static let pointsPerUnit: CGFloat = 40
+    private var bias: Float
+    private var lastTranslation: CGFloat = 0
 
-    func fraction(at x: CGFloat, travel: CGFloat) -> CGFloat {
-        guard x.isFinite, travel.isFinite, travel > 0 else { return startFraction }
-        return min(1, max(0, startFraction + (x - startX) / travel))
+    init(bias: Float) {
+        self.bias = bias
     }
 
-    func endingFraction(at x: CGFloat, trackStart: CGFloat, travel: CGFloat, hasEmittedValue: Bool) -> CGFloat {
-        guard travel.isFinite, travel > 0 else { return startFraction }
-        // A drag that returns near its starting point is still a drag, not a tap-to-jump.
-        if !hasEmittedValue, abs(x - startX) < 2, x >= trackStart {
-            return min(1, max(0, (x - trackStart) / travel))
-        }
-        return fraction(at: x, travel: travel)
+    func update(horizontal: CGFloat) -> Float {
+        guard horizontal.isFinite else { return bias }
+        let change = Float((horizontal - lastTranslation) / Self.pointsPerUnit)
+        let range = CameraWhiteBalanceCompensation.range
+        bias = min(range.upperBound, max(range.lowerBound, bias + change))
+        lastTranslation = horizontal
+        return bias
     }
 }

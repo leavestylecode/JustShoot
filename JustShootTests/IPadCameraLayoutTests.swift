@@ -46,19 +46,11 @@ final class IPadCameraLayoutTests: XCTestCase {
                 XCTAssertEqual(focalFrame.minY - backFrame.maxY, 16)
                 XCTAssertFalse(backFrame.intersects(layout.tools))
                 XCTAssertFalse(backFrame.intersects(layout.picker))
-                for showsPicker in [false, true] {
-                    let adjustments = layout.adjustmentFrame(showsPicker: showsPicker)
-                    XCTAssertTrue(bounds.contains(adjustments))
-                    XCTAssertFalse(adjustments.intersects(layout.tools))
-                    XCTAssertFalse(adjustments.intersects(focalFrame))
-                    XCTAssertFalse(adjustments.intersects(backFrame))
-                    if showsPicker { XCTAssertFalse(adjustments.intersects(layout.picker)) }
-                    if layout.toolsAxis == .vertical {
-                        XCTAssertEqual(adjustments.minY + 10, layout.preview.minY + 16, accuracy: 0.01)
-                    }
-                    let bottomEdge = showsPicker ? min(layout.preview.maxY, layout.picker.minY) : layout.preview.maxY
-                    XCTAssertEqual(adjustments.maxY - 10, bottomEdge - 16, accuracy: 0.01)
-                }
+                let exposure = CGRect(x: layout.exposurePosition.x - 50, y: layout.exposurePosition.y - 22,
+                    width: 100, height: 44)
+                XCTAssertTrue(bounds.contains(exposure))
+                XCTAssertFalse(exposure.intersects(layout.tools))
+                XCTAssertFalse(exposure.intersects(layout.picker))
             }
         }
     }
@@ -96,7 +88,7 @@ final class IPadCameraLayoutTests: XCTestCase {
             let bounds = CGRect(origin: .zero, size: size)
             XCTAssertTrue(bounds.contains(focalLengths), "Every focal length must fit without opening a menu")
             XCTAssertGreaterThanOrEqual(focalLengths.height, CGFloat(size.width >= 700 ? 6 : 4) * 44)
-            try assertControlsRemainAccessible(state: state, host: host, bounds: bounds)
+            try assertControlsRemainAccessible(state: state, bounds: bounds)
             state.showsPicker = true
             try await Task.sleep(for: .milliseconds(450))
             host.view.layoutIfNeeded()
@@ -113,7 +105,7 @@ final class IPadCameraLayoutTests: XCTestCase {
             XCTAssertTrue(picker.contains(curves) && picker.contains(films), "Both complete rows must fit inside the overlay")
             XCTAssertEqual(curves.height, films.height, accuracy: 0.5)
             XCTAssertEqual(curves.height, size.width >= 700 ? 80 : 70, accuracy: 0.5)
-            try assertControlsRemainAccessible(state: state, host: host, bounds: bounds)
+            try assertControlsRemainAccessible(state: state, bounds: bounds)
             let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
                 host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
             }
@@ -132,9 +124,9 @@ final class IPadCameraLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func assertControlsRemainAccessible(state: LayoutState, host: UIViewController, bounds: CGRect) throws {
+    private func assertControlsRemainAccessible(state: LayoutState, bounds: CGRect) throws {
         let names = ["back", "permissions", "shutter", "recentPhoto", "focalLengths", "exposure"]
-            + ["bolt.slash.fill", "livephoto", "slider.horizontal.3", "camera.filters"].map { "tool.\($0)" }
+            + ["bolt.slash.fill", "livephoto", "camera.filters"].map { "tool.\($0)" }
         let controls = try names.map { name in (name, try XCTUnwrap(state.frames[name], name)) }
         for (index, control) in controls.enumerated() {
             XCTAssertTrue(bounds.contains(control.1), "\(control.0) must remain visible")
@@ -145,32 +137,6 @@ final class IPadCameraLayoutTests: XCTestCase {
             }
             if state.showsPicker {
                 XCTAssertFalse(control.1.intersects(try XCTUnwrap(state.frames["picker"])), "Picker covers \(control.0)")
-            }
-        }
-        func sliders(in view: UIView) -> [CameraColorSliderView] {
-            (view as? CameraColorSliderView).map { [$0] } ?? view.subviews.flatMap { sliders(in: $0) }
-        }
-        let tracks = sliders(in: host.view)
-        XCTAssertEqual(tracks.count, 2)
-        let tint = try XCTUnwrap(tracks.first { $0.accessibilityIdentifier == "camera.white_balance.tint" })
-        let temperature = try XCTUnwrap(tracks.first { $0.accessibilityIdentifier == "camera.white_balance.temperature" })
-        let tintFrame = tint.convert(tint.bounds, to: host.view)
-        let temperatureFrame = temperature.convert(temperature.bounds, to: host.view)
-        let adjustmentFrame = try XCTUnwrap(state.frames["whiteBalance"])
-        XCTAssertEqual(tintFrame.minY, adjustmentFrame.minY + 10, accuracy: 0.5,
-            "Tint must remain at the upper edge")
-        XCTAssertEqual(temperatureFrame.maxY, adjustmentFrame.maxY - 10, accuracy: 0.5,
-            "Temperature must remain at the lower edge")
-        XCTAssertLessThan(tintFrame.maxY, temperatureFrame.minY)
-        for track in tracks {
-            let frame = track.convert(track.bounds, to: host.view)
-            XCTAssertTrue(bounds.contains(frame))
-            XCTAssertEqual(frame.height, 44, accuracy: 0.5)
-            for control in controls {
-                XCTAssertFalse(frame.intersects(control.1), "White balance overlaps \(control.0)")
-            }
-            if state.showsPicker {
-                XCTAssertFalse(frame.intersects(try XCTUnwrap(state.frames["picker"])))
             }
         }
     }
@@ -210,7 +176,7 @@ private struct LayoutFixture: View {
 
     var body: some View {
         IPadCameraLayout(aspect: size.width > size.height ? 4.0 / 3.0 : 3.0 / 4.0,
-            showsPicker: state.showsPicker, zoomCount: focalInfo.options.count, permissionCount: 2) {
+            showsPicker: state.showsPicker, zoomCount: focalInfo.options.count, permissionCount: 2) { _ in
             Color.gray.opacity(0.3)
                 .overlay {
                     Path { path in
@@ -226,9 +192,9 @@ private struct LayoutFixture: View {
                 .measure("preview")
         } tools: { axis in
             IPadCameraTools(axis: axis) {
-                ForEach(["bolt.slash.fill", "livephoto", "slider.horizontal.3", "camera.filters"], id: \.self) { icon in
+                ForEach(["bolt.slash.fill", "livephoto", "camera.filters"], id: \.self) { icon in
                     Image(systemName: icon)
-                        .foregroundStyle(icon == "slider.horizontal.3" ? Color.yellow : .white)
+                        .foregroundStyle(.white)
                         .cameraTool(compact: axis == .horizontal)
                         .measure("tool.\(icon)")
                 }
@@ -260,17 +226,9 @@ private struct LayoutFixture: View {
             }
             .measure("picker")
         } overlays: { layout in
-            let frame = layout.adjustmentFrame(showsPicker: state.showsPicker)
-            WhiteBalanceControl(selection: .automatic, tint: .automatic,
-                automaticReading: CameraWhiteBalanceReading(temperature: 5_200, tint: 8),
-                onTemperature: { _ in }, onTint: { _ in }, onAutomaticTemperature: {},
-                onAutomaticTint: {}, onEditingEnded: {})
-                .frame(width: frame.width, height: frame.height)
-                .measure("whiteBalance")
-                .position(x: frame.midX, y: frame.midY)
             ExposureCompensationControl(bias: 0.7) { _ in }
                 .measure("exposure")
-                .position(layout.exposurePosition(showsColorControls: true, showsPicker: state.showsPicker))
+                .position(layout.exposurePosition)
             CameraBackButton(hitSize: 52).measure("back").position(layout.back)
             HStack(spacing: 4) {
                 ForEach(["location.slash.fill", "mic.slash.fill"], id: \.self) { icon in
