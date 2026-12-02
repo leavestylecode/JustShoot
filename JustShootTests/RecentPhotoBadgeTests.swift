@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class RecentPhotoBadgeTests: XCTestCase {
-    func testSavingSoftensOnlyTheNewThumbnailInEveryOrientation() async throws {
+    func testPreviewKeepsFineDetailAndDissolvesToTheSavedImage() async throws {
         let container = try ModelContainer(for: Photo.self, CustomLUT.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
         let scene = try await TestWindowScene.foreground()
@@ -15,22 +15,27 @@ final class RecentPhotoBadgeTests: XCTestCase {
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
 
         let size = CGSize(width: 46, height: 46)
-        let thumbnail = UIGraphicsImageRenderer(size: size).image { renderer in
-            UIColor.white.setFill()
-            renderer.fill(CGRect(origin: .zero, size: size))
-            UIColor.black.setFill()
-            renderer.fill(CGRect(x: 21, y: 21, width: 4, height: 4))
+        func thumbnail(saved: Bool) -> UIImage {
+            UIGraphicsImageRenderer(size: size).image { renderer in
+                UIColor.white.setFill()
+                renderer.fill(CGRect(origin: .zero, size: size))
+                UIColor.black.setFill()
+                if !saved { renderer.fill(CGRect(x: 8, y: 18, width: 8, height: 10)) }
+                renderer.fill(CGRect(x: 21, y: 21, width: 4, height: 4))
+            }
         }
-        let preview = CapturePreview(id: UUID(), filterName: "test", image: thumbnail)
+        let preview = CapturePreview(id: UUID(), filterName: "test", image: thumbnail(saved: false))
+        let savedImage = thumbnail(saved: true)
         let context = CIContext()
-        let states: [(angle: Double, orientation: UIDeviceOrientation, saving: Bool)] = [
-            (0, .portrait, false), (0, .portrait, true),
-            (90, .landscapeLeft, true), (-90, .landscapeRight, true), (180, .portraitUpsideDown, true)
+        let states: [(angle: Double, orientation: UIDeviceOrientation, saving: Bool, reduceMotion: Bool)] = [
+            (0, .portrait, false, false), (0, .portrait, true, false), (0, .portrait, true, true),
+            (90, .landscapeLeft, true, false), (-90, .landscapeRight, true, false),
+            (180, .portraitUpsideDown, true, false)
         ]
         for state in states {
-            let fixture = ThumbnailFixture(preview: preview, saving: state.saving)
+            let fixture = ThumbnailFixture(preview: preview, savedImage: savedImage, saving: state.saving)
             let host = UIHostingController(rootView: BadgeFixture(thumbnail: fixture,
-                angle: .degrees(state.angle), orientation: state.orientation)
+                angle: .degrees(state.angle), orientation: state.orientation, reduceMotion: state.reduceMotion)
                 .buttonStyle(.plain)
                 .environment(\.horizontalSizeClass, .compact)
                 .modelContainer(container)
@@ -61,21 +66,37 @@ final class RecentPhotoBadgeTests: XCTestCase {
             let edge = try brightness(in: image, x: 6, y: 23)
             let center = try brightness(in: image, x: 23, y: 23)
             XCTAssertGreaterThan(edge, 225, "The thumbnail must stay well lit")
+            XCTAssertLessThan(center, 30, "The fine detail should remain visible at \(state.angle)°")
             if state.saving {
-                XCTAssertGreaterThan(center, 100, "Saving should soften the central detail at \(state.angle)°")
+                if state.orientation == .portrait {
+                    XCTAssertLessThan(try brightness(in: image, x: 12, y: 23), 30)
+                }
                 fixture.saving = false
-                try await Task.sleep(for: .milliseconds(380))
+                if state.orientation == .portrait {
+                    var levels: [Int] = []
+                    let deadline = CACurrentMediaTime() + 0.42
+                    repeat {
+                        try await Task.sleep(for: .milliseconds(12))
+                        levels.append(try brightness(in: snapshot(), x: 12, y: 23))
+                    } while CACurrentMediaTime() < deadline
+                    if state.reduceMotion {
+                        XCTAssertGreaterThan(try XCTUnwrap(levels.first), 225)
+                    } else {
+                        XCTAssertTrue(levels.contains(where: { (40...215).contains($0) }),
+                            "The actual images should blend between preview and saved states: \(levels)")
+                    }
+                } else {
+                    try await Task.sleep(for: .milliseconds(400))
+                }
                 let resolved = snapshot()
                 XCTAssertLessThan(try brightness(in: resolved, x: 23, y: 23), 30)
-                XCTAssertEqual(try brightness(in: resolved, x: 6, y: 23), edge, accuracy: 12)
+                XCTAssertGreaterThan(try brightness(in: resolved, x: 12, y: 23), 225)
                 if state.orientation == .portrait {
                     let attachment = XCTAttachment(image: resolved)
                     attachment.name = "Recent photo · saved"
                     attachment.lifetime = .keepAlways
                     add(attachment)
                 }
-            } else {
-                XCTAssertLessThan(center, 30, "A busy shutter must leave the previous photo clear")
             }
             let attachment = XCTAttachment(image: image)
             attachment.name = "Recent photo · \(state.saving ? "saving" : "capturing") · \(state.angle)°"
@@ -87,11 +108,13 @@ final class RecentPhotoBadgeTests: XCTestCase {
     @Observable
     final class ThumbnailFixture {
         let preview: CapturePreview
+        let savedImage: UIImage
         let savedID = UUID()
         var saving: Bool
 
-        init(preview: CapturePreview, saving: Bool) {
+        init(preview: CapturePreview, savedImage: UIImage, saving: Bool) {
             self.preview = preview
+            self.savedImage = savedImage
             self.saving = saving
         }
     }
@@ -100,13 +123,14 @@ final class RecentPhotoBadgeTests: XCTestCase {
         let thumbnail: ThumbnailFixture
         let angle: Angle
         let orientation: UIDeviceOrientation
+        let reduceMotion: Bool
 
         var body: some View {
             RecentPhotosBadge(lastThumbnailHint: .constant(thumbnail.saving ? nil
-                : RecentPhotoThumbnail(id: thumbnail.savedID, image: thumbnail.preview.image, captureID: thumbnail.preview.id)),
+                : RecentPhotoThumbnail(id: thumbnail.savedID, image: thumbnail.savedImage, captureID: thumbnail.preview.id)),
                 pendingPreview: thumbnail.saving ? thumbnail.preview : nil,
                 isShutterBusy: !thumbnail.saving, isProcessing: thumbnail.saving,
-                controlRotationAngle: angle, orientation: orientation)
+                controlRotationAngle: angle, orientation: orientation, reduceMotion: reduceMotion)
         }
     }
 }

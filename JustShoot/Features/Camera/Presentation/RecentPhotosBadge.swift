@@ -54,7 +54,6 @@ struct RecentPhotoPresentation: Identifiable {
 /// tapping fetches a committed snapshot so a just-finished capture opens before @Query catches up.
 struct RecentPhotosBadge: View {
     static let cornerRadius: CGFloat = 8
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Binding var lastThumbnailHint: RecentPhotoThumbnail?
     let pendingPreview: CapturePreview?
@@ -62,6 +61,7 @@ struct RecentPhotosBadge: View {
     let isProcessing: Bool
     let controlRotationAngle: Angle
     let orientation: UIDeviceOrientation
+    let reduceMotion: Bool
     var onPresentationChanged: (Bool) -> Void = { _ in }
 
     @Query private var photos: [Photo]
@@ -91,6 +91,7 @@ struct RecentPhotosBadge: View {
         isProcessing: Bool,
         controlRotationAngle: Angle,
         orientation: UIDeviceOrientation,
+        reduceMotion: Bool = false,
         onPresentationChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self._lastThumbnailHint = lastThumbnailHint
@@ -99,6 +100,7 @@ struct RecentPhotosBadge: View {
         self.isProcessing = isProcessing
         self.controlRotationAngle = controlRotationAngle
         self.orientation = orientation
+        self.reduceMotion = reduceMotion
         self.onPresentationChanged = onPresentationChanged
         _photos = Query(RecentPhotoPresentation.latestDescriptor())
     }
@@ -107,7 +109,7 @@ struct RecentPhotosBadge: View {
         let hint = currentHint
         let thumbnail = pendingPreview?.image ?? hint?.image
         let thumbnailID = pendingPreview?.id ?? hint?.captureID ?? hint?.id
-        let isSoft = pendingPreview != nil && isProcessing
+        let isDeveloping = pendingPreview != nil && isProcessing
         return Button { openRecentPhotos() } label: {
             ZStack {
                 if let thumbnail {
@@ -116,9 +118,11 @@ struct RecentPhotosBadge: View {
                         .aspectRatio(contentMode: .fill)
                         .frame(width: badgeSize, height: badgeSize)
                         .clipped()
-                        .blur(radius: isSoft ? 3.5 : 0, opaque: true)
+                        .contentTransition(.opacity)
+                        .saturation(isDeveloping ? 0.82 : 1)
+                        .contrast(isDeveloping ? 0.92 : 1)
                         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: isSoft)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: pendingPreview?.id)
                         .id(thumbnailID)
                         .transition(.opacity)
                 } else {

@@ -520,6 +520,7 @@ private struct ActiveCameraView: View {
             isProcessing: capturePipeline.lastPreview.map { capturePipeline.isProcessing($0.id) } ?? false,
             controlRotationAngle: controlRotationAngle,
             orientation: cameraManager.controlsOrientation,
+            reduceMotion: reduceMotion,
             onPresentationChanged: { reviewing in
                 cameraManager.setReviewingPhotos(reviewing)
                 isReviewingPhotos = reviewing
