@@ -55,6 +55,7 @@ struct CameraCaptureSelection {
     let colorFields: String
     var lutIntensity: Float = 1
     var hdrFormat: CameraRAWFormat? = nil
+    var filmResource: PhotoFilmResource? = nil
 }
 
 /// Owns one shutter admission across suspension points. Accepted native callbacks retain
@@ -214,7 +215,7 @@ final class CameraCoordinator: ObservableObject {
             raw: rawRecipe,
             plan: selection.plan, colorAdjustment: selection.adjustment, frozenChromaticGain: frame.chromaticGain,
             preservesSourceFocalLength: camera.focalInfo.constituent(for: FocalLengthOption(admission.focalLength))?.calibrationSource == .fieldOfView,
-            curve: selection.curve, lutIntensity: frame.lutIntensity)
+            curve: selection.curve, lutIntensity: frame.lutIntensity, filmResource: selection.filmResource)
         handedToCamera = true
         let pipeline = self.pipeline
         camera.capture(admission: admission, live: wantsLive, hdrFormat: hdrFormat, previewFrame: frame, trace: trace,

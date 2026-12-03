@@ -84,8 +84,7 @@ enum FilmTileLayout {
     }
 }
 
-/// Cover-art tile for a custom LUT. No matching catalog image, so we
-/// render an accent-tinted icon in the same square cell shape.
+/// Custom tables share a color-cube cover wherever a film is shown.
 struct CustomLUTTile: View {
     let lut: HomeCustomFilter
     let style: FilmTileStyle
@@ -125,14 +124,20 @@ struct CustomLUTTile: View {
 
 struct CustomLUTCover: View {
     var symbolSize: CGFloat = 20
-    private static let accent = Color(red: 0.6, green: 0.5, blue: 0.8)
 
     var body: some View {
         ZStack {
-            Self.accent.opacity(0.18)
-            Image(systemName: "slider.horizontal.3")
-                .font(.system(size: symbolSize, weight: .medium))
-                .foregroundStyle(Self.accent)
+            Color(red: 0.16, green: 0.17, blue: 0.24)
+            VStack(spacing: 2) {
+                Image(systemName: "cube")
+                    .font(.system(size: symbolSize, weight: .semibold))
+                    .foregroundStyle(.linearGradient(colors: [.mint, .cyan, .pink],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                Text("LUT")
+                    .font(.system(size: symbolSize * 0.48, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+            }
         }
+        .accessibilityHidden(true)
     }
 }

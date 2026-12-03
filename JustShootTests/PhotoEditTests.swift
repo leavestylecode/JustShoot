@@ -4,18 +4,131 @@ import XCTest
 @testable import JustShoot
 
 final class PhotoEditTests: XCTestCase {
-    func testPrimaryEditorActionTracksPendingAndPreviouslySavedEdits() {
-        let original = PhotoEditRecipe()
-        var saved = original
-        saved.exposure = 0.4
+    @MainActor func testPhotoFilmOptionAppearsOnlyWhenTheSavedFilmIsMissing() throws {
+        let film = FilmSource.preset(.kodakPortra400)
+        let saved = PhotoEditRecipe(filmID: film.id)
+        typealias PhotoFilm = PhotoEditFilmStrip.PhotoFilm
+        XCTAssertNil(PhotoFilm(saved: saved, name: nil, catalog: [film], visible: [film]))
+        XCTAssertNil(PhotoFilm(saved: .init(), name: nil, catalog: [film], visible: []))
+        let hidden = try XCTUnwrap(PhotoFilm(saved: saved, name: nil, catalog: [film], visible: []))
+        XCTAssertEqual(hidden.source, film)
+        XCTAssertEqual(hidden.name, film.displayName)
+        let missingPreset = try XCTUnwrap(PhotoFilm(saved: saved, name: nil, catalog: [], visible: []))
+        XCTAssertEqual(missingPreset.source, film)
+        XCTAssertEqual(missingPreset.name, film.displayName)
+
+        let removed = PhotoEditRecipe(filmID: UUID().uuidString)
+        let option = try XCTUnwrap(PhotoFilm(saved: removed, name: "Review", catalog: [film], visible: [film]))
+        XCTAssertEqual(option.id, removed.filmID)
+        XCTAssertEqual(option.name, "Review")
+        XCTAssertNil(option.source)
+    }
+
+    @MainActor func testFilmPickerOnlyOffersBaseCardsForTwoDistinctSourceImages() {
+        typealias Base = PhotoEditFilmStrip.BaseOption
+        XCTAssertTrue(Base.available(hasCameraOriginal: false, hasCaptureRecipe: false).isEmpty)
+        XCTAssertTrue(Base.available(hasCameraOriginal: true, hasCaptureRecipe: true).isEmpty)
+        XCTAssertEqual(Base.available(hasCameraOriginal: true, hasCaptureRecipe: false), [.asShot, .cameraOriginal])
+    }
+
+    @MainActor func testSelectingAFilmBasePreservesTheRestOfTheEdit() {
+        typealias Base = PhotoEditFilmStrip.BaseOption
+        var starting = PhotoEditRecipe(filmID: FilmPreset.fujiC200.id, intensity: 0.45,
+                                       curve: .custom(.init(name: "Shadows")), temperatureOffset: 200,
+                                       tint: 0.1, exposure: 0.5)
+        starting.crop.aspect = .square
+        let cases: [(Base, Bool)] = [(.asShot, false), (.cameraOriginal, true)]
+        for (option, original) in cases {
+            var recipe = starting
+            var expected = starting
+            expected.filmID = nil
+            expected.useCameraOriginal = original
+            XCTAssertFalse(option.isSelected(in: recipe))
+            option.apply(to: &recipe)
+            XCTAssertEqual(recipe, expected)
+            XCTAssertTrue(option.isSelected(in: recipe))
+            XCTAssertNotNil(UIImage(systemName: option.symbol))
+        }
+    }
+
+    func testSwitchingFilmsUsesTheCaptureOrEditorDefaultAndReselectingUsesTheSavedSettings() {
+        let capture = PhotoEditRecipe(useCameraOriginal: true, filmID: FilmPreset.kodakPortra400.id, intensity: 0.88)
+        let savedID = UUID().uuidString
+        let saved = PhotoEditRecipe(filmID: savedID, intensity: 0.64)
+        let replacement = FilmPreset.fujiC200.id
+        for source in [capture, nil] {
+            var draft = saved
+            draft.exposure = 0.4
+            draft.curve = .preset(.matte)
+            draft.crop.aspect = .square
+            var expected = draft
+            expected.filmID = replacement
+            expected.intensity = source == nil ? 1 : 0.88
+            expected.useCameraOriginal = true
+            draft.selectFilm(replacement, saved: saved, capture: source, hasCameraOriginal: true)
+            XCTAssertEqual(draft, expected)
+            draft.selectFilm(savedID, saved: saved, capture: source, hasCameraOriginal: true)
+            XCTAssertEqual(draft.filmID, savedID)
+            XCTAssertEqual(draft.intensity, saved.intensity)
+            XCTAssertEqual(draft.useCameraOriginal, saved.useCameraOriginal)
+            XCTAssertEqual(draft.curve, expected.curve)
+            XCTAssertEqual(draft.exposure, expected.exposure)
+            XCTAssertEqual(draft.crop, expected.crop)
+        }
+    }
+
+    @MainActor func testCurveStripKeepsThePhotosVersionWhileTryingLibraryCurves() {
+        typealias Options = PhotoEditCurveStrip.Options
+        let definition = CustomFilmCurve(name: "Shadows")
+        let photo = PhotoEditCurve.custom(definition)
+        var newer = definition
+        newer.applyTemplate(.matte)
+        let entry = FilmCurveLibrary.Entry.custom(newer)
+        let opened = Options(photo: photo, selected: photo, entries: [entry])
+        XCTAssertEqual(opened.photoID, Options.photo)
+        XCTAssertEqual(opened.selectedID, Options.photo)
+        let changed = Options(photo: photo, selected: entry.editCurve, entries: [entry])
+        XCTAssertEqual(changed.photoID, Options.photo)
+        XCTAssertEqual(changed.selectedID, entry.id)
+        let hiddenDuringEdit = Options(photo: photo, selected: entry.editCurve, entries: [])
+        XCTAssertEqual(hiddenDuringEdit.selectedID, Options.draft)
+
+        var renamed = definition
+        renamed.name = "Soft shadows"
+        let sameVersion = FilmCurveLibrary.Entry.custom(renamed)
+        let visible = Options(photo: photo, selected: photo, entries: [sameVersion])
+        XCTAssertEqual(visible.photoID, sameVersion.id)
+        XCTAssertEqual(visible.selectedID, sameVersion.id)
+    }
+
+    func testRecordedCurveUsesItsControlPointsWhenTheLibraryChanges() {
+        let original = CustomFilmCurve(name: "Shadows")
+        let recorded = PhotoEditCurve.custom(original)
+        var current = original
+        current.name = "Dark tones"
+        current.isVisible.toggle()
+        current.updatedAt = original.updatedAt.addingTimeInterval(60)
+        XCTAssertTrue(recorded.hasSameVersion(as: .custom(current)))
+        let shot = PhotoEditRecipe(curve: recorded)
+        let renamed = PhotoEditRecipe(curve: .custom(current))
+        XCTAssertTrue(renamed.matchesEdits(in: shot))
+        current.applyTemplate(.matte)
+        XCTAssertFalse(recorded.hasSameVersion(as: .custom(current)))
+        XCTAssertFalse(recorded.hasSameVersion(as: .custom(CustomFilmCurve(name: original.name))))
+    }
+
+    func testPendingEditsAreRelativeToTheSettingsAtEntry() {
+        let shot = PhotoEditRecipe(useCameraOriginal: true, filmID: FilmPreset.fujiC200.id, intensity: 0.88)
+        var saved = shot
+        saved.intensity = 0.4
+        saved.crop.aspect = .square
+        XCTAssertTrue(saved.matchesEdits(in: saved))
+        XCTAssertFalse(shot.matchesEdits(in: saved))
         var draft = saved
         draft.tint = 10
-        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: original, saved: nil), .inactive)
-        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: original, saved: original), .inactive)
-        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: draft, saved: original), .save)
-        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: saved, saved: saved), .reset)
-        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: draft, saved: saved), .save)
-        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: original, saved: saved), .save)
+        XCTAssertFalse(draft.matchesEdits(in: saved))
+        draft.tint = saved.tint
+        XCTAssertTrue(draft.matchesEdits(in: saved))
     }
 
     @MainActor func testEveryAdjustmentHasAVisibleSystemSymbol() {
@@ -501,9 +614,9 @@ final class PhotoEditTests: XCTestCase {
         let size = CGSize(width: 800, height: 600)
         var edit = PhotoEditRecipe()
         edit.crop.changeAspect(to: .freeform, in: size)
-        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: edit, saved: .init(), cropSize: size), .inactive)
+        XCTAssertTrue(edit.matchesEdits(in: .init(), cropSize: size))
         edit.crop = edit.crop.resizing(.right, by: -60, in: size)
-        XCTAssertEqual(PhotoEditorPrimaryAction(recipe: edit, saved: .init(), cropSize: size), .save)
+        XCTAssertFalse(edit.matchesEdits(in: .init(), cropSize: size))
     }
 
     func testDisabledPerspectiveIsRestorableAndFollowsThePhotoOnRotation() throws {

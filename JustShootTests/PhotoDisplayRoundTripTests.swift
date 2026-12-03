@@ -232,6 +232,35 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
 
         let reopened = try await PhotoEditSession.open(id: id, films: films)
         XCTAssertEqual(reopened.initialRecipe, edit)
+        await MainActor.run {
+            let editor = PhotoEditorState(assetID: id)
+            editor.session = reopened
+            editor.recipe = reopened.initialRecipe
+            XCTAssertFalse(editor.hasPendingEdits)
+            XCTAssertFalse(editor.hasCropEdits)
+
+            editor.recipe = .init()
+            XCTAssertTrue(editor.hasPendingEdits)
+            XCTAssertTrue(editor.hasCropEdits)
+            editor.resetCrop()
+            XCTAssertEqual(editor.recipe.crop, reopened.initialRecipe.crop)
+            XCTAssertNil(editor.recipe.filmID)
+            XCTAssertFalse(editor.hasCropEdits)
+            XCTAssertTrue(editor.hasPendingEdits)
+
+            editor.recipe.crop.rotateLeft()
+            editor.tool = .adjustments
+            editor.dragAdjustment(.exposure, to: 0.2)
+            let pending = editor.request
+            editor.resetEdits()
+            XCTAssertEqual(editor.recipe, reopened.initialRecipe)
+            XCTAssertFalse(editor.hasPendingEdits)
+            XCTAssertFalse(editor.adjusting)
+            XCTAssertNotEqual(editor.request, pending)
+            var closed = false
+            editor.cancel { closed = true }
+            XCTAssertTrue(closed)
+        }
         let asShotPreview = try await reopened.preview(.init())
         XCTAssertEqual(asShotPreview.image.width, 768)
         let current = await AssetImageLoader.shared.imageData(id: id)
@@ -477,6 +506,110 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         let url = try XCTUnwrap(exported)
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         XCTAssertEqual(try Data(contentsOf: url), external)
+    }
+
+    func testCaptureLookCanBeReplacedAndRestoredFromTheSameOriginal() async throws {
+        try ensurePhotoLibraryAuthorized()
+        let film = FilmSource.preset(.kodakPortra400)
+        let other = FilmSource.preset(.fujiC200)
+        let source = try Self.syntheticCapture(width: 640, height: 480)
+        var curve = CustomFilmCurve(name: "Saved shadows")
+        curve.applyTemplate(.matte)
+        var compensation = CameraWhiteBalanceCompensation()
+        compensation.setTemperature(3)
+        compensation.setTint(-2)
+        let lut = try await ColorTemperatureLUT.shared.prepare(source: film, curve: .custom(curve), adjustment: compensation.adjustment)
+        let resource = try await PhotoFilmResources.shared.retain(film)
+        let capture = CaptureRecipe(id: UUID(), captureDate: Date(), filterName: film.id, displayLabel: nil,
+            focalLength: 35, outputQuality: nil, profile: film.captureRenderProfile, grainSeed: 974, location: nil,
+            lutDimension: lut.dimension, chromaticSceneCCT: 5100, plan: .resolve(mode: .quality),
+            colorAdjustment: compensation.adjustment, frozenChromaticGain: .one,
+            curve: .custom(curve), lutIntensity: 0.88, filmResource: resource)
+        let shot = try XCTUnwrap(CapturePhotoRenderer.render(source: source, recipe: capture, lut: lut,
+            rawLUT: nil, grainSeed: capture.grainSeed))
+        let id = try await PhotoLibrary.save(imageData: source, creationDate: capture.captureDate,
+            latitude: nil, longitude: nil, altitude: nil, locationTimestamp: nil, captureID: capture.id,
+            renderedCapture: (shot, capture))
+        deletePhotoFixtureAfterTest(id)
+        let session = try await PhotoEditSession.open(id: id, films: [other])
+        let baseline = try XCTUnwrap(session.asShotRecipe)
+        XCTAssertEqual(session.initialRecipe, capture.editorBaseline)
+        XCTAssertEqual(baseline.exposure, 0)
+        XCTAssertEqual(baseline.tint, 10)
+        var newLook = baseline
+        newLook.selectFilm(other.id, saved: session.initialRecipe, capture: baseline, hasCameraOriginal: session.hasCameraOriginal)
+        XCTAssertEqual(newLook.intensity, Double(capture.resolvedLUTIntensity))
+        newLook.exposure = 0.3
+        let preview = try await session.preview(newLook)
+        XCTAssertEqual(preview.sourceSize, CGSize(width: 640, height: 480))
+        try await session.save(newLook)
+        let edited = try await PhotoLibrary.currentStill(id: id).data
+        let reopened = try await PhotoEditSession.open(id: id, films: [])
+        XCTAssertEqual(reopened.initialRecipe, newLook)
+        XCTAssertEqual(reopened.asShotRecipe, baseline)
+        try await reopened.save(baseline)
+        let reset = try await PhotoLibrary.currentStill(id: id).data
+        let restored = try await PhotoEditSession.open(id: id, films: [])
+        XCTAssertEqual(restored.initialRecipe, baseline)
+
+        let context = CIContext()
+        func pixels(_ data: Data) throws -> [UInt8] {
+            let image = try XCTUnwrap(FilmImagePipeline.decodePhoto(data))
+            XCTAssertEqual(image.extent.size, CGSize(width: 640, height: 480))
+            var result = [UInt8](repeating: 0, count: 640 * 480 * 4)
+            context.render(image, toBitmap: &result, rowBytes: 640 * 4, bounds: image.extent,
+                format: .RGBA8, colorSpace: FilmImagePipeline.colorSpace)
+            return result
+        }
+        let originalGrade = try pixels(shot)
+        let restoredGrade = try pixels(reset)
+        let changedGrade = try pixels(edited)
+        func meanDifference(_ compared: [UInt8]) -> Double {
+            let sum = zip(originalGrade, compared).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+            return Double(sum) / Double(originalGrade.count)
+        }
+        XCTAssertLessThan(meanDifference(restoredGrade), 0.5, "As Shot must reproduce the first full-resolution encoding")
+        XCTAssertGreaterThan(meanDifference(changedGrade), 2)
+    }
+
+    func testEditedDNGKeepsOriginalAndCropsHDRGainMap() async throws {
+        guard #available(iOS 18, *) else { throw XCTSkip("HDR gain maps require iOS 18") }
+        #if targetEnvironment(simulator)
+        guard #available(iOS 26, *) else { throw XCTSkip("This simulator omits HDR gain maps") }
+        #endif
+        try ensurePhotoLibraryAuthorized()
+        let film = FilmSource.preset(.fujiC200)
+        let lut = try FilmProcessor.shared.loadLUT(source: film)
+        let resource = try await PhotoFilmResources.shared.retain(film)
+        let capture = CaptureRecipe(id: UUID(), captureDate: .now, filterName: film.id, displayLabel: nil,
+            focalLength: 24, outputQuality: nil, profile: film.captureRenderProfile, grainSeed: 108,
+            location: nil, lutDimension: lut.dimension, chromaticSceneCCT: nil,
+            raw: RawCaptureRecipe(unifiedLUT: lut), plan: .resolve(mode: .hdr, directHDRAvailable: true), lutIntensity: 0.25, filmResource: resource)
+        let dng = LinearDNGFixture.make(orientation: 6, brightNeutralPatch: true)
+        let shot = try XCTUnwrap(CapturePhotoRenderer.render(source: dng, recipe: capture, lut: lut,
+            rawLUT: nil, grainSeed: capture.grainSeed))
+        let capturedFile = try XCTUnwrap(CGImageSourceCreateWithData(shot as CFData, nil))
+        XCTAssertNotNil(CGImageSourceCopyAuxiliaryDataInfoAtIndex(capturedFile, 0, kCGImageAuxiliaryDataTypeISOGainMap)
+            ?? CGImageSourceCopyAuxiliaryDataInfoAtIndex(capturedFile, 0, kCGImageAuxiliaryDataTypeHDRGainMap))
+        let id = try await PhotoLibrary.save(imageData: dng, creationDate: capture.captureDate,
+            latitude: nil, longitude: nil, altitude: nil, locationTimestamp: nil, captureID: capture.id,
+            renderedCapture: (shot, capture))
+        deletePhotoFixtureAfterTest(id)
+        let session = try await PhotoEditSession.open(id: id, films: [film])
+        var draft = try XCTUnwrap(session.asShotRecipe)
+        draft.curve = .preset(.matte)
+        draft.crop.aspect = .square
+        try await session.save(draft)
+        let current = try await PhotoLibrary.currentStill(id: id).data
+        let image = try XCTUnwrap(CGImageSourceCreateWithData(current as CFData, nil))
+        let pixels = try XCTUnwrap(CGImageSourceCreateImageAtIndex(image, 0, nil))
+        XCTAssertEqual(pixels.width, 192)
+        XCTAssertEqual(pixels.height, 192)
+        XCTAssertNotNil(CGImageSourceCopyAuxiliaryDataInfoAtIndex(image, 0, kCGImageAuxiliaryDataTypeISOGainMap)
+            ?? CGImageSourceCopyAuxiliaryDataInfoAtIndex(image, 0, kCGImageAuxiliaryDataTypeHDRGainMap))
+        let reopened = try await PhotoEditSession.open(id: id, films: [])
+        XCTAssertEqual(reopened.initialRecipe, draft)
+        XCTAssertEqual(reopened.asShotRecipe, capture.editorBaseline)
     }
 
     // MARK: - 辅助

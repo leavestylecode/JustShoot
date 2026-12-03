@@ -149,6 +149,7 @@ struct PhotoAdjustmentSlider: UIViewRepresentable {
             setThumbImage(clear, for: .normal)
             setThumbImage(clear, for: .highlighted)
             isAccessibilityElement = true
+            accessibilityTraits.insert(.adjustable)
             scroll.accessibilityElementsHidden = true
             scroll.contentInsetAdjustmentBehavior = .never
             scroll.semanticContentAttribute = .forceLeftToRight

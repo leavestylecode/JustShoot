@@ -59,6 +59,7 @@ final class LivePhotoRollingBuffer: @unchecked Sendable {
         let rotation: CGFloat
         let url: URL
         let audio: Bool
+        let pairID: UUID
         let continuation: CheckedContinuation<Movie, any Error>
         var export: Task<Void, Never>?
     }
@@ -69,6 +70,7 @@ final class LivePhotoRollingBuffer: @unchecked Sendable {
         let time: CMTime
         let rotation: CGFloat
         let url: URL
+        let pairID: UUID
     }
 
     private final class WriterBox: @unchecked Sendable {
@@ -197,7 +199,7 @@ final class LivePhotoRollingBuffer: @unchecked Sendable {
         }
     }
 
-    func movie(at time: CMTime, rotation: CGFloat, url: URL, audio: Bool) async throws -> Movie {
+    func movie(at time: CMTime, rotation: CGFloat, url: URL, audio: Bool, pairID: UUID = UUID()) async throws -> Movie {
         let id = UUID()
         let cancellation = Cancellation()
         return try await withTaskCancellationHandler {
@@ -212,7 +214,7 @@ final class LivePhotoRollingBuffer: @unchecked Sendable {
                         continuation.resume(throwing: BufferError.unavailable)
                         return
                     }
-                    requests[id] = Request(time: time, rotation: rotation, url: url, audio: audio,
+                    requests[id] = Request(time: time, rotation: rotation, url: url, audio: audio, pairID: pairID,
                         continuation: continuation)
                     finishReadyRequests()
                     queue.asyncAfter(deadline: .now() + 8) { [self] in finish(id, result: .failure(BufferError.timedOut)) }
@@ -358,7 +360,7 @@ final class LivePhotoRollingBuffer: @unchecked Sendable {
             let frames = Array(video[start...].prefix { $0.time.seconds <= request.time.seconds + LivePhotoClipWindow.postRoll })
             guard let first = frames.first else { finish(id, result: .failure(BufferError.unavailable)); continue }
             let sound = request.audio ? audio.filter { $0.time >= first.time && $0.time.seconds <= request.time.seconds + LivePhotoClipWindow.postRoll } : []
-            let clip = Clip(video: frames, audio: sound, time: CMTimeMinimum(request.time, last.time), rotation: request.rotation, url: request.url)
+            let clip = Clip(video: frames, audio: sound, time: CMTimeMinimum(request.time, last.time), rotation: request.rotation, url: request.url, pairID: request.pairID)
             request.export = Task.detached(priority: .utility) { [self] in
                 let result: Result<Movie, any Error>
                 do { result = .success(try await Self.write(clip)) }
@@ -399,8 +401,18 @@ final class LivePhotoRollingBuffer: @unchecked Sendable {
                     writer.add(value)
                     soundInput = value
                 }
+                writer.metadata = [LivePhotoProcessor.contentIdentifierMetadataItem(clip.pairID.uuidString)]
+                let metadata = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil,
+                    sourceFormatHint: LivePhotoProcessor.stillImageTimeFormatDescription())
+                let adaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: metadata)
+                guard writer.canAdd(metadata) else { throw BufferError.writeFailed }
+                writer.add(metadata)
                 guard writer.startWriting() else { throw BufferError.writeFailed }
                 writer.startSession(atSourceTime: first.time)
+                let marker = AVTimedMetadataGroup(items: [LivePhotoProcessor.stillImageTimeMetadataItem()],
+                    timeRange: CMTimeRange(start: clip.time, duration: CMTime(value: 1, timescale: 30)))
+                guard adaptor.append(marker) else { throw BufferError.writeFailed }
+                metadata.markAsFinished()
                 // Feed whichever track is ready; waiting on one track while withholding
                 // the other can deadlock the writer's interleaving buffers.
                 var v = 0, a = 0

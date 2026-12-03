@@ -317,10 +317,7 @@ struct PhotoDetailView: View {
                     self.editor = nil
                 }
                 if editor.tool == .crop {
-                    Button("Reset") {
-                        editor.adjustingCrop = false
-                        editor.recipe.crop = .init()
-                    }
+                    Button("Reset crop", action: editor.resetCrop)
                     .textCase(.uppercase)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color(uiColor: PhotoAdjustmentSlider.Track.accent))

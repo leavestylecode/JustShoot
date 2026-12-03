@@ -23,38 +23,6 @@ enum PhotoEditTool: CaseIterable {
     }
 }
 
-enum PhotoEditorPrimaryAction {
-    case inactive, save, reset
-
-    init(recipe: PhotoEditRecipe, saved: PhotoEditRecipe?, cropSize: CGSize? = nil) {
-        guard let saved else { self = .inactive; return }
-        func matches(_ a: PhotoEditRecipe, _ b: PhotoEditRecipe) -> Bool {
-            guard a.crop.matchesFraming(of: b.crop, in: cropSize) else { return false }
-            var comparable = a
-            comparable.crop = b.crop
-            return comparable == b
-        }
-        if matches(recipe, saved) { self = matches(saved, .init()) ? .inactive : .reset }
-        else { self = .save }
-    }
-
-    var fill: Color? {
-        switch self {
-        case .inactive: nil
-        case .save: .yellow
-        case .reset: .red
-        }
-    }
-
-    var foreground: Color {
-        switch self {
-        case .inactive: .primary.opacity(0.6)
-        case .save: .black
-        case .reset: .white
-        }
-    }
-}
-
 @MainActor @Observable
 final class PhotoEditorState {
     struct Insets: Equatable {
@@ -172,15 +140,34 @@ final class PhotoEditorState {
         return pixels.cropping(to: topLeft).map { UIImage(cgImage: $0) }
     }
 
-    var hasCropEdits: Bool { !recipe.crop.matchesFraming(of: .init(), in: cropImage?.size) }
+    var hasCropEdits: Bool {
+        guard let session else { return false }
+        return !recipe.crop.matchesFraming(of: session.initialRecipe.crop, in: cropImage?.size)
+    }
 
-    var primaryAction: PhotoEditorPrimaryAction {
-        PhotoEditorPrimaryAction(recipe: recipe, saved: session?.initialRecipe, cropSize: cropImage?.size)
+    var hasPendingEdits: Bool {
+        guard let session else { return false }
+        return !recipe.matchesEdits(in: session.initialRecipe, cropSize: cropImage?.size)
+    }
+
+    func resetEdits() {
+        guard let session, !saving else { return }
+        recipe = session.initialRecipe
+        finishAdjustmentDrag()
+        adjustingCrop = false
+        preview = nil
+        rendered = nil
+    }
+
+    func resetCrop() {
+        guard let session, !saving else { return }
+        adjustingCrop = false
+        recipe.crop = session.initialRecipe.crop
     }
 
     func cancel(or close: () -> Void) {
         guard !saving else { return }
-        if primaryAction == .save { confirmingDiscard = true }
+        if hasPendingEdits { confirmingDiscard = true }
         else { close() }
     }
 }
@@ -191,14 +178,26 @@ struct PhotoEditorActions: View {
     let onSave: (UIImage?) -> Void
 
     var body: some View {
-        let primary = editor.primaryAction
-        HStack(spacing: 12) {
+        let hasEdits = editor.hasPendingEdits
+        HStack(spacing: editor.tool == .crop ? 3 : 8) {
             Button { editor.cancel(or: onCancel) } label: {
                 actionIcon("xmark")
             }
             .accessibilityLabel("Cancel")
             .accessibilityIdentifier("editor.cancel")
 
+            if hasEdits {
+                Button(action: editor.resetEdits) {
+                    ViewThatFits(in: .horizontal) {
+                        Label("Reset", systemImage: "arrow.counterclockwise")
+                            .font(.subheadline.weight(.medium)).fixedSize()
+                            .padding(.horizontal, 12).frame(height: 44).cameraControlSurface()
+                        actionIcon("arrow.counterclockwise")
+                    }
+                }
+                .accessibilityLabel("Reset")
+                .accessibilityIdentifier("editor.reset")
+            }
             if editor.tool == .crop {
                 HStack(spacing: 0) {
                     Button { editor.recipe.crop.flipHorizontally() } label: {
@@ -209,10 +208,6 @@ struct PhotoEditorActions: View {
                         .accessibilityLabel("Rotate left")
                 }
                 .cameraControlSurface()
-            } else if primary == .save && editor.recipe != PhotoEditRecipe() {
-                Button(action: reset) { actionIcon("arrow.counterclockwise") }
-                    .accessibilityLabel("Reset")
-                    .accessibilityIdentifier("editor.reset")
             }
             Spacer(minLength: 0)
             if editor.tool == .crop {
@@ -224,15 +219,21 @@ struct PhotoEditorActions: View {
                 .accessibilityAddTraits(editor.showsCropRatios ? .isSelected : [])
                 .accessibilityIdentifier("editor.crop.ratios")
             }
-            Button {
-                if primary == .reset { reset() } else { save() }
-            } label: {
-                actionIcon(primary == .reset ? "arrow.counterclockwise" : "checkmark",
-                           fill: primary.fill, foreground: primary.foreground, saving: editor.saving)
+            Button(action: save) {
+                ViewThatFits(in: .horizontal) {
+                    Text("Save").font(.subheadline.weight(.semibold)).fixedSize()
+                        .padding(.horizontal, 16).frame(minWidth: 44, minHeight: 44)
+                    Image(systemName: "checkmark").frame(width: 44, height: 44)
+                }
+                .opacity(editor.saving ? 0 : 1)
+                .overlay { if editor.saving { ProgressView().controlSize(.small).tint(.black) } }
+                .foregroundStyle(hasEdits ? Color.black : .secondary)
+                .modifier(EditorActionSurface(fill: hasEdits ? .yellow : nil))
+                .contentShape(.capsule)
             }
-            .accessibilityLabel(primary == .reset ? Text("Reset") : Text("Done"))
-            .accessibilityIdentifier(primary == .reset ? "editor.reset" : "editor.done")
-            .disabled(primary == .inactive)
+            .accessibilityLabel("Save")
+            .accessibilityIdentifier("editor.done")
+            .disabled(!hasEdits || editor.saving)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
@@ -243,21 +244,11 @@ struct PhotoEditorActions: View {
         }
     }
 
-    private func reset() {
-        editor.finishAdjustmentDrag()
-        editor.adjustingCrop = false
-        editor.recipe = .init()
-    }
-
-    private func actionIcon(_ symbol: String, fill: Color? = nil, foreground: Color = .primary,
-                            saving: Bool = false) -> some View {
+    private func actionIcon(_ symbol: String) -> some View {
         Image(systemName: symbol)
             .font(.system(size: 21, weight: .medium))
-            .opacity(saving ? 0 : 1)
-            .overlay { if saving { ProgressView().controlSize(.small).tint(foreground) } }
-            .foregroundStyle(foreground)
             .frame(width: 44, height: 44)
-            .modifier(EditorActionSurface(fill: fill))
+            .modifier(EditorActionSurface(fill: nil))
             .contentShape(.circle)
     }
 
@@ -299,15 +290,15 @@ private struct EditorActionSurface: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 26.0, *), !reduceTransparency {
             content
-                .glassEffect(.regular.tint(fill).interactive(), in: .circle)
-                .background(fill ?? .clear, in: .circle)
+                .glassEffect(.regular.tint(fill).interactive(), in: .capsule)
+                .background(fill ?? .clear, in: .capsule)
         } else {
             content
                 .background {
-                    if let fill { Circle().fill(fill) }
-                    else { Circle().fill(AppSurfaceMaterial.regular) }
+                    if let fill { Capsule().fill(fill) }
+                    else { Capsule().fill(AppSurfaceMaterial.regular) }
                 }
-                .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5).allowsHitTesting(false) }
+                .overlay { Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5).allowsHitTesting(false) }
         }
     }
 }
@@ -325,6 +316,8 @@ struct PhotoEditorView: View {
     let onCancel: () -> Void
     let wallpaperRatio: CGFloat
     @State private var films: [FilmSource] = []
+    @State private var visibleFilms: [FilmSource] = []
+    @State private var photoFilm: PhotoEditFilmStrip.PhotoFilm?
     @ObservedObject private var filmSettings = FilmPageSettings.shared
     @ObservedObject private var curveLibrary = FilmCurveLibrary.shared
     @State private var showsCurveManager = false
@@ -337,7 +330,8 @@ struct PhotoEditorView: View {
             }
             .frame(maxWidth: .infinity)
             // The crop workspace reserves extra room above its ruler for the frame to settle.
-            .frame(height: titleHeight * (typeSize.isAccessibilitySize ? 2 : 1) + (verticalSizeClass == .compact ? 92 : editor.tool == .crop ? 124 : 108))
+            .frame(height: editor.session != nil && (editor.tool == .film || editor.tool == .curve) ? nil :
+                    titleHeight * (typeSize.isAccessibilitySize ? 2 : 1) + (verticalSizeClass == .compact ? 92 : editor.tool == .crop ? 124 : 108))
             toolBar
         }
         .pageContentWidth(PageLayout.cameraControlsWidth)
@@ -346,6 +340,9 @@ struct PhotoEditorView: View {
                 .environmentObject(curveLibrary)
         }
         .task(id: editor.attempt) { await load() }
+        .onChange(of: filmSettings.preferences) { _, _ in
+            if let session = editor.session { updateFilmChoices(for: session) }
+        }
         .onChange(of: editor.committedRequest, initial: true) { _, _ in
             if let request = editor.request { editor.previews.continuation.yield(request) }
         }
@@ -398,49 +395,30 @@ struct PhotoEditorView: View {
         .disabled(editor.session == nil)
     }
 
-    private var retainedFilm: (id: String, name: String, recipe: PhotoEditRecipe)? {
-        guard let session = editor.session, let id = session.initialRecipe.filmID,
-              !films.contains(where: { $0.id == id }) else { return nil }
-        return (id, session.savedFilmName ?? String(localized: "Custom LUT"), session.initialRecipe)
+    private func updateFilmChoices(for session: PhotoEditSession) {
+        let preferences = filmSettings.preferences
+        visibleFilms = preferences.ordered(films).filter(preferences.isVisible)
+        photoFilm = .init(saved: session.initialRecipe, name: session.savedFilmName, catalog: films, visible: visibleFilms)
     }
 
     @ViewBuilder private var controls: some View {
         switch editor.tool {
         case .film:
-            let choices = filmSettings.preferences.ordered(films).filter(filmSettings.preferences.isVisible)
-            PhotoEditFilmStrip(films: choices, hasCameraOriginal: editor.session?.hasCameraOriginal == true,
-                              retainedFilm: retainedFilm, recipe: $editor.recipe)
+            if let session = editor.session {
+                PhotoEditFilmStrip(films: visibleFilms, hasCameraOriginal: session.hasCameraOriginal,
+                                   asShot: session.asShotRecipe, saved: session.initialRecipe,
+                                   photoFilm: photoFilm,
+                                   unavailableFilm: session.unavailableFilm, recipe: $editor.recipe)
+            }
         case .curve:
-            curveChoices
+            if let session = editor.session {
+                PhotoEditCurveStrip(library: curveLibrary, photo: session.initialRecipe.curve,
+                                    selection: $editor.recipe.curve) { showsCurveManager = true }
+            }
         case .adjustments:
             adjustmentControls
         case .crop:
             PhotoCropControls(editor: editor, wallpaperRatio: wallpaperRatio)
-        }
-    }
-
-    private var curveChoices: some View {
-        let entries = curveLibrary.visibleEntries
-        let selectedID = entries.first { $0.editCurve == editor.recipe.curve }?.id
-        return PhotoEditPresetStrip(selectedID: selectedID) { width in
-            ForEach(entries) { entry in
-                PhotoEditPresetButton(title: entry.displayName, width: width, selected: entry.id == selectedID) {
-                    editor.recipe.curve = entry.editCurve
-                } preview: {
-                    if let data = curveLibrary.previewData(for: entry) {
-                        PhotoCurveThumbnail(data: data, preset: CurvePreset(rawValue: entry.id))
-                    }
-                }
-                .id(entry.id)
-            }
-            PhotoEditPresetButton(title: String(localized: "Manage"), width: width) {
-                showsCurveManager = true
-            } preview: {
-                RoundedRectangle(cornerRadius: 8).fill(.quaternary)
-                    .overlay { Image(systemName: "slider.horizontal.3").font(.title3) }
-            }
-            .accessibilityLabel("Manage Curves")
-            .accessibilityIdentifier("editor.manageCurves")
         }
     }
 
@@ -557,6 +535,7 @@ struct PhotoEditorView: View {
             let session = try await PhotoEditSession.open(id: editor.assetID, films: available)
             try Task.checkCancellation()
             films = available
+            updateFilmChoices(for: session)
             editor.recipe = session.initialRecipe
             editor.session = session
         } catch {

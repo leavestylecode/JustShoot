@@ -866,12 +866,21 @@ private actor CaptureWorker {
             let saving = trace.span("photos_save")
             do {
                 try checkPending(job.id)
-                job.assetIdentifier = try await PhotoLibrary.save(
-                    imageData: image, creationDate: recipe.captureDate,
+                let keepsOriginal = recipe.filmResource != nil
+                let source = keepsOriginal ? try Data(contentsOf: journal.file("original.image", for: job.id), options: .mappedIfSafe) : image
+                let pairedVideo = job.hasEditableMovie ? journal.file("source.mov", for: job.id)
+                    : (job.hasRenderedMovie ? journal.file("rendered.mov", for: job.id) : nil)
+                let assetID = try await PhotoLibrary.save(
+                    imageData: source, creationDate: recipe.captureDate,
                     latitude: recipe.location?.latitude, longitude: recipe.location?.longitude,
                     altitude: recipe.location?.altitude, locationTimestamp: recipe.location?.timestamp,
                     captureID: job.id, fileNumber: recipe.fileNumber, journal: journal,
-                    pairedVideo: job.hasRenderedMovie ? journal.file("rendered.mov", for: job.id) : nil)
+                    pairedVideo: pairedVideo, renderedCapture: keepsOriginal && !job.hasEditableMovie ? (image, recipe) : nil)
+                if job.hasEditableMovie {
+                    try checkPending(job.id)
+                    try await PhotoLibrary.applyInitialLiveLook(id: assetID, capture: recipe, lut: journal.lut(for: job), renderedStill: image)
+                }
+                job.assetIdentifier = assetID
                 saving.end()
             } catch {
                 saving.end("error", Diagnostics.errorFields(error))
@@ -888,7 +897,7 @@ private actor CaptureWorker {
         let indexing = trace.span("capture_index_save")
         let photoID = try await saver.save(id: job.id, captureDate: recipe.captureDate,
             assetLocalIdentifier: job.assetIdentifier, imageData: nil, filmPresetName: recipe.filterName,
-            filmDisplayLabel: recipe.displayLabel, captureCurve: recipe.curve, isLivePhoto: job.hasRenderedMovie,
+            filmDisplayLabel: recipe.displayLabel, captureCurve: recipe.curve, isLivePhoto: job.hasRenderedMovie || job.hasEditableMovie,
             latitude: recipe.location?.latitude, longitude: recipe.location?.longitude,
             altitude: recipe.location?.altitude, locationTimestamp: recipe.location?.timestamp)
         indexing.end()
@@ -950,7 +959,16 @@ private actor CaptureWorker {
         }
         var contentID: String?
         var stillSeed = recipe.grainSeed
-        if job.hasSourceMovie {
+        if job.hasSourceMovie && recipe.filmResource != nil {
+            if job.recoveredIncompleteCapture == true,
+               try await LivePhotoProcessor.isReadableSource(at: journal.file("source.mov", for: job.id)) {
+                job.recoveredIncompleteCapture = nil
+            }
+            if job.hasEditableMovie {
+                stillSeed = FilmGrainRenderer.temporalSeed(base: recipe.grainSeed, seconds: recipe.photoDisplayTime ?? 0)
+                contentID = recipe.id.uuidString
+            }
+        } else if job.hasSourceMovie {
             if job.recoveredIncompleteCapture == true,
                try await LivePhotoProcessor.isReadableSource(at: journal.file("source.mov", for: job.id)) {
                 job.recoveredIncompleteCapture = nil

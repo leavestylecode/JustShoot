@@ -442,7 +442,7 @@ final class FilmProcessor: Sendable {
         return nil
     }
 
-    private func compose(base: CubeLUT, curve: FilmCurve, composedKey: String) -> CubeLUT {
+    func compose(base: CubeLUT, curve: FilmCurve, composedKey: String) -> CubeLUT {
         if let cached = lock.withLock({ $0.luts.value(forKey: composedKey) }) {
             return cached
         }
@@ -521,7 +521,8 @@ final class FilmProcessor: Sendable {
         contentIdentifier: String? = nil,
         diagnosticCaptureID: UUID? = nil,
         trace: DiagnosticTrace? = nil,
-        cancellation: CaptureRenderCancellation? = nil
+        cancellation: CaptureRenderCancellation? = nil,
+        edit: PhotoEditRender? = nil
     ) -> Data? {
         guard cancellation?.isCancelled != true else { return nil }
         // 读取原始 metadata（AVCapture 写入的完整 EXIF / TIFF / Maker / 色彩空间字典）。
@@ -587,13 +588,25 @@ final class FilmProcessor: Sendable {
             return nil
         }
 
-        guard let stages = FilmImagePipeline.stages(for: ciInput, lut: rawRecipe?.requiresRawLUT == true ? nil : lut,
-            lutIntensity: lutIntensity,
-            chromaticGain: chromaticGainOverride ?? chromatic.responseGain(sceneCCT: chromaticSceneCCT),
-            protectChromaticHighlights: chromatic.protectsHighlights,
-            optics: optics, grain: grain, grainSeed: grainSeed,
-            cancellation: cancellation) else { return nil }
-        let output = stages.final
+        let captureStages: FilmImagePipeline.Stages?
+        let gainMapBase: CIImage
+        let output: CIImage
+        if let edit {
+            guard let graded = try? edit.graded(ciInput, grainSeed: grainSeed), let framed = try? edit.framed(graded) else { return nil }
+            gainMapBase = graded
+            output = framed
+            captureStages = nil
+        } else {
+            guard let rendered = FilmImagePipeline.stages(for: ciInput, lut: rawRecipe?.requiresRawLUT == true ? nil : lut,
+                lutIntensity: lutIntensity,
+                chromaticGain: chromaticGainOverride ?? chromatic.responseGain(sceneCCT: chromaticSceneCCT),
+                protectChromaticHighlights: chromatic.protectsHighlights,
+                optics: optics, grain: grain, grainSeed: grainSeed,
+                cancellation: cancellation) else { return nil }
+            gainMapBase = rendered.final
+            output = rendered.final
+            captureStages = rendered
+        }
         let wantsStageDiagnostics = diagnosticCaptureID != nil && Self.stageDiagnosticsEnabled
 
         // Prefer 10-bit HEIC to retain precision in LUT interpolation and smooth gradients.
@@ -680,19 +693,26 @@ final class FilmProcessor: Sendable {
         metadata.removeValue(forKey: kCGImagePropertyDepth as String)
         let outputWithMetadata = output.settingProperties(metadata)
 
-        let hdrImage: CIImage?
+        let hdrBase: CIImage?
         if capturesHDR, let rawRecipe {
             guard PhotoCaptureMode.supportsHDR, rawRecipe.version == 4,
                   let hdrSource = RawFilmRenderer.develop(imageData, recipe: rawRecipe,
                     extendedDynamicRangeAmount: 1, cancellation: cancellation) else { return nil }
             let aligned = hdrSource.oriented(forExifOrientation: exifOrientation).cropped(to: ciInput.extent)
-            guard let extended = FilmHDRHighlights.applying(to: output, source: aligned) else { return nil }
-            hdrImage = extended
+            guard let extended = FilmHDRHighlights.applying(to: gainMapBase, source: aligned) else { return nil }
+            hdrBase = extended
         } else if capturesHDR, #available(iOS 18.0, *) {
-            hdrImage = FilmHDRHighlights.applyingNativeGainMap(from: imageData, to: output,
+            hdrBase = FilmHDRHighlights.applyingNativeGainMap(from: imageData, to: gainMapBase,
                 orientedSourceExtent: inputExtent, exifOrientation: exifOrientation)
         } else {
-            hdrImage = nil
+            hdrBase = nil
+        }
+        let hdrImage: CIImage?
+        if let hdrBase, let edit {
+            guard let framed = try? edit.framed(hdrBase) else { return nil }
+            hdrImage = framed
+        } else {
+            hdrImage = hdrBase
         }
 
         let outExtent = output.extent
@@ -736,7 +756,7 @@ final class FilmProcessor: Sendable {
         // ~5500×4100，则问题在编码质量；若 out_dims 本身就小，则问题在采集/解码端。
         Log.lut.info("lut_render_done codec=\(codec, privacy: .public) out_dims=\(Int(outExtent.width))x\(Int(outExtent.height)) mp=\(String(format: "%.1f", outMP)) quality=\(String(format: "%.2f", Double(encoded.decision.quality))) grain=\(String(format: "%.3f", grain.amount)) optics=\(optics.isEnabled) halation=\(String(format: "%.2f", optics.halationAmount)) bloom=\(String(format: "%.2f", optics.bloomAmount)) headroom=\(String(format: "%.2f", optics.headroomAmount)) in_bytes=\(imageData.count) rendered_bytes=\(rendered.count)")
 
-        if wantsStageDiagnostics, let diagnosticCaptureID {
+        if wantsStageDiagnostics, let diagnosticCaptureID, let stages = captureStages {
             writeStageDiagnostics(
                 id: diagnosticCaptureID,
                 original: imageData,

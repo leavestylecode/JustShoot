@@ -159,6 +159,7 @@ final class CameraManager: NSObject, ObservableObject {
     private var inFlightCaptures: [Int64: CaptureRequest] = [:]
     /// Deferred 成片的转发期望表：request 交付移除时登记，晚到的 didFinishProcessingPhoto 据此转发。
     private let deferredFinalExpectations = DeferredFinalExpectations()
+    private let livePairIdentifiers = OSAllocatedUnfairLock<[Int64: UUID]>(initialState: [:])
     private let captureTraces = OSAllocatedUnfairLock<[Int64: DiagnosticTrace]>(initialState: [:])
     @Published var flashMode: FlashMode = .off
     // The renderer and capture recipe pull the latest reading. A metering
@@ -2618,6 +2619,10 @@ final class CameraManager: NSObject, ObservableObject {
         let nativeTraceID = settings.uniqueID
         let nativeTrace = request.trace
         captureTraces.withLock { $0[nativeTraceID] = nativeTrace }
+        if wantsLive {
+            let pairID = request.admission.id
+            livePairIdentifiers.withLock { $0[nativeTraceID] = pairID }
+        }
         request.trace.event("capture_registered", "av_id=\(settings.uniqueID) live=\(wantsLive)")
         request.trace.event("capture_input_format", "format=\(request.rawFormat?.kind.rawValue ?? "processed")")
         request.trace.event("capture_configuration", "camera=\(diagnostics.id) focal_seq=\(request.admission.focalSequence) focal_mm=\(request.admission.focalLength) flash=\(request.admission.flashEnabled ? "on" : "off") live=\(wantsLive) prioritization=\(settings.photoQualityPrioritization.rawValue) max_prioritization=\(photoOutput.maxPhotoQualityPrioritization.rawValue) photo=\(settings.maxPhotoDimensions.width)x\(settings.maxPhotoDimensions.height)")
@@ -3136,7 +3141,9 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
             return
         }
         let encoding = trace?.span("photo_file_data")
-        guard let imageData = photo.fileDataRepresentation() else {
+        let pair = livePairIdentifiers.withLock { $0[id] }
+        let encoded = pair.map { photo.fileDataRepresentation(with: LivePhotoPairMetadata(id: $0)) }
+        guard let imageData = encoded ?? photo.fileDataRepresentation() else {
             encoding?.end("missing_data")
             Log.capture.error("delegate_process_no_data")
             DispatchQueue.main.async {
@@ -3207,7 +3214,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         let angle = request.admission.rotationAngle.map { CGFloat($0) } ?? 90
         let task = Task { @MainActor [self] in
             do {
-                let result = try await buffer.movie(at: photoTime, rotation: angle, url: url, audio: request.includesLiveAudio)
+                let result = try await buffer.movie(at: photoTime, rotation: angle, url: url, audio: request.includesLiveAudio, pairID: request.admission.id)
                 guard self.inFlightCaptures[id] != nil else {
                     try? FileManager.default.removeItem(at: result.url)
                     return
@@ -3291,6 +3298,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
 
         req.trace.event("capture_delivered", "av_id=\(id) bytes=\(req.stillData?.count ?? 0) live=\(req.movieURL != nil) terminal=\(req.terminalReceived)")
         captureTraces.withLock { $0[id] = nil }
+        livePairIdentifiers.withLock { $0[id] = nil }
         inFlightCaptures[id] = nil
         // Deferred 交付：本 request 生命周期到此为止，但晚到的 24MP 成片仍要转发。注册期望，
         // didFinishProcessingPhoto 按同一 uniqueID 找回转发通道（有界生命周期，防 delegate 失联泄漏）。
@@ -3320,5 +3328,19 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
             }
             req.onData(.failure(req.failure ?? .imageUnavailable))
         }
+    }
+}
+
+/// Flatten the camera's encoded photo with its pairing metadata in one pass.
+private final class LivePhotoPairMetadata: NSObject, AVCapturePhotoFileDataRepresentationCustomizer {
+    let id: UUID
+    init(id: UUID) { self.id = id }
+
+    func replacementMetadata(for photo: AVCapturePhoto) -> [String: Any]? {
+        var metadata = photo.metadata
+        var maker = metadata[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any] ?? [:]
+        maker["17"] = id.uuidString
+        metadata[kCGImagePropertyMakerAppleDictionary as String] = maker
+        return metadata
     }
 }

@@ -20,16 +20,14 @@ struct PhotoEditorScrollScale: ViewModifier {
     }
 }
 
-/// Film covers and curve graphs use the same columns, caption baseline and selection ring.
 struct PhotoEditPresetStrip<Content: View>: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var minimumColumnWidth: CGFloat = 68
-    @ScaledMetric(relativeTo: .caption) private var captionHeight: CGFloat = 17
+    // Reserve two lines each for the preset name and its localized status.
+    @ScaledMetric(relativeTo: .caption) private var labelsHeight: CGFloat = 60
     let selectedID: String?
     @ViewBuilder let content: (CGFloat) -> Content
 
     var body: some View {
-        let labels = captionHeight * (typeSize.isAccessibilitySize ? 2 : 1)
         GeometryReader { geometry in
             let margin: CGFloat = 12
             let spacing: CGFloat = 4
@@ -38,20 +36,19 @@ struct PhotoEditPresetStrip<Content: View>: View {
             let width = (available - CGFloat(count - 1) * spacing) / CGFloat(count)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: spacing) { content(width) }
+                    LazyHStack(alignment: .top, spacing: spacing) { content(width) }
                         .scrollTargetLayout()
                 }
                 .contentMargins(.horizontal, margin, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollIndicators(.hidden)
-                .onAppear {
-                    if let selectedID { proxy.scrollTo(selectedID, anchor: .leading) }
+                .onChange(of: selectedID, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id) }
                 }
             }
         }
-        .frame(height: PhotoEditPresetMetrics.framedSide + PhotoEditPresetMetrics.captionGap + labels)
-        .padding(.bottom, 6)
-        .frame(maxHeight: .infinity, alignment: .bottom)
+        .frame(height: PhotoEditPresetMetrics.framedSide + PhotoEditPresetMetrics.captionGap + labelsHeight)
+        .padding(.bottom, 4)
     }
 }
 
@@ -63,10 +60,10 @@ private enum PhotoEditPresetMetrics {
 }
 
 struct PhotoEditPresetButton<Preview: View>: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     let width: CGFloat
     var selected = false
+    var caption: LocalizedStringResource? = nil
     let action: () -> Void
     @ViewBuilder let preview: () -> Preview
 
@@ -80,14 +77,31 @@ struct PhotoEditPresetButton<Preview: View>: View {
                         if selected {
                             RoundedRectangle(cornerRadius: 8 + PhotoEditPresetMetrics.ringInset)
                                 .strokeBorder(.primary, lineWidth: 2)
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(Color(uiColor: .systemBackground), Color.primary)
+                                        .font(.system(size: 15, weight: .bold))
+                                        .accessibilityHidden(true)
+                                }
                         }
                     }
-                Text(verbatim: title)
-                    .font(.caption.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.primary : .secondary)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1, reservesSpace: true)
-                    .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.8)
+                VStack(spacing: 1) {
+                    Text(verbatim: title)
+                        .font(.caption.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Color.primary : .secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.8)
+                    if let caption {
+                        Text(caption)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             .frame(width: width)
             .modifier(PhotoEditorScrollScale(centered: false))
@@ -95,6 +109,7 @@ struct PhotoEditPresetButton<Preview: View>: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+        .accessibilityValue(caption.map { Text($0) } ?? Text(verbatim: ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

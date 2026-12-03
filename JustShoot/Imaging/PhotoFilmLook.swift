@@ -15,7 +15,7 @@ struct PhotoFilmLook: Codable, Equatable, Sendable {
     }
 
     init(capture: CaptureRecipe) {
-        self.init(filmID: capture.filterName, filmName: capture.displayLabel, curve: capture.curve)
+        self.init(filmID: capture.filterName, filmName: capture.displayLabel, curve: capture.curve, intensity: capture.lutIntensity.map(Double.init))
     }
 
     var preset: FilmPreset? { filmID.flatMap(FilmPreset.init(rawValue:)) }

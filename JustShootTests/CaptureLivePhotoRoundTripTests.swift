@@ -7,6 +7,53 @@ import Photos
 
 @MainActor
 final class CaptureLivePhotoRoundTripTests: XCTestCase {
+    func testOriginalPairSurvivesCaptureAndReplacementLook() async throws {
+        guard LivePhotoEncoderConfiguration.isSupported, PhotoLibrary.isAuthorized else { throw XCTSkip("Requires Photos and Live Photo") }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let movie = root.appending(path: "source.mov")
+        try await CapturePipelineTests.makeVideo(at: movie)
+        let paired = root.appending(path: "paired.mov")
+        let time = CMTime(value: 3, timescale: 30)
+        let pair = try await LivePhotoProcessor.process(sourceURL: movie, lutCacheKey: "identity",
+            capturedLUT: FilmMaterial.identity().cube, grain: .disabled, grainBaseSeed: 1, photoDisplayTime: time, outputURL: paired)
+        let captureID = try XCTUnwrap(UUID(uuidString: pair.contentIdentifier))
+        let film = FilmSource.preset(.fujiC200)
+        let cube = try FilmProcessor.shared.loadLUT(source: film)
+        let ref = try await PhotoFilmResources.shared.retain(film)
+        let recipe = CaptureRecipe(id: captureID, captureDate: Date(), filterName: film.id, displayLabel: nil,
+            focalLength: 24, outputQuality: nil, profile: film.captureRenderProfile, grainSeed: 187, location: nil,
+            lutDimension: cube.dimension, chromaticSceneCCT: nil, photoDisplayTime: time.seconds,
+            plan: .resolve(mode: .livePhoto), curve: .preset(.none), lutIntensity: 0.88, filmResource: ref)
+        let still = CIImage(color: CIColor(red: 0.7, green: 0.3, blue: 0.2)).cropped(to: CGRect(x: 0, y: 0, width: 320, height: 240))
+            .settingProperties([kCGImagePropertyMakerAppleDictionary as String: ["17": pair.contentIdentifier]])
+        let bytes = try XCTUnwrap(PhotoImageEncoder.encode(still, context: CIContext(), colorSpace: FilmImagePipeline.colorSpace)?.data)
+        let id = try await PhotoLibrary.save(imageData: bytes, creationDate: recipe.captureDate,
+            latitude: nil, longitude: nil, altitude: nil, locationTimestamp: nil, captureID: captureID, pairedVideo: paired)
+        deletePhotoFixtureAfterTest(id)
+        let shot = try XCTUnwrap(CapturePhotoRenderer.render(source: bytes, recipe: recipe, lut: cube, rawLUT: nil,
+            contentIdentifier: captureID.uuidString, grainSeed: FilmGrainRenderer.temporalSeed(base: recipe.grainSeed, seconds: time.seconds)))
+        try await PhotoLibrary.applyInitialLiveLook(id: id, capture: recipe, lut: cube, renderedStill: shot)
+        let session = try await PhotoEditSession.open(id: id, films: [film])
+        XCTAssertEqual(session.initialRecipe, recipe.editorBaseline)
+        var change = session.initialRecipe
+        change.curve = .preset(.matte)
+        change.crop.aspect = .square
+        try await session.save(change)
+        let reopened = try await PhotoEditSession.open(id: id, films: [film])
+        XCTAssertEqual(reopened.initialRecipe, change)
+        XCTAssertEqual(reopened.asShotRecipe, recipe.editorBaseline)
+        let editedStill = try await PhotoLibrary.currentStill(id: id).data
+        let file = try XCTUnwrap(CGImageSourceCreateWithData(editedStill as CFData, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(file, 0, nil) as? [String: Any])
+        XCTAssertEqual(properties[kCGImagePropertyDepth as String] as? Int, 10)
+        let live = await AssetImageLoader.shared.livePhoto(id: id, targetSize: CGSize(width: 200, height: 200))
+        let size = try XCTUnwrap(live).size
+        XCTAssertEqual(size.width, size.height, accuracy: 1)
+        try await reopened.save(recipe.editorBaseline)
+    }
+
     func testProcessedLivePhotoSavesOnePairedAssetAndLoadsForPlayback() async throws {
         guard LivePhotoEncoderConfiguration.isSupported else { throw XCTSkip("Live Photo capture requires iOS 18") }
         guard PhotoLibrary.isAuthorized else { throw XCTSkip("Photos access is required for the round trip") }

@@ -22,7 +22,8 @@ extension CaptureJournal {
         let recipe = CaptureRecipe(id: id, captureDate: date, filterName: source.photoFilterName,
             displayLabel: nil, focalLength: 0, outputQuality: nil, profile: source.captureRenderProfile,
             grainSeed: .random(in: 0 ... .max), location: nil, lutDimension: lut.dimension,
-            chromaticSceneCCT: nil, photoDisplayTime: nil, plan: .resolve(mode: .quality), preservesSourceFocalLength: true)
+            chromaticSceneCCT: nil, photoDisplayTime: nil, plan: .resolve(mode: .quality), preservesSourceFocalLength: true,
+            curve: .preset(.none), lutIntensity: 1, filmResource: try PhotoFilmResources.retain(lut))
         return try stage(recipe: recipe, imageData: Data(contentsOf: url, options: .mappedIfSafe), movieURL: nil, lut: lut)
     }
 }

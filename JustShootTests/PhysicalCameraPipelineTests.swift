@@ -445,6 +445,84 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         #endif
     }
 
+    @MainActor
+    func testEditableCameraExposureCanBeReopenedAndRestored() async throws {
+        guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_EDITABLE_CAPTURE"] == "1" else {
+            throw XCTSkip("Opt in to capturing and editing one photo in Photos on a physical device")
+        }
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a physical camera")
+        #else
+        try await PhotoLibrary.ensureAuthorized()
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized ||
+            AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let pipeline = CapturePipeline(journal: CaptureJournal(root: root))
+        await pipeline.configure(container: container)
+        let camera = CameraManager()
+        defer { camera.stopSession() }
+        let film = FilmSource.preset(.fujiC200)
+        let curve = FilmCurve.builtIn(.matte)
+        let key = film.lutCacheKey(curve: curve)
+        let lut = try await FilmCapturePreparation.shared.displayLUT(source: film, curve: curve)
+        let resource = try await PhotoFilmResources.shared.retain(film)
+        let texture = try await PreviewLUTTextureCache.shared.prepare(key: key, lut: lut)
+        let scene = try await TestWindowScene.foreground()
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: ValidationViewfinder(camera: camera,
+            key: key, texture: texture, profile: film.captureRenderProfile, intensity: CameraCapturePolicy.defaultLUTIntensity))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        camera.setEntrySceneActive(true)
+        camera.updateEntryPipelineReady(true)
+        camera.updateEntryLUT(expectedKey: key, preparedKey: key)
+        camera.setPhotoCaptureMode(.quality, sound: false)
+        camera.requestCameraPermission()
+        let ready = ContinuousClock.now + .seconds(45)
+        while !(camera.entryPreparation.isRevealed && camera.isReadyToCapture && camera.capturePreview(lutKey: key, lutIntensity: CameraCapturePolicy.defaultLUTIntensity) != nil),
+              ContinuousClock.now < ready { try await Task.sleep(for: .milliseconds(50)) }
+        let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
+        let selection = CameraCaptureSelection(source: film, lutKey: key, lut: lut, profile: film.captureRenderProfile,
+            adjustment: nil, plan: .resolve(mode: .quality, deferredDelivery: camera.usesDeferredPhotoDelivery),
+            curve: .preset(.matte), curveFields: "", colorFields: "", lutIntensity: CameraCapturePolicy.defaultLUTIntensity,
+            filmResource: resource)
+        await coordinator.capture(selection: selection, currentLookKey: { key }, isSceneActive: { true },
+            onAccepted: {}, onWillCapture: { _ in })
+        let deadline = ContinuousClock.now + .seconds(90)
+        while pipeline.lastCompletion == nil && coordinator.error == nil && pipeline.lastError == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let row = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<Photo>()).first,
+            coordinator.error ?? pipeline.lastError ?? "Camera did not deliver a photo")
+        let id = try XCTUnwrap(row.assetLocalIdentifier)
+        deletePhotoFixtureAfterTest(id)
+        let session = try await PhotoEditSession.open(id: id, films: [film])
+        let shot = try XCTUnwrap(session.asShotRecipe)
+        XCTAssertEqual(shot.filmID, film.id)
+        XCTAssertEqual(shot.curve, .preset(.matte))
+        XCTAssertEqual(shot.intensity, Double(CameraCapturePolicy.defaultLUTIntensity))
+        var edit = shot
+        edit.curve = .preset(.none)
+        edit.intensity = 0.42
+        try await session.save(edit)
+        let reopened = try await PhotoEditSession.open(id: id, films: [film])
+        XCTAssertEqual(reopened.initialRecipe, edit)
+        try await reopened.save(shot)
+        let saved = try await PhotoLibrary.currentStill(id: id)
+        let image = try XCTUnwrap(CGImageSourceCreateWithData(saved.data as CFData, nil))
+        let meta = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [String: Any])
+        let width = try XCTUnwrap(meta[kCGImagePropertyPixelWidth as String] as? Int)
+        let height = try XCTUnwrap(meta[kCGImagePropertyPixelHeight as String] as? Int)
+        XCTAssertGreaterThan(width * height, 8_000_000)
+        XCTAssertEqual(meta[kCGImagePropertyDepth as String] as? Int, 10)
+        print("editable_camera_roundtrip width=\(width) height=\(height) depth=\(meta[kCGImagePropertyDepth as String] ?? 0)")
+        #endif
+    }
+
     /// Opt-in same-scene framing evidence. Keeps test attachments, never Photos assets.
     @MainActor
     func testLivePhotoShutterFramingWithoutSavingToPhotos() async throws {
@@ -1574,10 +1652,11 @@ private struct ValidationViewfinder: View {
     var pipeline: CapturePipeline?
     var container: ModelContainer?
     var showsEntryCover = false
+    var intensity: Float = 1
 
     var body: some View {
         RealtimePreviewView(manager: camera, resourcesReady: camera.entryPreparation.resourcesReady,
-            lutCacheKey: key, preparedLUT: texture,
+            lutCacheKey: key, preparedLUT: texture, lutIntensity: intensity,
             grain: profile.grain, optics: profile.optics, chromatic: profile.effectiveChromatic)
             .aspectRatio(camera.previewAspectRatio, contentMode: .fit)
             .background(.black)

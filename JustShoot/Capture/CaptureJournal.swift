@@ -70,6 +70,7 @@ struct CaptureRecipe: Codable, Sendable {
     /// Older captures used the full look.
     var curve: PhotoEditCurve? = nil
     var lutIntensity: Float? = nil
+    var filmResource: PhotoFilmResource? = nil
     /// Allocated at the first durable still checkpoint. Older manifests have no number.
     var fileNumber: Int? = nil
     var resolvedLUTIntensity: Float { lutIntensity ?? 1 }
@@ -96,6 +97,7 @@ struct CaptureJob: Codable, Sendable {
     var assetIdentifier: String?
     var deferredPhoto: DeferredPhotoState?
 
+    var hasEditableMovie: Bool { recipe.filmResource != nil && hasSourceMovie && recoveredIncompleteCapture != true }
     var id: UUID { recipe.id }
 }
 
@@ -259,7 +261,10 @@ struct CaptureJournal: Sendable {
                 : ["original.image", "lut.bin"] + (job.recipe.requiresRawLUT ? ["raw-lut.bin"] : [])
                     + (job.recipe.materialSHA256 != nil ? ["material.bin"] : [])
                     + (job.hasSourceMovie ? ["source.mov"] : [])
-            guard required.allSatisfy({ fm.fileExists(atPath: directory.appendingPathComponent($0).path) }) else {
+            let originals = job.rendered && job.assetIdentifier == nil && job.recipe.filmResource != nil
+                ? ["original.image"] + (job.hasEditableMovie ? ["source.mov", "lut.bin"] + (job.recipe.materialSHA256 == nil ? [] : ["material.bin"]) : [])
+                : []
+            guard (required + originals).allSatisfy({ fm.fileExists(atPath: directory.appendingPathComponent($0).path) }) else {
                 issue(.missingResources)
                 continue
             }

@@ -202,13 +202,19 @@ enum PhotoLibrary {
         captureID: UUID? = nil,
         fileNumber: Int? = nil,
         journal: CaptureJournal? = nil,
-        pairedVideo: URL? = nil
+        pairedVideo: URL? = nil,
+        renderedCapture: (data: Data, recipe: CaptureRecipe)? = nil
     ) async throws -> String {
         let trace = DiagnosticTrace(id: captureID?.uuidString ?? "legacy-photo-export")
         try await ensureAuthorized(trace: trace)
         let receipt = try captureID.flatMap { try journal?.assetPlaceholder(for: $0) }
         if let existing = try existingCapture(receipt: receipt, legacyID: fileNumber == nil ? captureID : nil,
-                                              creationDate: creationDate) { return existing }
+                                              creationDate: creationDate) {
+            if let renderedCapture {
+                try await saveDeferredAdjustment(imageData: renderedCapture.data, id: existing, recipe: renderedCapture.recipe)
+            }
+            return existing
+        }
         let albumLookup = trace.span("photos_album_lookup")
         let albumID = try? await ensureAlbumIdentifier()
         albumLookup.end(albumID == nil ? "no_album" : "ok")
@@ -237,6 +243,11 @@ enum PhotoLibrary {
             addToAlbum(placeholder: placeholder, albumID: albumID, albumMissing: albumMissing)
         }
         if albumMissing.value { await invalidateAlbumCache(matching: albumID) }
+        // PhotoKit determines supported render formats from the committed original.
+        // The journal receipt lets a retry finish this edit on the same asset.
+        if let renderedCapture {
+            try await saveDeferredAdjustment(imageData: renderedCapture.data, id: id, recipe: renderedCapture.recipe)
+        }
         status = "ok"
         return id
     }
@@ -275,8 +286,8 @@ enum PhotoLibrary {
                 guard let placeholder = creation.placeholderForCreatedAsset else { return }
                 do { try recordPlaceholder(placeholder.localIdentifier) }
                 catch { recordingFailure.value = error; return }
-                result.value = placeholder.localIdentifier
                 configure(creation, placeholder)
+                result.value = placeholder.localIdentifier
             }
         } catch {
             if result.value != nil { try recordPlaceholder(nil) }
@@ -302,7 +313,45 @@ enum PhotoLibrary {
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {
             throw PhotoLibraryError.inaccessibleAssets
         }
-        return DeferredEditingInput(value: try await DeferredPhotoEditingRequest.input(for: asset))
+        return DeferredEditingInput(value: try await DeferredPhotoEditingRequest.input(for: asset) { _ in true })
+    }
+
+    static func writeRenderedStill(_ imageData: Data, to output: PHContentEditingOutput) throws {
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
+              output.supportedRenderedContentTypes.contains(type) else { throw PhotoLibraryError.saveFailed }
+        let url = try output.renderedContentURL(for: type)
+        try imageData.write(to: url, options: .atomic)
+    }
+
+    static func captureAdjustment(_ recipe: CaptureRecipe) throws -> PHAdjustmentData {
+        let bytes = try JSONEncoder().encode(recipe)
+        guard bytes.count <= 1024 * 1024 else { throw PhotoEditError.render }
+        return PHAdjustmentData(formatIdentifier: "com.justshoot.film",
+            formatVersion: recipe.filmResource == nil ? "1" : "2", data: bytes)
+    }
+
+    static func applyInitialLiveLook(id: String, capture: CaptureRecipe, lut: CubeLUT, renderedStill: Data) async throws {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+              asset.mediaSubtypes.contains(.photoLive) else { throw PhotoEditError.unavailable }
+        let input = try await DeferredPhotoEditingRequest.input(for: asset) { _ in true }
+        // A prior transaction can succeed immediately before journal checkpointing.
+        if input.adjustmentData != nil { return }
+        let output = PHContentEditingOutput(contentEditingInput: input)
+        let grade = PhotoCaptureGrade(lut: lut, resource: capture.filmResource, profile: capture.profile,
+            gain: capture.frozenChromaticGain ?? capture.profile.effectiveChromatic.responseGain(sceneCCT: capture.chromaticSceneCCT),
+            seed: capture.grainSeed)
+        let render = try PhotoEditRender(capture.editorBaseline, films: [], captureGrade: grade)
+        try await PhotoEditSession.writeLive(input: input, render: render, output: output)
+        // The Live editing context authors the paired motion. Install the same
+        // full-resolution still encoded by the shutter renderer on its PhotoKit output.
+        try writeRenderedStill(renderedStill, to: output)
+        output.adjustmentData = try captureAdjustment(capture)
+        try Task.checkCancellation()
+        let result = Box(output)
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest(for: asset).contentEditingOutput = result.value
+        }
     }
 
     static func saveDeferredAdjustment(imageData: Data, id: String, recipe: CaptureRecipe,
@@ -310,14 +359,11 @@ enum PhotoLibrary {
         let input: PHContentEditingInput
         if let preparedInput { input = preparedInput.value }
         else { input = try await prepareDeferredAdjustment(id: id).value }
+        // A previous submission or another editor can finish before journal recovery.
+        if input.adjustmentData != nil { return }
         let output = PHContentEditingOutput(contentEditingInput: input)
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
-              let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
-              output.supportedRenderedContentTypes.contains(type) else { throw PhotoLibraryError.saveFailed }
-        let url = try output.renderedContentURL(for: type)
-        try imageData.write(to: url, options: .atomic)
-        output.adjustmentData = PHAdjustmentData(formatIdentifier: "com.justshoot.film", formatVersion: "1",
-            data: try JSONEncoder().encode(recipe))
+        try writeRenderedStill(imageData, to: output)
+        output.adjustmentData = try captureAdjustment(recipe)
         let editingOutput = Box(output)
         let albumID = try? await ensureAlbumIdentifier()
         let albumMissing = Box(false)

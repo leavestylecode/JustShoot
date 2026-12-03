@@ -5,6 +5,17 @@ enum PhotoEditCurve: Codable, Hashable, Sendable {
     case preset(CurvePreset)
     case custom(CustomFilmCurve)
 
+    // Catalog metadata can change while the photographed control points stay identical.
+    func hasSameVersion(as other: Self) -> Bool {
+        switch (self, other) {
+        case let (.preset(lhs), .preset(rhs)): lhs == rhs
+        case let (.custom(lhs), .custom(rhs)):
+            lhs.id == rhs.id && lhs.masterPoints == rhs.masterPoints && lhs.redPoints == rhs.redPoints &&
+                lhs.greenPoints == rhs.greenPoints && lhs.bluePoints == rhs.bluePoints
+        default: false
+        }
+    }
+
     var resolved: FilmCurve {
         switch self {
         case .preset(let preset): .builtIn(preset)
@@ -43,22 +54,22 @@ struct PhotoAdjustmentScale: Equatable {
         switch kind {
         case .exposure: extended = stored > 1 || recipe.extendedScales.contains(kind)
         case .tint: extended = stored > 30 || recipe.extendedScales.contains(kind)
-        case .temperature: extended = false
+        case .temperature: extended = recipe.extendedScales.contains(.temperature)
         }
     }
 
     // Equal shifts in reciprocal megakelvin give comparable warm and cool changes.
     private static let neutralKelvin = 6500.0
     private static let neutralMired = 1_000_000 / neutralKelvin
-    static func temperatureOffset(at level: Double) -> Double {
-        1_000_000 / (neutralMired - level * 0.2) - neutralKelvin
+    static func temperatureOffset(at level: Double, extended: Bool = false) -> Double {
+        1_000_000 / (neutralMired - level * (extended ? 0.25 : 0.2)) - neutralKelvin
     }
 
     func physicalValue(at level: Double) -> Double {
         let level = min(100, max(-100, level))
         switch kind {
         case .exposure: return level / 100 * (extended ? 3 : 1)
-        case .temperature: return Self.temperatureOffset(at: level)
+        case .temperature: return Self.temperatureOffset(at: level, extended: extended)
         // Core Image's target-neutral tint is green-positive. The dial is magenta-positive.
         case .tint: return -level / 100 * (extended ? 100 : 30)
         }
@@ -68,7 +79,7 @@ struct PhotoAdjustmentScale: Equatable {
         let level: Double
         switch kind {
         case .exposure: level = physical / (extended ? 3 : 1) * 100
-        case .temperature: level = (Self.neutralMired - 1_000_000 / (Self.neutralKelvin + physical)) / 0.2
+        case .temperature: level = (Self.neutralMired - 1_000_000 / (Self.neutralKelvin + physical)) / (extended ? 0.25 : 0.2)
         case .tint: level = -physical / (extended ? 100 : 30) * 100
         }
         return min(100, max(-100, level))
@@ -82,9 +93,10 @@ struct PhotoAdjustmentScale: Equatable {
 }
 
 struct PhotoEditRecipe: Codable, Hashable, Sendable {
+    static let defaultIntensity = 1.0
     var useCameraOriginal = false
     var filmID: String?
-    var intensity = 1.0
+    var intensity = Self.defaultIntensity
     var curve = PhotoEditCurve.preset(.none)
     var crop = PhotoEditCrop()
     // Saved hue rotations remain part of the render when reopening an older edit.
@@ -97,6 +109,30 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     // Preserve the dial calibration when a historical grade exceeds the ordinary editing range.
     var extendedScales: Set<PhotoEditAdjustment> = []
     var disabledAdjustments: Set<PhotoEditAdjustment> = []
+
+    mutating func selectFilm(_ id: String, saved: Self, capture: Self?, hasCameraOriginal: Bool) {
+        filmID = id
+        if id == saved.filmID {
+            intensity = saved.intensity
+            useCameraOriginal = saved.useCameraOriginal
+        } else {
+            intensity = capture?.intensity ?? Self.defaultIntensity
+            useCameraOriginal = hasCameraOriginal
+        }
+    }
+
+    func matchesEdits(in other: Self, cropSize: CGSize? = nil) -> Bool {
+        guard curve.hasSameVersion(as: other.curve), crop.matchesFraming(of: other.crop, in: cropSize) else { return false }
+        var comparable = self
+        comparable.curve = other.curve
+        comparable.crop = other.crop
+        return comparable == other
+    }
+
+    func usesSameCaptureLUT(as other: Self) -> Bool {
+        filmID == other.filmID && curve == other.curve &&
+            temperatureOffset == other.temperatureOffset && tint == other.tint
+    }
 
     /// The switches retain their dial values in Photos, while the renderer sees only active edits.
     var appliedRecipe: Self {
@@ -129,16 +165,51 @@ extension PhotoEditRecipe {
     }
 }
 
+extension CaptureRecipe {
+    var editorBaseline: PhotoEditRecipe {
+        var draft = PhotoEditRecipe(useCameraOriginal: true, filmID: PhotoFilmLook(capture: self).customID?.uuidString ?? filterName,
+                                    intensity: Double(resolvedLUTIntensity), curve: curve ?? .preset(.none))
+        if let colorAdjustment {
+            draft.temperatureOffset = Double(colorAdjustment.temperature - colorAdjustment.reference.temperature)
+            draft.tint = Double(colorAdjustment.reference.tint - colorAdjustment.tint)
+        }
+        draft.extendedScales.insert(.temperature)
+        return draft
+    }
+}
+
+/// The prepared table has the same WB and curve composition as the shutter.
+/// Independent post-exposure and framing operations remain outside that table.
+struct PhotoCaptureGrade: Sendable {
+    let lut: CubeLUT
+    let resource: PhotoFilmResource?
+    let profile: FilmRenderProfile
+    let gain: SIMD3<Float>
+    let seed: UInt32
+    var photoTime: Double? = nil
+
+    var stillSeed: UInt32 {
+        photoTime.map { FilmGrainRenderer.temporalSeed(base: seed, seconds: $0) } ?? seed
+    }
+}
+
 /// Both the working preview and PhotoKit output apply the same graph at their own resolution.
 struct PhotoEditRender: Sendable {
     private static let linearSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
     let recipe: PhotoEditRecipe
     let lut: CubeLUT?
     private let curveData: Data?
+    let captureGrade: PhotoCaptureGrade?
 
-    init(_ recipe: PhotoEditRecipe, films: [FilmSource], restoredLUT: CubeLUT? = nil, reusing previous: Self? = nil) throws {
+    init(_ recipe: PhotoEditRecipe, films: [FilmSource], restoredLUT: CubeLUT? = nil, reusing previous: Self? = nil, captureGrade: PhotoCaptureGrade? = nil) throws {
         guard recipe.isValid else { throw PhotoEditError.render }
         self.recipe = recipe.appliedRecipe
+        self.captureGrade = captureGrade
+        if let captureGrade {
+            lut = captureGrade.lut
+            curveData = nil
+            return
+        }
         if let previous, previous.recipe.filmID == recipe.filmID {
             lut = previous.lut
         } else if let restoredLUT {
@@ -158,7 +229,7 @@ struct PhotoEditRender: Sendable {
     }
 
     var hasColorEdits: Bool {
-        recipe.legacyExposure != 0 || recipe.exposure != 0 || recipe.temperatureOffset != 0 ||
+        captureGrade != nil || recipe.legacyExposure != 0 || recipe.exposure != 0 || recipe.temperatureOffset != 0 ||
             recipe.tint != 0 || recipe.hue != 0 || (lut != nil && recipe.intensity != 0) || curveData != nil
     }
 
@@ -166,7 +237,7 @@ struct PhotoEditRender: Sendable {
         try framed(graded(input, lutFilter: lutFilter))
     }
 
-    func graded(_ input: CIImage, lutFilter: FilmImagePipeline.LUTFilter? = nil) throws -> CIImage {
+    func graded(_ input: CIImage, lutFilter: FilmImagePipeline.LUTFilter? = nil, grainSeed: UInt32? = nil) throws -> CIImage {
         var image = input
         if recipe.legacyExposure != 0 {
             image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: recipe.legacyExposure])
@@ -178,6 +249,14 @@ struct PhotoEditRender: Sendable {
                   let adjusted = linear.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: recipe.exposure])
                     .matchedToWorkingSpace(from: Self.linearSpace) else { throw PhotoEditError.render }
             image = adjusted
+        }
+        if let grade = captureGrade {
+            guard let stages = FilmImagePipeline.stages(for: image, lut: lutFilter == nil ? grade.lut : nil,
+                lutFilter: lutFilter, lutIntensity: recipe.filmID == nil ? 1 : Float(recipe.intensity),
+                chromaticGain: grade.gain, protectChromaticHighlights: grade.profile.effectiveChromatic.protectsHighlights,
+                optics: grade.profile.optics, grain: grade.profile.grain, grainSeed: grainSeed ?? grade.stillSeed)
+            else { throw PhotoEditError.render }
+            return stages.final
         }
         if recipe.temperatureOffset != 0 || recipe.tint != 0 {
             image = image.applyingFilter("CITemperatureAndTint", parameters: [
@@ -247,12 +326,13 @@ struct PhotoEditRender: Sendable {
 }
 
 enum PhotoEditError: LocalizedError {
-    case render, unavailable, changed
+    case render, unavailable, changed, unavailableFilm
 
     var errorDescription: String? {
         switch self {
         case .render: String(localized: "This photo could not be processed.")
         case .unavailable: String(localized: "This photo must finish saving to Photos before it can be edited.")
+        case .unavailableFilm: String(localized: "The film used for this photo is unavailable.")
         case .changed: String(localized: "This photo changed in Photos. Reopen the editor to use the latest version.")
         }
     }
@@ -264,7 +344,7 @@ extension PhotoEditRecipe {
             && (0...1).contains(crop.y) && (0...1).contains(intensity)
             && (-180...180).contains(hue) && (-100...100).contains(tint)
             && (-3...3).contains(exposure) && (-3...3).contains(legacyExposure)
-            && (PhotoAdjustmentScale.temperatureOffset(at: -100)...PhotoAdjustmentScale.temperatureOffset(at: 100)).contains(temperatureOffset) && (-45...45).contains(crop.straighten)
+            && (PhotoAdjustmentScale.temperatureOffset(at: -100, extended: extendedScales.contains(.temperature))...PhotoAdjustmentScale.temperatureOffset(at: 100, extended: extendedScales.contains(.temperature))).contains(temperatureOffset) && (-45...45).contains(crop.straighten)
             && (-30...30).contains(crop.verticalPerspective) && (-30...30).contains(crop.horizontalPerspective)
             && (crop.freeRatio.map { $0.isFinite && $0 > 0 } ?? true)
     }

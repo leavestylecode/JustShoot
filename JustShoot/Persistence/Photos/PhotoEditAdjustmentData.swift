@@ -9,6 +9,9 @@ extension PhotoEditSession {
 
         var baseIsOriginal: Bool? = nil
         var filmSnapshot: PhotoEditFilmSnapshot? = nil
+        var capture: CaptureRecipe? = nil
+        var editedFilm: PhotoFilmResource? = nil
+        var editedProfile: FilmRenderProfile? = nil
 
         mutating func preserveFilm(_ cube: CubeLUT, id: UUID) throws {
             guard filmSnapshot == nil else { return }
@@ -19,11 +22,11 @@ extension PhotoEditSession {
         func encoded() throws -> PHAdjustmentData {
             let payload: Data
             let version: String
-            if filmSnapshot != nil {
+            if filmSnapshot != nil || capture != nil {
                 let encoder = PropertyListEncoder()
                 encoder.outputFormat = .binary
                 payload = try encoder.encode(self)
-                version = "8"
+                version = capture == nil ? "8" : "9"
             } else {
                 payload = try JSONEncoder().encode(self)
                 if recipe.crop.usesExtendedGeometry { version = "7" }
@@ -39,20 +42,25 @@ extension PhotoEditSession {
         }
 
         static func recognizes(_ data: PHAdjustmentData) -> Bool {
-            data.formatIdentifier == PhotoEditSession.identifier && ["1", "2", "3", "4", "5", "6", "7", "8"].contains(data.formatVersion)
+            data.formatIdentifier == PhotoEditSession.identifier && ["1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(data.formatVersion)
         }
 
         static func decode(_ data: PHAdjustmentData?) -> Self? {
             guard let data, data.formatIdentifier == PhotoEditSession.identifier else { return nil }
             let decoded: Self?
             switch data.formatVersion {
-            case "8": decoded = try? PropertyListDecoder().decode(Self.self, from: data.data)
+            case "8", "9": decoded = try? PropertyListDecoder().decode(Self.self, from: data.data)
             case "1", "2", "3", "4", "5", "6", "7": decoded = try? JSONDecoder().decode(Self.self, from: data.data)
             default: return nil
             }
             guard var edit = decoded, edit.recipe.isValid,
                   !edit.recipe.useCameraOriginal || edit.hasCameraOriginal,
                   edit.filmSnapshot == nil || edit.recipe.filmID.flatMap(UUID.init(uuidString:)) != nil else { return nil }
+            if data.formatVersion == "9" {
+                guard edit.capture?.filmResource?.isValid == true, edit.recipe.useCameraOriginal,
+                      edit.hasCameraOriginal, edit.recipe.filmID == nil || (edit.editedFilm?.isValid == true && edit.editedProfile != nil)
+                else { return nil }
+            }
             if ["1", "2", "3"].contains(data.formatVersion) {
                 edit.recipe.legacyExposure = edit.recipe.exposure
                 edit.recipe.exposure = 0

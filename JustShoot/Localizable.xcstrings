@@ -4,6 +4,57 @@
     "" : {
 
     },
+    "Used in photo" : {
+      "comment" : "Short caption on the film or curve that was in use when the editor opened. Stays on that option while browsing.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Used in photo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "照片所用"
+          }
+        }
+      }
+    },
+    "Current edit" : {
+      "comment" : "Caption for a curve selected during this editing session.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current edit"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次编辑"
+          }
+        }
+      }
+    },
+    "The recorded film is unavailable on this device." : {
+      "comment" : "Status in the film picker when the saved film cannot be loaded.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The recorded film is unavailable on this device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备缺少照片所用的胶片版本。"
+          }
+        }
+      }
+    },
     "“%@” will be deleted. Existing photos are kept." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -675,7 +726,14 @@
       }
     },
     "As Shot" : {
+      "comment" : "The captured appearance of the photo.",
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As Shot"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -876,6 +934,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "海滩"
+          }
+        }
+      }
+    },
+    "Uses the photo’s captured look as the starting image." : {
+      "comment" : "VoiceOver hint for a base image option in the film picker.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses the photo’s captured look as the starting image."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从拍摄时带有胶片效果的画面继续编辑。"
+          }
+        }
+      }
+    },
+    "Uses the camera image before the capture look was applied." : {
+      "comment" : "VoiceOver hint for a base image option in the film picker.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses the camera image before the capture look was applied."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从拍摄时尚未添加胶片效果的相机原片继续编辑。"
+          }
+        }
+      }
+    },
+    "The film used for this photo is unavailable." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张照片使用的胶片暂不可用。"
           }
         }
       }
@@ -1188,7 +1290,14 @@
       }
     },
     "Camera original" : {
+      "comment" : "The camera image before the captured film look was applied.",
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera original"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2025,6 +2134,7 @@
       }
     },
     "Custom curve" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3920,7 +4030,14 @@
       }
     },
     "LUT" : {
+      "comment" : "Short label for a color lookup table.",
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LUT"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3950,6 +4067,7 @@
       }
     },
     "LUT intensity" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4021,7 +4139,6 @@
       }
     },
     "Manage Curves" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

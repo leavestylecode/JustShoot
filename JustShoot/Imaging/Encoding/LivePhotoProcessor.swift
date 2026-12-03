@@ -366,7 +366,7 @@ enum LivePhotoProcessor {
     // MARK: - 元数据构造
 
     /// QuickTime content.identifier（与静态图 MakerApple["17"] 同值，建立 Live Photo 配对）。
-    private static func contentIdentifierMetadataItem(_ identifier: String) -> AVMetadataItem {
+    static func contentIdentifierMetadataItem(_ identifier: String) -> AVMetadataItem {
         let item = AVMutableMetadataItem()
         item.key = "com.apple.quicktime.content.identifier" as NSString
         item.keySpace = AVMetadataKeySpace.quickTimeMetadata
@@ -376,7 +376,7 @@ enum LivePhotoProcessor {
     }
 
     /// still-image-time 元数据项（值本身无意义，存在即标记；时间由所在 timed group 决定）。
-    private static func stillImageTimeMetadataItem() -> AVMetadataItem {
+    static func stillImageTimeMetadataItem() -> AVMetadataItem {
         let item = AVMutableMetadataItem()
         item.key = "com.apple.quicktime.still-image-time" as NSString
         item.keySpace = AVMetadataKeySpace.quickTimeMetadata
@@ -386,7 +386,7 @@ enum LivePhotoProcessor {
     }
 
     /// still-image-time 定时元数据轨的源格式描述。
-    private static func stillImageTimeFormatDescription() -> CMFormatDescription? {
+    static func stillImageTimeFormatDescription() -> CMFormatDescription? {
         let spec: [String: Any] = [
             kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String:
                 "mdta/com.apple.quicktime.still-image-time",

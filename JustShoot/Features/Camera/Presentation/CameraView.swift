@@ -49,7 +49,7 @@ private struct ActiveCameraView: View {
     @StateObject private var coordinator: CameraCoordinator
     @ObservedObject private var capturePipeline = CapturePipeline.shared
     @State private var preparedLUT: (key: String, lut: CubeLUT, texture: PreviewLUTTexture,
-        profile: FilmRenderProfile, adjustment: ResolvedCameraColorAdjustment?)?
+        profile: FilmRenderProfile, adjustment: ResolvedCameraColorAdjustment?, resource: PhotoFilmResource)?
     @State private var lutPreparationCadence = CameraAdjustmentCadence()
     @State private var previewLUTRequests: AsyncStream<Void>.Continuation?
     @State private var entryRetryRevision: UInt64 = 0
@@ -766,6 +766,7 @@ private struct ActiveCameraView: View {
         let lutWait = cameraManager.diagnostics.span("camera_lut_prepare",
             "\(curveFields) \(colorFields) cadence_wait_ms=\(Diagnostics.milliseconds(since: requestedAt))")
         do {
+            let resource = try await PhotoFilmResources.shared.retain(requestedSource)
             let adjustedLUT = try await ColorTemperatureLUT.shared.prepare(source: requestedSource, curve: curve, adjustment: adjustment)
             let lut = try await FilmCapturePreparation.shared.prepareRendering(for: adjustedLUT)
             let texture = try await PreviewLUTTextureCache.shared.prepare(key: key, lut: lut)
@@ -773,7 +774,7 @@ private struct ActiveCameraView: View {
             let expectedKey = previewLUTKey
             guard !Task.isCancelled, id == previewLUTPreparationID,
                   key == expectedKey || (isAdjustingTemperature && preparedLUT?.key != expectedKey) else { return }
-            preparedLUT = (key, lut, texture, requestedProfile, adjustment)
+            preparedLUT = (key, lut, texture, requestedProfile, adjustment, resource)
             cameraManager.updateEntryLUT(expectedKey: expectedKey, preparedKey: key)
             cameraManager.diagnostics.event("camera_lut_ready", "dimension=\(lut.dimension) \(curveFields) \(colorFields)")
         } catch is CancellationError {
@@ -817,7 +818,7 @@ private struct ActiveCameraView: View {
             return CameraCaptureSelection(source: source, lutKey: prepared.key, lut: prepared.lut, profile: prepared.profile,
                 adjustment: prepared.adjustment, plan: plan, curve: curveLibrary.selectedCurveDefinition, curveFields: curveDiagnosticFields(selectedCurve),
                 colorFields: colorAdjustmentDiagnosticFields, lutIntensity: CameraCapturePolicy.defaultLUTIntensity,
-                hdrFormat: hdrFormat)
+                hdrFormat: hdrFormat, filmResource: prepared.resource)
         }
         await coordinator.capture(selection: selection, currentLookKey: { previewLUTKey },
             isSceneActive: { scenePhase == .active }, onAccepted: {
