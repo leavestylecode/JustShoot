@@ -7,6 +7,19 @@ import UIKit
 
 @MainActor
 final class PhotoDetailTransitionTests: XCTestCase {
+    func testPreparingShareKeepsTheShareIconFootprint() {
+        func labelSize(isPreparing: Bool) -> CGSize {
+            let host = UIHostingController(rootView: PhotoDetailView.ShareLabel(isPreparing: isPreparing)
+                .controlSize(.large))
+            return host.sizeThatFits(in: CGSize(width: 200, height: 100))
+        }
+
+        let idle = labelSize(isPreparing: false)
+        XCTAssertGreaterThan(idle.width, 0)
+        XCTAssertGreaterThan(idle.height, 0)
+        XCTAssertEqual(labelSize(isPreparing: true), idle)
+    }
+
     private func makePhoto() async throws -> Photo {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).image { context in
             UIColor.orange.setFill()

@@ -596,11 +596,24 @@ struct PhotoDetailView: View {
         }
     }
 
+    struct ShareLabel: View {
+        let isPreparing: Bool
+
+        var body: some View {
+            Image(systemName: "square.and.arrow.up")
+                .opacity(isPreparing ? 0 : 1)
+                .overlay {
+                    if isPreparing {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+        }
+    }
+
     @ViewBuilder private var bottomActions: some View {
         Button(action: { shareCurrentPhoto() }) {
-            Group {
-                if isPreparingShare { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
-            }.toolbarControlSurface(inToolbar: false)
+            ShareLabel(isPreparing: isPreparingShare)
+                .toolbarControlSurface(inToolbar: false)
         }
         .disabled(isPreparingShare || isDeleting || currentPhoto == nil)
         .accessibilityLabel("Share this photo")
