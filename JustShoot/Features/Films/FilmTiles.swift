@@ -84,7 +84,7 @@ enum FilmTileLayout {
     }
 }
 
-/// Custom tables share a color-cube cover wherever a film is shown.
+/// Custom tables share a color-swatch cover wherever a film is shown.
 struct CustomLUTTile: View {
     let lut: HomeCustomFilter
     let style: FilmTileStyle
@@ -117,27 +117,32 @@ struct CustomLUTTile: View {
     }
 
     private var coverArt: some View {
-        CustomLUTCover(symbolSize: 26)
+        CustomLUTCover()
             .clipShape(.rect(cornerRadius: style.cornerRadius))
     }
 }
 
 struct CustomLUTCover: View {
-    var symbolSize: CGFloat = 20
-
     var body: some View {
-        ZStack {
-            Color(red: 0.16, green: 0.17, blue: 0.24)
-            VStack(spacing: 2) {
-                Image(systemName: "cube")
-                    .font(.system(size: symbolSize, weight: .semibold))
-                    .foregroundStyle(.linearGradient(colors: [.mint, .cyan, .pink],
-                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+        GeometryReader { geometry in
+            let side = min(geometry.size.width, geometry.size.height)
+            VStack(spacing: side * 0.04) {
+                Image(systemName: "swatchpalette.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(Color(red: 1.00, green: 0.57, blue: 0.44),
+                                     Color(red: 1.00, green: 0.81, blue: 0.45),
+                                     Color(red: 0.42, green: 0.84, blue: 0.78))
+                    .font(.system(size: side * 0.46, weight: .medium))
                 Text("LUT")
-                    .font(.system(size: symbolSize * 0.48, weight: .bold, design: .monospaced))
+                    .font(.system(size: side * 0.16, weight: .bold, design: .monospaced))
+                    .tracking(side * 0.02)
                     .foregroundStyle(.white)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(LinearGradient(colors: [Color(red: 0.16, green: 0.23, blue: 0.26),
+                                            Color(red: 0.08, green: 0.12, blue: 0.15)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
         .accessibilityHidden(true)
     }
 }

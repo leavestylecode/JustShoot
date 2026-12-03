@@ -76,7 +76,7 @@ struct PhotoEditFilmStrip: View {
             PhotoEditPresetStrip(selectedID: selected) { width in
                 if let photoFilm {
                     PhotoEditPresetButton(title: photoFilm.name, width: width, selected: selected == photoFilm.id,
-                                          caption: "Used in photo") {
+                                          caption: "Used") {
                         choose(photoFilm.id)
                     } preview: {
                         if let source = photoFilm.source { FilmSourceCoverThumbnail(source: source) }
@@ -86,7 +86,7 @@ struct PhotoEditFilmStrip: View {
                 }
                 ForEach(bases) { option in
                     PhotoEditPresetButton(title: String(localized: option.title), width: width, selected: option.isSelected(in: recipe),
-                                          caption: option.isSelected(in: saved) ? "Used in photo" : nil) {
+                                          caption: option.isSelected(in: saved) ? "Used" : nil) {
                         option.apply(to: &recipe)
                     } preview: {
                         RoundedRectangle(cornerRadius: 8).fill(.quaternary)
@@ -98,7 +98,7 @@ struct PhotoEditFilmStrip: View {
                 ForEach(films) { film in
                     let title = if case .preset(let preset) = film { preset.tileTitle } else { film.displayName }
                     PhotoEditPresetButton(title: title, width: width, selected: selected == film.id,
-                                          caption: saved.filmID == film.id ? "Used in photo" : nil) {
+                                          caption: saved.filmID == film.id ? "Used" : nil) {
                         choose(film.id)
                     } preview: { FilmSourceCoverThumbnail(source: film) }
                     .id(film.id)

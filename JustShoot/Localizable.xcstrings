@@ -4,13 +4,13 @@
     "" : {
 
     },
-    "Used in photo" : {
+    "Used" : {
       "comment" : "Short caption on the film or curve that was in use when the editor opened. Stays on that option while browsing.",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Used in photo"
+            "value" : "Used"
           }
         },
         "zh-Hans" : {

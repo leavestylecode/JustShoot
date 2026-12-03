@@ -26,7 +26,7 @@ struct PhotoEditCurveStrip: View {
         let options = Options(photo: photo, selected: selection, entries: entries)
         PhotoEditPresetStrip(selectedID: options.selectedID) { width in
             if options.photoID == Options.photo {
-                snapshotCard(photo, width: width, selected: options.selectedID == Options.photo, caption: "Used in photo")
+                snapshotCard(photo, width: width, selected: options.selectedID == Options.photo, caption: "Used")
                     .id(Options.photo)
             }
             // The curve manager can hide or revise a curve while its preview is active.
@@ -36,7 +36,7 @@ struct PhotoEditCurveStrip: View {
             }
             ForEach(entries) { entry in
                 PhotoEditPresetButton(title: entry.displayName, width: width, selected: options.selectedID == entry.id,
-                                      caption: options.photoID == entry.id ? "Used in photo" : nil) {
+                                      caption: options.photoID == entry.id ? "Used" : nil) {
                     selection = entry.editCurve
                 } preview: {
                     if let data = library.previewData(for: entry) {
