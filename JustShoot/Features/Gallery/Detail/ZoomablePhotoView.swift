@@ -26,6 +26,8 @@ struct ZoomablePhotoView: UIViewRepresentable {
     let dismisser: DragDismissController
 
     var editing = false
+    var animatesImageChanges = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -43,6 +45,13 @@ struct ZoomablePhotoView: UIViewRepresentable {
         if let iv = context.coordinator.imageView, iv.image !== image {
             // 同源 thumb→preview 升清：直接换 UIImageView 的图，aspect 一致时 updateNaturalSize
             // 不重排、保留 zoom（从软到锐零位移）；aspect 变才重排。
+            if animatesImageChanges && !reduceMotion {
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.45
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                iv.layer.add(fade, forKey: kCATransition)
+            }
             iv.image = image
             view.updateNaturalSize(image.size)
         }

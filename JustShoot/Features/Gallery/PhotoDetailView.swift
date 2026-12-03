@@ -100,11 +100,13 @@ struct PhotoDetailView: View {
     private let galleryExpansion: GalleryPhotoExpansion?
     private let initialPhotoID: UUID
     private let initialImage: UIImage?
+    private let resolvedCapture: Photo?
+    private let retryCapture: (() -> Void)?
+    private let captureID: UUID?
     private let onSelectionChanged: (UUID) -> Void
     private let onClose: (() -> Void)?
 
     @State private var catalog: PhotoGalleryCatalog
-    private var photos: [Photo] { catalog.photos }
     /// The pager, strip and return tile follow the same identity across deletions.
     @State private var currentPhotoID: UUID?
     /// 屏幕长边（点）× scale = 高分预览解码尺寸。@State + 一次性 init 避免每次 body re-eval 都
@@ -142,9 +144,13 @@ struct PhotoDetailView: View {
     }
 
     init(photoID: UUID, catalog: PhotoGalleryCatalog, initialImage: UIImage?, galleryExpansion: GalleryPhotoExpansion?,
+         resolvedCapture: Photo? = nil, retryCapture: (() -> Void)? = nil,
          onSelectionChanged: @escaping (UUID) -> Void, onClose: (() -> Void)?) {
         self.initialPhotoID = photoID
         self.initialImage = initialImage
+        self.resolvedCapture = resolvedCapture
+        self.retryCapture = retryCapture
+        self.captureID = resolvedCapture.flatMap { $0.isDeleted ? nil : $0.id } ?? catalog.pending?.id
         self.onSelectionChanged = onSelectionChanged
         self.onClose = onClose
         self.galleryExpansion = galleryExpansion
@@ -169,10 +175,15 @@ struct PhotoDetailView: View {
         return photo
     }
 
+    private var currentPending: CapturePreview? {
+        guard let pending = catalog.pending, pending.id == currentPhotoID else { return nil }
+        return pending
+    }
+
     private var visiblePreviewIDs: Set<UUID> {
         guard isVisible, !motion.scrubbing, galleryExpansion?.phase != .opening, let currentPhotoID else { return [] }
         if limitsPreviewsToCurrent { return [currentPhotoID] }
-        let range = PhotoDetailImagePolicy.previewRange(count: photos.count, currentIndex: currentIndex)
+        let range = PhotoDetailImagePolicy.previewRange(count: catalog.ids.count, currentIndex: currentIndex)
         return Set(catalog.ids[range])
     }
 
@@ -192,9 +203,18 @@ struct PhotoDetailView: View {
         .onAppear {
             isVisible = true
             Diagnostics.emit("photo_detail_open", id: currentPhotoID?.uuidString ?? "photo-detail",
-                fields: "count=\(photos.count)")
+                fields: "count=\(catalog.ids.count)")
             dismisser.onDismiss = escape
             if galleryExpansion == nil { reconcilePhotos() }
+            schedulePreheat()
+        }
+        .onChange(of: resolvedCapture?.persistentModelID, initial: true) { _, _ in
+            guard let pending = catalog.pending, let photo = resolvedCapture, !photo.isDeleted else { return }
+            var rows = catalog.photos.filter { !$0.isDeleted && $0.id != photo.id }
+            let index = rows.firstIndex { $0.timestamp > photo.timestamp } ?? rows.endIndex
+            rows.insert(photo, at: index)
+            catalog = PhotoGalleryCatalog(rows)
+            if currentPhotoID == pending.id { currentPhotoID = photo.id }
             schedulePreheat()
         }
         .onChange(of: currentPhotoID) { _, _ in
@@ -235,8 +255,15 @@ struct PhotoDetailView: View {
         .task(id: reconciliationVersion, priority: .utility) {
             guard reconciliationVersion > 0 else { return }
             do {
-                let indexed = try await Self.indexedPhotos(catalog.ids, in: modelContext.container)
-                if !Task.isCancelled { reconcilePhotos(indexedModels: indexed) }
+                let snapshot = catalog
+                let indexed = try await Self.indexedPhotos(snapshot.ids, in: modelContext.container)
+                if !Task.isCancelled {
+                    let removed = snapshot.items.compactMap { item -> UUID? in
+                        guard case let .saved(id, _, modelID) = item, !indexed.contains(modelID) else { return nil }
+                        return id
+                    }
+                    reconcilePhotos(removing: Set(removed))
+                }
             } catch {
                 if !Task.isCancelled { actionError = String(localized: "Photos could not be loaded. Please try again.") }
             }
@@ -276,7 +303,7 @@ struct PhotoDetailView: View {
                     .ignoresSafeArea()
                     .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
             }
-            PhotoInformationScroll(dismisser: dismisser, browsing: editor == nil, page: photoSurface,
+            PhotoInformationScroll(dismisser: dismisser, browsing: editor == nil && currentPhoto != nil, page: photoSurface,
                 information: informationContent)
                 .ignoresSafeArea()
             if let editor {
@@ -347,7 +374,7 @@ struct PhotoDetailView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 24) {
                 detailHeader
-                if currentPhoto?.isLivePhoto == true {
+                if currentPhoto?.isLivePhoto ?? currentPending?.isLivePhoto ?? false {
                     LiveBadge()
                         .allowsHitTesting(false)
                 }
@@ -375,11 +402,17 @@ struct PhotoDetailView: View {
                 detailBackButton
                 Spacer()
                 Menu {
+                    if let retryCapture, currentPending != nil {
+                        Section("Saving paused") {
+                            Button("Retry", systemImage: "arrow.clockwise", action: retryCapture)
+                        }
+                    }
                     Button(action: { shareCurrentPhoto(copying: true) }) { Label("Copy", systemImage: "doc.on.doc") }
-                        .disabled(isPreparingShare || isDeleting)
+                        .disabled(isPreparingShare || isDeleting || currentPhoto == nil)
                     Button(action: { dismisser.setInformationVisible(true) }) { Label("Photo information", systemImage: "info.circle") }
+                        .disabled(currentPhoto == nil)
                     Button(role: .destructive, action: requestDeletion) { Label("Delete", systemImage: "trash") }
-                        .disabled(isDeleting)
+                        .disabled(isDeleting || currentPhoto == nil)
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 17, weight: .semibold))
@@ -421,24 +454,32 @@ struct PhotoDetailView: View {
     private var photoSurface: some View {
         let previewIDs = visiblePreviewIDs
         return ZStack {
-            if photos.isEmpty {
+            if catalog.items.isEmpty {
                 Text("No photos").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                PhotoBrowserTrack(style: .pages, motion: motion, catalog: catalog, selection: $currentPhotoID, previewIDs: previewIDs, editingID: editor?.assetID) {
+                PhotoBrowserTrack(style: .pages, motion: motion, catalog: catalog, selection: $currentPhotoID,
+                    previewIDs: previewIDs, editingID: editor?.assetID, capturePoster: captureID == nil ? nil : initialImage) {
                     (cell: PhotoPageCell, item, selected) in
-                    let revision = PhotoEditChanges.shared[item.photo]
+                    let revision = item.photo.map { PhotoEditChanges.shared[$0] } ?? 0
+                    let isCapture = item.id == captureID
                     cell.display(PagerImage(photo: item.photo, isCurrent: selected,
                         loadsPreview: previewIDs.contains(item.id), previewMaxPixel: previewMaxPixel,
-                        dismisser: dismisser, initialImage: savedPoster?.id == item.id ? savedPoster?.image
-                            : tappedPoster?.id == item.id && tappedPoster?.revision == revision ? tappedPoster?.image
-                            : item.id == initialPhotoID && revision == 0 ? initialImage : nil,
-                        editor: selected ? editor : nil),
+                        dismisser: dismisser, initialImage: poster(for: item.id, revision: revision),
+                        editor: selected ? editor : nil, developingID: isCapture ? item.id : nil,
+                        pendingLivePhoto: isCapture && catalog.pending?.isLivePhoto == true),
                         id: item.id, revision: revision)
                 }
                 .ignoresSafeArea()
                 .opacity(galleryExpansion?.match == nil && (galleryExpansion?.expanded ?? true) ? 1 : 0)
             }
         }
+    }
+
+    private func poster(for id: UUID, revision: Int) -> UIImage? {
+        if let savedPoster, savedPoster.id == id { return savedPoster.image }
+        if id == captureID, revision == 0 { return initialImage }
+        if let tappedPoster, tappedPoster.id == id, tappedPoster.revision == revision { return tappedPoster.image }
+        return id == initialPhotoID && revision == 0 ? initialImage : nil
     }
 
     private var controlGradient: some View {
@@ -518,17 +559,17 @@ struct PhotoDetailView: View {
     /// 当前页向两侧交替展开的 Photo 列表，最多到 ±radius——预热只关心邻近页，不走整册。
     private func orderedByDistance(from index: Int, radius: Int) -> [Photo] {
         var result: [Photo] = []
-        let count = photos.count
+        let count = catalog.items.count
         let maxD = min(radius, count)
         result.reserveCapacity(min(2 * radius + 1, count))
         for d in 0...maxD {
             if d == 0 {
-                if photos.indices.contains(index) { result.append(photos[index]) }
+                if catalog.items.indices.contains(index), let photo = catalog.items[index].photo { result.append(photo) }
             } else {
                 let right = index + d
                 let left = index - d
-                if photos.indices.contains(right) { result.append(photos[right]) }
-                if photos.indices.contains(left) { result.append(photos[left]) }
+                if catalog.items.indices.contains(right), let photo = catalog.items[right].photo { result.append(photo) }
+                if catalog.items.indices.contains(left), let photo = catalog.items[left].photo { result.append(photo) }
             }
         }
         return result
@@ -545,11 +586,11 @@ struct PhotoDetailView: View {
     }()
 
     @ViewBuilder private var photoDate: some View {
-        if let photo = currentPhoto {
+        if let date = currentPhoto?.timestamp ?? currentPending?.captureDate {
             VStack(spacing: 0) {
-                Text(verbatim: Self.dateFormatter.string(from: photo.timestamp))
+                Text(verbatim: Self.dateFormatter.string(from: date))
                     .font(.subheadline.weight(.semibold))
-                Text(photo.timestamp, style: .time).font(.caption2).foregroundStyle(.secondary)
+                Text(date, style: .time).font(.caption2).foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .combine)
         }
@@ -638,21 +679,20 @@ struct PhotoDetailView: View {
 
     /// 与底层数据对账：剔除快照里已被删除 / 失效的 Photo（跨视图删除、状态恢复会留下 stale 引用，
     /// 渲染时访问其属性会崩）。保持相邻位置，整册皆空则退出。
-    private func reconcilePhotos(removing removedIDs: Set<UUID> = [], indexedModels: Set<PersistentIdentifier>? = nil) {
+    private func reconcilePhotos(removing removedIDs: Set<UUID> = []) {
         let live = catalog.items.compactMap { item -> Photo? in
-            guard !removedIDs.contains(item.id),
-                  indexedModels?.contains(item.modelID) != false,
-                  !item.photo.isDeleted, item.photo.modelContext != nil else { return nil }
-            return item.photo
+            guard case let .saved(id, photo, _) = item, !removedIDs.contains(id),
+                  !photo.isDeleted, photo.modelContext != nil else { return nil }
+            return photo
         }
-        guard !live.isEmpty else {
+        guard !live.isEmpty || catalog.pending != nil else {
             catalog = PhotoGalleryCatalog([])
             currentPhotoID = nil
             close()
             return
         }
-        guard live.count != photos.count else { return }
-        let updated = PhotoGalleryCatalog(live)
+        guard live.count != catalog.photos.count else { return }
+        let updated = PhotoGalleryCatalog(live, pending: catalog.pending)
         let selection = PhotoDetailSelectionPolicy.selection(current: currentPhotoID,
             previousIDs: catalog.ids, remainingIDs: updated.ids)
         catalog = updated

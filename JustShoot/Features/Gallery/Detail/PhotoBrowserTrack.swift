@@ -14,6 +14,7 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
     @Binding var selection: UUID?
     var previewIDs: Set<UUID> = []
     var editingID: String?
+    var capturePoster: UIImage?
     var loadsThumbnails = true
     var onThumbnailTap: ((UUID, Int, UIImage) -> Void)?
     let configure: (Cell, PhotoGalleryCatalog.Item, Bool) -> Void
@@ -61,22 +62,24 @@ struct PhotoBrowserTrack<Cell: UICollectionViewCell>: UIViewRepresentable {
         let hadSelection = view.targetIndex != nil
         view.targetIndex = index
         let styleChanged = style != view.style
-        if styleChanged || catalogChanged {
-            if catalogChanged, style != .pages, motion.scrubbing {
+        // Resolving the capture in its existing slot must keep the hosted viewport and zoom.
+        let orderChanged = catalogChanged && old.catalog.ids != catalog.ids
+        if styleChanged || orderChanged {
+            if orderChanged, style != .pages, motion.scrubbing {
                 view.isScrollEnabled = false
                 view.isScrollEnabled = true
                 motion.scrubbing = false
             }
             view.style = style
             view.needsPosition = true
-            if catalogChanged { view.reloadData() }
+            if orderChanged { view.reloadData() }
             view.setNeedsLayout()
         }
         if moved && !(style != .pages && motion.scrubbing) {
             // UIKit already positioned the pager when the user finished a swipe.
             view.position(animated: hadSelection && !catalogChanged && !motion.scrubbing && !UIAccessibility.isReduceMotionEnabled)
         }
-        guard old.loadsThumbnails != loadsThumbnails || old.editingID != editingID || edited || moved || styleChanged || catalogChanged || old.previewIDs != previewIDs else { return }
+        guard old.capturePoster !== capturePoster || old.loadsThumbnails != loadsThumbnails || old.editingID != editingID || edited || moved || styleChanged || catalogChanged || old.previewIDs != previewIDs else { return }
         if case .thumbnails = style, moved, !styleChanged, !catalogChanged, !edited, old.loadsThumbnails == loadsThumbnails {
             // UIKit lays out the continuous emphasis. Only the two changed
             // accessibility selections need reconfiguration while scrubbing.

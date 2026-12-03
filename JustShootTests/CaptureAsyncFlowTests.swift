@@ -128,7 +128,7 @@ final class CaptureAsyncFlowTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         window.frame = scene.screen.bounds
         let host = UIHostingController(rootView: NavigationStack {
-            CapturePreviewReview(preview: preview, pipeline: pipeline, onClose: {})
+            CapturePreviewReview(preview: preview, catalog: PhotoGalleryCatalog([], pending: preview), pipeline: pipeline, onClose: {})
         }.modelContainer(container).preferredColorScheme(.dark))
         window.rootViewController = host
         window.makeKeyAndVisible()

@@ -5,6 +5,16 @@ struct CapturePreview: Identifiable, Sendable {
     let id: UUID
     let filterName: String
     let image: UIImage
+    let captureDate: Date
+    let isLivePhoto: Bool
+
+    init(id: UUID, filterName: String, image: UIImage, captureDate: Date = .now, isLivePhoto: Bool = false) {
+        self.id = id
+        self.filterName = filterName
+        self.image = image
+        self.captureDate = captureDate
+        self.isLivePhoto = isLivePhoto
+    }
 }
 
 /// A bounded, disposable preview. It never enters the photo index or final-image cache.

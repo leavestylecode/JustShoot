@@ -4,11 +4,24 @@ import SwiftData
 /// Built at the query boundary. Selection, gestures and toolbar updates share this index.
 @MainActor
 final class PhotoGalleryCatalog {
-    struct Item: Identifiable {
-        let id: UUID
-        let photo: Photo
-        let modelID: PersistentIdentifier
+    enum Item: Identifiable {
+        case saved(id: UUID, photo: Photo, modelID: PersistentIdentifier)
+        case pending(CapturePreview)
+
+        var id: UUID {
+            switch self {
+            case let .saved(id, _, _): id
+            case let .pending(preview): preview.id
+            }
+        }
+
+        var photo: Photo? {
+            if case let .saved(_, photo, _) = self { return photo }
+            return nil
+        }
     }
+
+    let pending: CapturePreview?
 
     let items: [Item]
     let photos: [Photo]
@@ -16,7 +29,7 @@ final class PhotoGalleryCatalog {
     let indexByID: [UUID: Int]
     let revisions: [UUID: PhotoGridItemRevision]
 
-    init(_ rows: [Photo]) {
+    init(_ rows: [Photo], pending: CapturePreview? = nil) {
         var photos: [Photo] = [], ids: [UUID] = [], items: [Item] = []
         var indexByID: [UUID: Int] = [:], revisions: [UUID: PhotoGridItemRevision] = [:]
         photos.reserveCapacity(rows.count)
@@ -30,9 +43,18 @@ final class PhotoGalleryCatalog {
             indexByID[id] = photos.count
             photos.append(photo)
             ids.append(id)
-            items.append(Item(id: id, photo: photo, modelID: photo.persistentModelID))
+            items.append(.saved(id: id, photo: photo, modelID: photo.persistentModelID))
             revisions[id] = PhotoGridItemRevision(assetID: assetID, isLive: photo.isLivePhoto,
                 editRevision: PhotoEditChanges.shared.revision(for: assetID))
+        }
+        if let pending, indexByID[pending.id] == nil {
+            let index = photos.firstIndex { $0.timestamp > pending.captureDate } ?? items.endIndex
+            items.insert(.pending(pending), at: index)
+            ids.insert(pending.id, at: index)
+            for i in index..<ids.count { indexByID[ids[i]] = i }
+            self.pending = pending
+        } else {
+            self.pending = nil
         }
         self.photos = photos
         self.ids = ids
@@ -43,6 +65,6 @@ final class PhotoGalleryCatalog {
 
     subscript(id: UUID) -> Photo? {
         guard let index = indexByID[id] else { return nil }
-        return photos[index]
+        return items[index].photo
     }
 }

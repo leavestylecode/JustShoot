@@ -30,8 +30,7 @@ struct CaptureCompletion: Identifiable, Sendable {
     let captureDate: Date
 }
 
-/// Coarse per-capture progress for the saving UI. The provisional review shows it while
-/// the durable pipeline works, so the wait communicates motion instead of a stuck spinner.
+/// Coarse progress of each durable capture.
 enum CapturePhase: String, Sendable, Equatable {
     case preparing
     case rendering
@@ -226,7 +225,8 @@ final class CapturePipeline: ObservableObject {
             preview.end(Task.isCancelled ? "cancelled" : image == nil ? "missing" : "ok")
             guard !Task.isCancelled, let self, self.previewSource?.recipe.id == recipe.id else { return }
             guard self.isProcessing(recipe.id) || self.pendingJobIDs.contains(recipe.id), let image else { return }
-            self.lastPreview = CapturePreview(id: recipe.id, filterName: recipe.filterName, image: image)
+            self.lastPreview = CapturePreview(id: recipe.id, filterName: recipe.filterName, image: image,
+                captureDate: recipe.captureDate, isLivePhoto: recipe.plan?.capturesLivePhoto == true)
             if FilmProcessor.stageDiagnosticsEnabled {
                 _ = await CapturePreviewRenderer.image(frame: frame, lut: lut, recipe: recipe)
             }

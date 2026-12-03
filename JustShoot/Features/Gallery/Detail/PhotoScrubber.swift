@@ -32,6 +32,7 @@ final class PhotoStripCell: UICollectionViewCell {
     private(set) var photoID: UUID?
     private(set) var revision = 0
     var displayedImage: UIImage? { thumbnail.image }
+    private var hasPendingImage = false
     private var assetID: String?
     private var date: Date?
 
@@ -61,12 +62,24 @@ final class PhotoStripCell: UICollectionViewCell {
     func show(_ item: PhotoGalleryCatalog.Item, selected: Bool, loadsThumbnail: Bool = true) {
         accessibilityTraits = selected ? [.button, .selected] : .button
 
-        let photo = item.photo
+        if case let .pending(preview) = item {
+            if !hasPendingImage || photoID != preview.id {
+                endDisplay()
+                photoID = preview.id
+                date = preview.captureDate
+                accessibilityIdentifier = "gallery.thumbnail.\(preview.id.uuidString)"
+                thumbnail.image = preview.image
+                hasPendingImage = true
+            }
+            return
+        }
+        guard let photo = item.photo else { return }
         guard !photo.isDeleted else { endDisplay(); return }
         let edit = PhotoEditChanges.shared[photo]
         let asset = photo.assetLocalIdentifier
         let pixels = PhotoDetailImagePolicy.thumbnailMaxPixel
-        if item.id != photoID || revision != edit || asset != assetID {
+        if (hasPendingImage && request == nil) || item.id != photoID || revision != edit || asset != assetID {
+            let poster = hasPendingImage && item.id == photoID ? thumbnail.image : nil
             endDisplay()
             photoID = item.id
             revision = edit
@@ -81,12 +94,19 @@ final class PhotoStripCell: UICollectionViewCell {
                 thumbnail.image = ImageLoader.shared.cachedThumbnail(for: item.id, maxPixel: pixels)
                     ?? ImageLoader.shared.anyCachedThumbnail(for: item.id)
             }
+            if thumbnail.image == nil, let poster {
+                thumbnail.image = poster
+                hasPendingImage = true
+            }
         }
-        guard loadsThumbnail, thumbnail.image == nil, request == nil else { return }
+        guard loadsThumbnail, thumbnail.image == nil || hasPendingImage, request == nil else { return }
         request = Task { [weak self] in
             let result = await PhotoImage.thumbnail(for: photo, maxPixel: pixels)
             guard !Task.isCancelled else { return }
-            self?.thumbnail.image = result
+            if let result {
+                self?.thumbnail.image = result
+                self?.hasPendingImage = false
+            }
         }
     }
 
@@ -94,6 +114,7 @@ final class PhotoStripCell: UICollectionViewCell {
         request?.cancel()
         request = nil
         photoID = nil
+        hasPendingImage = false
         date = nil
         thumbnail.image = nil
     }

@@ -163,8 +163,8 @@ struct RecentPhotosBadge: View {
                 case let .saved(payload, image):
                     PhotoDetailView(photo: payload.startPhoto, allPhotos: payload.photos,
                         initialImage: image, onClose: { selectedReview = nil })
-                case let .pending(preview):
-                    CapturePreviewReview(preview: preview, onClose: { selectedReview = nil })
+                case let .pending(preview, catalog):
+                    CapturePreviewReview(preview: preview, catalog: catalog, onClose: { selectedReview = nil })
                 }
             }
         }
@@ -178,17 +178,15 @@ struct RecentPhotosBadge: View {
     @MainActor
     private func openRecentPhotos() {
         guard selectedReview == nil else { return }
-        if let preview = pendingPreview {
-            // The pending path opens instantly; without this event the cover is invisible in logs.
-            DiagnosticTrace(id: preview.id.uuidString).event("recent_photos_open_requested",
-                "pending=true has_indexed_photo=\(!photos.isEmpty)")
-            onPresentationChanged(true)
-            selectedReview = .pending(preview)
-            return
-        }
-        let trace = DiagnosticTrace(id: currentHint?.id.uuidString ?? "recent-photos")
-        trace.event("recent_photos_open_requested", "has_indexed_photo=\(!photos.isEmpty) has_hint=\(currentHint != nil)")
+        let trace = DiagnosticTrace(id: (pendingPreview?.id ?? currentHint?.id)?.uuidString ?? "recent-photos")
+        trace.event("recent_photos_open_requested", "pending=\(pendingPreview != nil) has_indexed_photo=\(!photos.isEmpty)")
         do {
+            if let preview = pendingPreview {
+                let history = try RecentPhotoPresentation.load(in: modelContext)?.photos ?? []
+                onPresentationChanged(true)
+                selectedReview = .pending(preview, PhotoGalleryCatalog(history, pending: preview))
+                return
+            }
             // CaptureCompletion is emitted after the index commit, before @Query necessarily
             // observes it. Fetch on tap so the newly displayed thumbnail opens the new photo.
             guard let payload = try RecentPhotoPresentation.load(in: modelContext) else {
@@ -227,163 +225,80 @@ struct RecentPhotosBadge: View {
 
 enum RecentPhotoReview: Identifiable {
     case saved(RecentPhotoPresentation, UIImage?)
-    case pending(CapturePreview)
+    case pending(CapturePreview, PhotoGalleryCatalog)
 
     var id: UUID {
         switch self {
         case let .saved(presentation, _): presentation.id
-        case let .pending(preview): preview.id
+        case let .pending(preview, _): preview.id
         }
     }
 }
 
-/// The provisional image stays out of Photos/SwiftData. Only its own completion
-/// can replace it, and browsing saved photos must not be interrupted by later saves.
-/// While the durable pipeline works the preview stays fully interactive (pinch zoom,
-/// pull-down dismiss); a bottom capsule reports the live stage so the wait reads as
-/// motion instead of a stuck spinner.
+/// Keep the same detail viewer mounted while the durable capture acquires its library row.
 struct CapturePreviewReview: View {
     let preview: CapturePreview
-    var slowThreshold: TimeInterval = 45
     let onClose: () -> Void
     @ObservedObject private var pipeline: CapturePipeline
     @Environment(\.modelContext) private var modelContext
-    @Query(RecentPhotoPresentation.latestDescriptor()) private var latestPhotos: [Photo]
-    @State private var saved: RecentPhotoPresentation?
-    @State private var initialImage: UIImage?
+    private let initialCatalog: PhotoGalleryCatalog
+    @State private var committed: Photo?
     @State private var reviewImage: UIImage?
-    @State private var openError: String?
     @State private var isRetrying = false
-    @State private var showsSlowNotice = false
-    @State private var dismisser = DragDismissController()
+    @State private var openError: String?
 
-    init(preview: CapturePreview, slowThreshold: TimeInterval = 45,
-         pipeline: CapturePipeline = .shared, onClose: @escaping () -> Void) {
+    init(preview: CapturePreview, catalog: PhotoGalleryCatalog, pipeline: CapturePipeline = .shared,
+         onClose: @escaping () -> Void) {
         self.preview = preview
-        self.slowThreshold = slowThreshold
-        self.pipeline = pipeline
         self.onClose = onClose
+        self.pipeline = pipeline
+        self.initialCatalog = catalog
+        _committed = State(initialValue: catalog[preview.id])
+    }
+
+    private var retryAction: (() -> Void)? {
+        guard committed == nil, !pipeline.isProcessing(preview.id), !isRetrying else { return nil }
+        return { retry() }
     }
 
     var body: some View {
-        Group {
-            if let saved {
-                PhotoDetailView(photo: saved.startPhoto, allPhotos: saved.photos,
-                    initialImage: initialImage, onClose: onClose)
-            } else {
-                ZStack {
-                    AppPageBackground(showsGradient: false)
-                    ZoomablePhotoView(image: reviewImage ?? preview.image, isCurrent: true, dismisser: dismisser)
-                        .accessibilityLabel("Photo preview")
-                    savingOverlay
-                }
-                .onAppear { dismisser.onDismiss = onClose }
-                .task(id: preview.id) {
-                    if max(preview.image.size.width, preview.image.size.height) <= CGFloat(CapturePreviewRenderer.badgePixel) {
-                        reviewImage = await pipeline.reviewImage(for: preview.id)
-                    }
-                }
-                .task(id: preview.id) { await watchSlowSave() }
-            }
-        }
-        .onReceive(pipeline.$lastCompletion, perform: loadCommittedPhoto)
-        .alert("Unable to open photos", isPresented: Binding(
-            get: { openError != nil }, set: { if !$0 { openError = nil } }
-        )) {
-            Button("OK", role: .cancel) { openError = nil }
-        } message: { Text(openError ?? "") }
+        PhotoDetailView(photoID: preview.id, catalog: initialCatalog, initialImage: reviewImage ?? preview.image,
+            galleryExpansion: nil, resolvedCapture: committed, retryCapture: retryAction,
+            onSelectionChanged: { _ in }, onClose: onClose)
+            .task(id: committed == nil) { await loadReviewImage() }
+            .onReceive(pipeline.$lastCompletion, perform: loadCommittedPhoto)
+            .alert("Unable to open photos", isPresented: Binding(
+                get: { openError != nil }, set: { if !$0 { openError = nil } }
+            )) {
+                Button("OK", role: .cancel) { openError = nil }
+            } message: { Text(openError ?? "") }
     }
 
-    @ViewBuilder
-    private var savingOverlay: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            if pipeline.isProcessing(preview.id) || isRetrying {
-                VStack(spacing: 4) {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                            .accessibilityHidden(true)
-                        phaseText.font(.footnote.weight(.medium))
-                    }
-                    if showsSlowNotice {
-                        Text("You can close this preview while saving.")
-                            .font(.footnote)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16))
-            } else {
-                HStack(spacing: 12) {
-                    Text("Saving paused")
-                    Button("Retry") {
-                        isRetrying = true
-                        Task { @MainActor in
-                            defer { isRetrying = false }
-                            loadCommittedPhoto(pipeline.lastCompletion)
-                            if saved == nil { await pipeline.retryPending() }
-                            loadCommittedPhoto(pipeline.lastCompletion)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                }
-                .font(.subheadline)
-                .foregroundStyle(.white)
-                .padding(.leading, 14)
-                .padding(.trailing, 6)
-                .padding(.vertical, 6)
-                .background(.black.opacity(0.65), in: Capsule())
-            }
-            if !latestPhotos.isEmpty {
-                Button("All Photos", systemImage: "photo.stack") { openSavedPhotos() }
-                    .buttonStyle(.bordered)
-            }
-        }
-        .padding(.bottom, 24)
+    private func loadReviewImage() async {
+        guard committed == nil,
+              max(preview.image.size.width, preview.image.size.height) <= CGFloat(CapturePreviewRenderer.badgePixel),
+              let image = await pipeline.reviewImage(for: preview.id), !Task.isCancelled else { return }
+        reviewImage = image
     }
 
-    private var phaseText: Text {
-        switch pipeline.phases[preview.id] {
-        case .preparing: Text("Preparing…")
-        case .rendering: Text("Rendering…")
-        case .saving, nil: Text("Saving…")
-        }
-    }
-
-    /// A save wedged behind a slow Photos transaction should not read as a frozen app.
-    private func watchSlowSave() async {
-        guard slowThreshold > 0 else { return }
-        do { try await Task.sleep(for: .seconds(slowThreshold)) } catch { return }
-        guard saved == nil, pipeline.isProcessing(preview.id) else { return }
-        showsSlowNotice = true
-        Diagnostics.emit("recent_photos_pending_slow", id: preview.id.uuidString,
-            fields: "threshold_s=\(Int(slowThreshold))")
-    }
-
-    private func openSavedPhotos() {
-        do {
-            saved = try RecentPhotoPresentation.load(in: modelContext)
-            initialImage = nil
-            if saved == nil { openError = String(localized: "No saved photos are available yet. Please try again.") }
-        } catch {
-            openError = String(localized: "Photos could not be loaded. Please try again.")
+    private func retry() {
+        isRetrying = true
+        Task {
+            defer { isRetrying = false }
+            loadCommittedPhoto(pipeline.lastCompletion)
+            if committed == nil { await pipeline.retryPending() }
         }
     }
 
     private func loadCommittedPhoto(_ completion: CaptureCompletion?) {
-        guard saved == nil else { return }
-        // The publisher may already hold a later capture when this cover first appears.
-        // Try the preview's durable identity as well as its matching completion's row ID.
-        let photoID = completion?.captureID == preview.id ? completion?.id : preview.id
+        guard committed == nil else { return }
+        // A later capture may already be the publisher's current value when the cover appears.
+        let id = completion.flatMap { $0.captureID == preview.id ? $0.id : nil } ?? preview.id
+        var match = FetchDescriptor<Photo>(predicate: #Predicate { $0.id == id })
+        match.fetchLimit = 1
         do {
-            saved = try RecentPhotoPresentation.load(in: modelContext, startingAt: photoID)
-            if saved != nil { initialImage = reviewImage ?? preview.image }
-            else if completion?.captureID == preview.id {
+            committed = try modelContext.fetch(match).first { !$0.isDeleted }
+            if committed == nil, completion?.captureID == preview.id {
                 openError = String(localized: "Photos could not be loaded. Please try again.")
             }
         } catch {

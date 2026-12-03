@@ -96,7 +96,7 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
         let pipeline = CapturePipeline()
         var closed = false
         let view = NavigationStack {
-            CapturePreviewReview(preview: preview, pipeline: pipeline, onClose: { closed = true })
+            CapturePreviewReview(preview: preview, catalog: PhotoGalleryCatalog(photos, pending: preview), pipeline: pipeline, onClose: { closed = true })
         }.modelContainer(container).tint(.white).preferredColorScheme(.dark)
         let window = try await host(view)
         defer { cleanUp(window: window, ids: ids) }
@@ -118,15 +118,15 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
         let preview = CapturePreview(id: UUID(), filterName: "another-film",
             image: try XCTUnwrap(UIImage(data: try XCTUnwrap(photos[1].imageData))))
         let window = try await host(NavigationStack {
-            CapturePreviewReview(preview: preview, pipeline: CapturePipeline(), onClose: {})
+            CapturePreviewReview(preview: preview, catalog: PhotoGalleryCatalog(photos, pending: preview), pipeline: CapturePipeline(), onClose: {})
         }.modelContainer(container).tint(.white).preferredColorScheme(.dark))
         defer { cleanUp(window: window, ids: ids) }
-        try await Task.sleep(for: .milliseconds(300))
-        // The pending preview owns the page: exactly its own zoomable page is mounted.
-        // (The "must not open a different photo" rule itself is covered by the
-        // RecentPhotoPresentation probe unit tests.)
-        XCTAssertEqual(viewports(in: window).count, 1,
-            "An unrelated saved photo must not replace the pending preview")
+        try await waitFor { self.viewports(in: window).contains { $0.photoID == preview.id } }
+        let strip = try XCTUnwrap(filmstrip(in: window))
+        XCTAssertEqual(strip.numberOfItems(inSection: 0), photos.count + 1)
+        XCTAssertEqual(strip.targetIndex, photos.count)
+        XCTAssertTrue((strip.cellForItem(at: IndexPath(item: photos.count, section: 0)) as? PhotoStripCell)?.displayedImage === preview.image)
+        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<Photo>()), photos.count)
         try await snapshot(window, name: "recent-preview-all-photos")
     }
 
@@ -145,7 +145,7 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
         window.overrideUserInterfaceStyle = .light
         let root = UIHostingController(rootView: Color.black.fullScreenCover(isPresented: .constant(true)) {
             PhotoReviewNavigation(onClose: {}) {
-                CapturePreviewReview(preview: preview, pipeline: CapturePipeline(), onClose: {})
+                CapturePreviewReview(preview: preview, catalog: PhotoGalleryCatalog([], pending: preview), pipeline: CapturePipeline(), onClose: {})
             }
         }
         .modifier(CameraColorScheme(scheme: .dark))
@@ -183,7 +183,7 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
     }
 
-    func testPendingPreviewStaysZoomableAndReportsSlowSave() async throws {
+    func testBrowsingAnotherPhotoIsPreservedWhenCaptureCompletes() async throws {
         let container = try container()
         let lut = try CubeLUT.parse("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1")
         let ciImage = CIImage(color: CIColor(red: 0.4, green: 0.5, blue: 0.6))
@@ -198,6 +198,7 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
         let journal = CaptureJournal(root: journalRoot)
         _ = try journal.stage(recipe: recipe, imageData: data, movieURL: nil, lut: lut,
             deferredPhoto: DeferredPhotoState(width: 48, height: 64, assetIdentifier: recipe.id.uuidString))
+        let photos = try makePhotos(in: container)
         let gate = ReviewFlowGate()
         let pipeline = CapturePipeline(journal: journal,
             finalizeDeferredPhoto: { id, _ in try await gate.wait(id) },
@@ -209,37 +210,81 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
         let preview = CapturePreview(id: recipe.id, filterName: "flow",
             image: try XCTUnwrap(UIImage(data: data)))
         let window = try await host(NavigationStack {
-            CapturePreviewReview(preview: preview, slowThreshold: 0.3, pipeline: pipeline, onClose: {})
+            CapturePreviewReview(preview: preview, catalog: PhotoGalleryCatalog(photos, pending: preview), pipeline: pipeline, onClose: {})
         }.modelContainer(container).tint(.white).preferredColorScheme(.dark))
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
+        defer { cleanUp(window: window, ids: photos.map(\.id) + [preview.id]) }
 
-        // The provisional preview must be interactive (zoom mounts) while the save is parked.
-        try await waitFor { self.viewports(in: window).count > 0 }
-        // A save parked past the threshold must surface the slow notice instead of silence.
-        // SwiftUI Text does not reliably materialize as UILabel, so assert the side effect
-        // the notice always emits alongside its text, keyed by this run's unique capture id.
-        try await waitFor {
-            let snapshot = try? await DiagnosticLogStore.shared.snapshot()
-            let text = snapshot.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            return text.contains("recent_photos_pending_slow") && text.contains(recipe.id.uuidString)
-        }
-        try await snapshot(window, name: "recent-preview-slow-save")
-
+        try await waitFor { self.viewports(in: window).contains { $0.photoID == preview.id } }
+        let strip = try XCTUnwrap(filmstrip(in: window))
+        let path = IndexPath(item: 1, section: 0)
+        strip.delegate?.collectionView?(strip, didSelectItemAt: path)
+        try await waitFor { strip.targetIndex == path.item }
         await gate.resolve(recipe.id.uuidString, with: data)
-        try await waitFor { pipeline.phases[recipe.id] == nil }
+        try await waitFor { pipeline.lastCompletion?.captureID == recipe.id }
+        XCTAssertEqual(strip.targetIndex, path.item)
+        XCTAssertEqual(strip.numberOfItems(inSection: 0), photos.count + 1)
+        XCTAssertTrue(viewports(in: window).contains { $0.photoID == photos[path.item].id })
     }
 
-    private func makePhotos(in container: ModelContainer) throws -> [Photo] {
+    func testDevelopingPhotoSharpensInTheSameZoomedViewport() async throws {
+        let container = try container()
+        let photos = try makePhotos(in: container, size: CGSize(width: 800, height: 600))
+        let final = photos[2]
+        let source = try XCTUnwrap(UIImage(data: try XCTUnwrap(final.imageData)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 32, height: 24)
+        let poster = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            source.draw(in: CGRect(origin: .zero, size: size))
+        }
+        let pending = CapturePreview(id: final.id, filterName: "film-2", image: poster, captureDate: final.timestamp)
+        let catalog = PhotoGalleryCatalog(Array(photos.prefix(2)), pending: pending)
+        func detail(resolved: Photo?) -> some View {
+            NavigationStack {
+                PhotoDetailView(photoID: pending.id, catalog: catalog, initialImage: poster, galleryExpansion: nil,
+                    resolvedCapture: resolved, onSelectionChanged: { _ in }, onClose: {})
+            }.modelContainer(container).preferredColorScheme(.dark)
+        }
+        let root = UIHostingController(rootView: detail(resolved: nil))
+        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { cleanUp(window: window, ids: photos.map(\.id)) }
+        try await waitFor { self.viewports(in: window).contains { $0.transitionImage === poster } }
+        let viewport = try XCTUnwrap(viewports(in: window).first { $0.photoID == pending.id })
+        let strip = try XCTUnwrap(filmstrip(in: window))
+        let stripFrame = strip.convert(strip.bounds, to: window)
+        try await snapshot(window, name: "detail-capture-pending")
+        viewport.setZoomScale(2, animated: false)
+        let frame = viewport.contentView.convert(viewport.contentView.bounds, to: window)
+        root.rootView = detail(resolved: final)
+        try await waitFor { (viewport.transitionImage?.cgImage?.width ?? 0) > 32 }
+        if !UIAccessibility.isReduceMotionEnabled {
+            let fade = try XCTUnwrap(viewport.contentView.layer.animation(forKey: kCATransition) as? CATransition)
+            XCTAssertEqual(fade.type, .fade)
+        }
+        XCTAssertTrue(viewports(in: window).contains { $0 === viewport })
+        XCTAssertEqual(viewport.zoomScale, 2, accuracy: 0.01)
+        XCTAssertEqual(viewport.contentView.convert(viewport.contentView.bounds, to: window), frame)
+        XCTAssertEqual(strip.convert(strip.bounds, to: window), stripFrame)
+        XCTAssertEqual(strip.targetIndex, 2)
+        viewport.setZoomScale(1, animated: false)
+        try await snapshot(window, name: "detail-capture-resolved")
+    }
+
+    private func filmstrip(in view: UIView) -> PhotoBrowserTrack<PhotoStripCell>.TrackView? {
+        if let strip = view as? PhotoBrowserTrack<PhotoStripCell>.TrackView { return strip }
+        return view.subviews.lazy.compactMap { self.filmstrip(in: $0) }.first
+    }
+
+    private func makePhotos(in container: ModelContainer, size: CGSize = CGSize(width: 600, height: 800)) throws -> [Photo] {
         let colors: [UIColor] = [.systemOrange, .systemTeal, .systemIndigo]
         let photos = try colors.enumerated().map { index, color in
-            let image = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 800)).image { context in
+            let image = UIGraphicsImageRenderer(size: size).image { context in
                 color.setFill()
-                context.fill(CGRect(x: 0, y: 0, width: 600, height: 800))
+                context.fill(CGRect(origin: .zero, size: size))
                 UIColor.white.withAlphaComponent(0.6).setFill()
-                context.cgContext.fillEllipse(in: CGRect(x: 100, y: 200, width: 400, height: 400))
+                context.cgContext.fillEllipse(in: CGRect(x: (size.width - 400) / 2, y: (size.height - 400) / 2, width: 400, height: 400))
             }
             let photo = Photo(assetLocalIdentifier: nil,
                 imageData: try XCTUnwrap(image.jpegData(compressionQuality: 0.9)),
