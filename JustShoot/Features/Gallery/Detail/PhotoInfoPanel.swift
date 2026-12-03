@@ -22,6 +22,8 @@ struct PhotoInfoPanel: View {
         var editedLook: PhotoFilmLook?
         var filename: String?
         var byteCount: Int64?
+        var originalByteCount: Int64?
+        var isEdited = false
         var hasCurrentFile = false
     }
 
@@ -121,6 +123,8 @@ struct PhotoInfoPanel: View {
             }
             if let info = try? await PhotoLibrary.currentFileInfo(id: assetID, networkAccessAllowed: requested) {
                 result.byteCount = info.bytes
+                result.originalByteCount = info.originalBytes
+                result.isEdited = info.isEdited
                 result.exif = info.exif
                 (result.captureLook, result.editedLook) = info.adjustment?.looks(asShot: asShot) ?? (asShot, nil)
                 result.hasCurrentFile = true
@@ -135,9 +139,9 @@ struct PhotoInfoPanel: View {
                 let info = data.map(ParsedExifInfo.parse) ?? .empty
                 return (info, file.assetID == nil ? file.filename(localExtension: info.fileFormat) : nil)
             }.value
-            result.byteCount = data.map { Int64($0.count) }
             result.exif = info
-            if file.assetID == nil {
+            if file.assetID == nil, photo.assetLocalIdentifier == nil {
+                result.byteCount = data.map { Int64($0.count) }
                 result.location = result.location ?? info.location
                 result.filename = localName
                 result.hasCurrentFile = data != nil
@@ -179,6 +183,7 @@ struct PhotoInfoPanel: View {
         let lens = info.lensModel ?? ""
         let dimensions = resolution(info)
         let fileSize = metadata?.byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        let originalSize = metadata?.originalByteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
         let settings = [info.iso, info.focalLength, info.exposureBias, info.aperture, info.shutterSpeed]
             .compactMap { $0 }.filter { $0 != unknown }
         // With sparse EXIF, use the next available fact alongside the file format.
@@ -219,7 +224,16 @@ struct PhotoInfoPanel: View {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 if let bodyDimensions { Text(verbatim: bodyDimensions) }
                                 Spacer(minLength: 0)
-                                if let fileSize { Text(verbatim: fileSize).multilineTextAlignment(.trailing) }
+                                if let fileSize {
+                                    if let originalSize {
+                                        Text("Edited \(fileSize) · Original \(originalSize)")
+                                            .multilineTextAlignment(.trailing)
+                                    } else if metadata?.isEdited == true {
+                                        Text("Edited \(fileSize)")
+                                    } else {
+                                        Text(verbatim: fileSize)
+                                    }
+                                }
                             }
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)

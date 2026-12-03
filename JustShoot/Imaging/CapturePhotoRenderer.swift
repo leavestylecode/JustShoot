@@ -15,6 +15,8 @@ enum CapturePhotoRenderer {
                   let imageSource = CGImageSourceCreateWithData(source as CFData, nil),
                   RawFilmRenderer.isDNG(imageSource) == plan.capturesRAW else { return nil }
         }
+        let encodingMode: PhotoEncodingPolicy.Mode = recipe.plan == nil ? .automatic :
+            .capture(grain: recipe.profile.grain, intensity: recipe.resolvedLUTIntensity)
         return FilmProcessor.shared.applyLUTPreservingMetadata(
             imageData: source, lutCacheKey: recipe.filterName, capturedLUT: lut,
             lutIntensity: recipe.resolvedLUTIntensity,
@@ -24,7 +26,7 @@ enum CapturePhotoRenderer {
             chromatic: recipe.profile.effectiveChromatic, chromaticSceneCCT: recipe.chromaticSceneCCT,
             chromaticGainOverride: recipe.frozenChromaticGain,
             outputQuality: recipe.outputQuality.map { CGFloat($0) },
-            encodingMode: recipe.plan == nil ? .automatic : .quality, location: recipe.location?.location,
+            encodingMode: encodingMode, location: recipe.location?.location,
             captureDate: recipe.captureDate, focalLengthIn35mm: recipe.metadataFocalLength,
             contentIdentifier: contentIdentifier, diagnosticCaptureID: recipe.id, trace: trace,
             cancellation: cancellation)

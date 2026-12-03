@@ -4,38 +4,11 @@ import ImageIO
 import UniformTypeIdentifiers
 import os
 
-// MARK: - 一键分享到其他 app
-//
-// 把照片的**全分辨率原始字节**（含 EXIF/GPS 元数据）写到临时文件，用文件 URL 喂给系统
-// UIActivityViewController——走文件 URL 而不是 UIImage：保留完整元数据、正确扩展名 / UTI，
-// AirDrop / 存储到「文件」/ 微信 / 邮件等都拿到原图质量（UIImage 路径会被重新编码、丢元数据、
-// 退化成低质 JPEG）。
-//
-// 取字节走 PhotoImage.exifData —— 资产照片从系统相册取原始 data（PHImageManager
-// requestImageDataAndOrientation），遗留内部照片读 blob。Live Photo 目前按静图分享：跨 app
-// 普遍不消费动图资源、且需打包双资源，从简只分享主图。
-//
-// **作为「照片」分享，而不是「文件」——用 UIActivityItemSource 声明 public.jpeg**。两版弯路：
-//   1. NSItemProvider(contentsOf:)：会注册 [public.jpeg, public.file-url, public.url] 三个类型。
-//      微信分享扩展的激活规则是字典式的「图片 ≤9 张、文件 ≤1 个」——带 public.file-url 的 item
-//      被计入「文件」桶，单张（1 个文件 ≤1）能过、**多张（N 个文件 >1）微信从面板消失**。
-//   2. 裸 NSItemProvider + registerFileRepresentation(for: .jpeg)：类型对了（只剩 public.jpeg），
-//      但 UIActivityViewController 官方支持的 activityItems 只有具体对象（String/UIImage/URL/Data）
-//      和 UIActivityItemSource——lazy 注册的裸 provider 面板能弹出、**真机上跨进程交付为空**
-//      （进程内 loadFileRepresentation 正常，是 activity 消费链路不认这种条目）。
-// 终解 = SharePhotoItem（UIActivityItemSource）：dataTypeIdentifierForActivityType 声明
-// public.jpeg（share extension 激活规则看到的 UTI，微信据此计入「图片」桶），itemForActivityType
-// 按目标返回内容——AirDrop/存储到文件给文件 URL（保留可读文件名），其余给 mappedIfSafe 的文件
-// Data（零常驻内存）。注意：一次选 >9 张时微信仍不出现——微信自己的硬上限，无解。
-//
-// **统一转成高质量 JPEG 分享（兼容性优先）**：原图是 HEIC，微信等接收方只稳定支持 JPEG/PNG。
-// 转码 q=0.95、**保留 EXIF/GPS/朝向**，对所有 app 通吃；体积略大、画质几乎无损——分享场景可接受
-// （接收方多数还会再压一遍）。原图归档质量不受影响（系统相册里仍是原始 HEIC，这里只动「分享出去
-// 的副本」）。
-//
-// 呈现方式 = 直接从最顶层 VC present，而不是包进 SwiftUI .sheet：UIActivityViewController 包进
-// .sheet 会变成「sheet 里再套一个分享面板」的双层叠床，体验割裂；直接 present 才是系统原生的
-// 底部分享面板。
+// PhotoKit supplies the current full-resolution still and its display orientation.
+// Every activity receives a JPEG. Declaring only public.jpeg keeps multi-image
+// sharing available in WeChat. A bare NSItemProvider can deliver an empty item.
+// AirDrop and Files receive a named URL; other extensions receive mapped data.
+// Live Photos share their current still frame.
 
 // MARK: - 导出临时文件
 
@@ -72,14 +45,26 @@ enum PhotoShareExporter {
         return "OOO-\(stamp)-\(photoID.uuidString.prefix(8))"
     }
 
+    /// A cancelled caller may return while ImageIO is still writing. The worker
+    /// retains the file until it finishes; dropping an unpublished file removes it.
+    private final class PreparedJPEG: Sendable {
+        let url: URL
+
+        init(in directory: URL) {
+            url = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("tmp")
+        }
+
+        deinit { try? FileManager.default.removeItem(at: url) }
+    }
+
     /// Different devices can legitimately contribute the same camera filename.
-    static func writeJPEG(_ data: Data, stem: String, into directory: URL) throws -> URL {
+    static func moveJPEG(_ file: URL, stem: String, into directory: URL) throws -> URL {
         var copy = 1
         while true {
             let name = copy == 1 ? stem : "\(stem) (\(copy))"
             let url = directory.appendingPathComponent(name).appendingPathExtension("JPG")
             do {
-                try data.write(to: url, options: .withoutOverwriting)
+                try FileManager.default.moveItem(at: file, to: url)
                 return url
             } catch CocoaError.fileWriteFileExists {
                 copy += 1
@@ -87,7 +72,7 @@ enum PhotoShareExporter {
         }
     }
 
-    /// 导出一组照片为临时文件 URL（全分辨率原图字节）。失败的单张跳过，不阻断其余。
+    /// 导出一组照片为临时文件 URL（全分辨率 JPEG）。失败的单张跳过，不阻断其余。
     @MainActor
     static func export(_ photos: [Photo]) async -> [URL] {
         guard let dir = try? ShareExportDirectory.application.create() else { return [] }
@@ -138,12 +123,13 @@ enum PhotoShareExporter {
             return nil
         }
         guard !Task.isCancelled else { return nil }
-        // 转码到主线程外——48MP HEIC→JPEG 重编码有 CPU 成本，不阻塞 UI。
-        let transcoded = await BlockingImageWork.shared.run {
-            jpegData(from: data, orientation: orientation)
-        }
+        let jpeg = PreparedJPEG(in: dir)
+        // The HEIC decoder runs at default QoS. Match it for full-size exports.
+        let written = await BlockingImageWork.shared.run({
+            writeJPEG(from: data, orientation: orientation, to: jpeg.url)
+        }, qualityOfService: .default)
         guard !Task.isCancelled else { return nil }
-        guard let jpeg = transcoded else {
+        guard written == true else {
             Log.gallery.error("share_export_transcode_failed id=\(photoID.uuidString, privacy: .public)")
             return nil
         }
@@ -153,7 +139,7 @@ enum PhotoShareExporter {
             return try await Task.detached(priority: .userInitiated) {
                 let name = currentFile.assetID == nil ? localName : currentFile.filename() ?? localName
                 let stem = shareStem(filename: name, captureDate: captureDate, photoID: photoID)
-                return try writeJPEG(jpeg, stem: stem, into: dir)
+                return try moveJPEG(jpeg.url, stem: stem, into: dir)
             }.value
         } catch {
             Log.gallery.error("share_export_write_failed id=\(photoID.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
@@ -161,27 +147,34 @@ enum PhotoShareExporter {
         }
     }
 
-    /// 把原图字节（HEIC/JPEG）转码成 JPEG，**保留全部元数据**（EXIF/TIFF/GPS/朝向经 source props 拷贝）。
-    /// ⚠️ 必须显式设 lossy quality——CGImageDestinationAddImageFromSource 跨类型会按目标默认质量重编码，
-    /// 不设质量会被压成几百 KB（与 FilmProcessor 里同一坑，见该文件 2026-06-06 注释）。
-    nonisolated private static func jpegData(from data: Data, orientation: Int32?, quality: CGFloat = 0.95) -> Data? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let original = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
-        let fileOrientation = (original?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+    /// The destination is a private, unpublished scratch file owned by this export.
+    nonisolated static func writeJPEG(from data: Data, orientation: Int32?, to url: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let fileOrientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
         let displayOrientation = orientation.flatMap { (1...8).contains($0) ? $0 : nil } ?? fileOrientation
-        if CGImageSourceGetType(src) == UTType.jpeg.identifier as CFString, fileOrientation == displayOrientation {
-            return data
+        let jpeg = UTType.jpeg.identifier as CFString
+        if CGImageSourceGetType(source) == jpeg {
+            if fileOrientation == displayOrientation {
+                do {
+                    try data.write(to: url)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            // Update EXIF without recompressing the JPEG's image data.
+            if let destination = CGImageDestinationCreateWithURL(url as CFURL, jpeg, 1, nil),
+               CGImageDestinationCopyImageSource(destination, source,
+                    [kCGImageDestinationOrientation: displayOrientation] as CFDictionary, nil) {
+                return true
+            }
         }
-        guard let out = CFDataCreateMutable(nil, 0),
-              let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1,
-                                                          [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-        else { return nil }
-        // 单图属性同样带上 quality——destination 选项 + 单图属性双保险，确保高质量重编码。
-        let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality,
-                                      kCGImagePropertyOrientation: displayOrientation]
-        CGImageDestinationAddImageFromSource(dest, src, 0, props as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        return out as Data
+        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, jpeg, 1, nil) else { return false }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.92,
+                                        kCGImagePropertyOrientation: displayOrientation]
+        CGImageDestinationAddImageFromSource(destination, source, 0, options as CFDictionary)
+        return CGImageDestinationFinalize(destination)
     }
 }
 

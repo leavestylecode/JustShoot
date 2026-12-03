@@ -113,21 +113,38 @@ enum PhotoLibrary {
         return (try Data(contentsOf: url, options: .mappedIfSafe), input.fullSizeImageOrientation)
     }
 
+    struct CurrentFileInfo {
+        let exif: ParsedExifInfo
+        let bytes: Int64?
+        let originalBytes: Int64?
+        let isEdited: Bool
+        let adjustment: PhotoLookAdjustment?
+    }
+
     /// Read the actual current file. PHImageManager can supply a resized/re-encoded
     /// display derivative that has the right pixels but fewer EXIF fields after an edit.
-    static func currentFileInfo(id: String, networkAccessAllowed: Bool = true) async throws -> (exif: ParsedExifInfo, bytes: Int64?, adjustment: PhotoLookAdjustment?) {
+    static func currentFileInfo(id: String, networkAccessAllowed: Bool = true) async throws -> CurrentFileInfo {
         guard let asset = AssetImageLoader.shared.asset(id: id) else { throw PhotoEditError.unavailable }
-        let adjustment = OSAllocatedUnfairLock(initialState: Optional<PhotoLookAdjustment>.none)
+        let version = OSAllocatedUnfairLock(initialState: (isEdited: false, look: Optional<PhotoLookAdjustment>.none))
         let input = try await DeferredPhotoEditingRequest.input(for: asset, networkAccessAllowed: networkAccessAllowed) { data in
             let look = PhotoEditSession.lookAdjustment(data)
-            adjustment.withLock { $0 = look }
+            version.withLock { $0 = (true, look) }
             return false // Ask for current rendered EXIF even when we recognize the recipe.
         }
         guard let url = input.fullSizeImageURL, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             throw PhotoEditError.render
         }
         let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        return (ParsedExifInfo.parse(from: source), bytes.map(Int64.init), adjustment.withLock { $0 })
+        let edit = version.withLock { $0 }
+        var originalBytes: Int64?
+        if #available(iOS 27, *), edit.isEdited {
+            // Only use the still resource. A Live Photo movie or a deferred proxy
+            // has its own size; downloading an original for this label is unnecessary.
+            let photo = PHAssetResource.assetResources(for: asset).first { $0.type == .photo }
+            originalBytes = photo?.dataSize.map(Int64.init)
+        }
+        return CurrentFileInfo(exif: ParsedExifInfo.parse(from: source), bytes: bytes.map(Int64.init),
+            originalBytes: originalBytes, isEdited: edit.isEdited, adjustment: edit.look)
     }
 
     static func stillFilename(id: String) -> String? {

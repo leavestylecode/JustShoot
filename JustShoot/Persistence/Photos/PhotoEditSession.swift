@@ -349,7 +349,8 @@ actor PhotoEditSession {
                 rawRecipe: capture.raw.map { _ in RawCaptureRecipe(unifiedLUT: grade.lut) },
                 capturesHDR: capture.plan?.capturesHDR == true,
                 grain: grade.profile.grain, grainSeed: grade.stillSeed, optics: grade.profile.optics,
-                outputQuality: capture.outputQuality.map { CGFloat($0) }, encodingMode: .quality,
+                outputQuality: capture.outputQuality.map { CGFloat($0) },
+                encodingMode: .capture(grain: grade.profile.grain, intensity: Float(render.recipe.intensity)),
                 location: capture.location?.location, captureDate: capture.captureDate,
                 focalLengthIn35mm: capture.metadataFocalLength,
                 contentIdentifier: asset.mediaSubtypes.contains(.photoLive) ? capture.id.uuidString : nil, edit: render) else { throw PhotoEditError.render }
@@ -387,7 +388,10 @@ actor PhotoEditSession {
         properties[kCGImagePropertyPixelHeight as String] = Int(image.extent.height)
         let tagged = image.settingProperties(properties)
         let context = render.hasColorEdits ? FilmProcessor.shared.renderingContext() : Self.geometryContext
-        var options: [CIImageRepresentationOption: Any] = [:]
+        var options: [CIImageRepresentationOption: Any] = [
+            kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption:
+                PhotoEncodingPolicy.decision(for: .heif10).quality
+        ]
         if #available(iOS 18, *), let hdr = FilmHDRHighlights.applyingNativeGainMap(from: data, to: grade,
             orientedSourceExtent: source.extent, exifOrientation: orientation) {
             options[.hdrImage] = try render.framed(hdr)

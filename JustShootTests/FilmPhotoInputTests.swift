@@ -15,14 +15,18 @@ final class FilmPhotoInputTests: XCTestCase {
         let p3Data = try XCTUnwrap(context.jpegRepresentation(of: image, colorSpace: p3))
         let decoded = try XCTUnwrap(PhotoInputDecoder.decodeSDROnly(p3Data))
         let original = try XCTUnwrap(CIImage(data: p3Data))
-        func pixel(_ input: CIImage) -> [UInt8] {
-            var value = [UInt8](repeating: 0, count: 4)
-            context.render(input, toBitmap: &value, rowBytes: 4,
-                bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8,
-                colorSpace: FilmImagePipeline.colorSpace)
+        XCTAssertEqual(decoded.colorSpace?.name, p3.name)
+        func pixel(_ input: CIImage) -> [Float] {
+            var value = [Float](repeating: 0, count: 4)
+            context.render(input, toBitmap: &value, rowBytes: 4 * MemoryLayout<Float>.stride,
+                bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: p3)
             return value
         }
-        XCTAssertEqual(pixel(decoded), pixel(original))
+        let actual = pixel(decoded), expected = pixel(original)
+        for channel in 0..<3 {
+            XCTAssertEqual(actual[channel], expected[channel], accuracy: 1.0 / 255)
+        }
+        XCTAssertEqual(actual[3], expected[3])
     }
 
     func testHDRPhotoIsToneMappedBeforeDisplayLUTSampling() async throws {

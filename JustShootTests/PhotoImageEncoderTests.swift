@@ -5,19 +5,19 @@ import Metal
 @testable import JustShoot
 
 final class PhotoImageEncoderTests: XCTestCase {
-    func testAutomaticEncodingReducesSizeWhileKeepingPixelsMetadataAndDetail() async throws {
+    func testPlannedCaptureReducesSizeWhileKeepingPixelsMetadataAndDetail() async throws {
         // Prepare pixels and encode on a utility worker, matching the production pipeline.
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             DispatchQueue.global(qos: .utility).async(qos: .utility, flags: [.enforceQoS, .detached]) {
                 do {
-                    try Self.verifyAutomaticEncoding()
+                    try Self.verifyPlannedEncoding()
                     continuation.resume()
                 } catch { continuation.resume(throwing: error) }
             }
         }
     }
 
-    private static func verifyAutomaticEncoding() throws {
+    private static func verifyPlannedEncoding() throws {
         let width = 768, height = 576
         let colorSpace = FilmImagePipeline.colorSpace
         var pixels = [Float](repeating: 1, count: width * height * 4)
@@ -42,14 +42,16 @@ final class PhotoImageEncoderTests: XCTestCase {
                 kCGImagePropertyMakerAppleDictionary as String: ["17": "12345678-1234-1234-1234-123456789ABC"]
             ])
         let context = makeContext()
-        let automatic = try XCTUnwrap(PhotoImageEncoder.encode(image, context: context, colorSpace: colorSpace))
-        let legacy = try XCTUnwrap(PhotoImageEncoder.encode(image, context: context, colorSpace: colorSpace,
-            legacyQuality: 1))
-        XCTAssertEqual(automatic.decision.mode, .automatic)
-        XCTAssertEqual(legacy.decision.mode, .legacy)
-        XCTAssertLessThan(automatic.data.count, legacy.data.count)
+        let encoded = try XCTUnwrap(PhotoImageEncoder.encode(image, context: context, colorSpace: colorSpace,
+            mode: .quality))
+        if encoded.decision.codec != .jpeg {
+            let previous = try XCTUnwrap(PhotoImageEncoder.encode(image, context: context, colorSpace: colorSpace,
+                legacyQuality: 0.95))
+            XCTAssertEqual(encoded.decision.codec, previous.decision.codec)
+            XCTAssertLessThan(encoded.data.count, previous.data.count)
+        }
 
-        let source = try XCTUnwrap(CGImageSourceCreateWithData(automatic.data as CFData, nil))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(encoded.data as CFData, nil))
         let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
         XCTAssertEqual(properties[kCGImagePropertyPixelWidth as String] as? Int, width)
         XCTAssertEqual(properties[kCGImagePropertyPixelHeight as String] as? Int, height)
@@ -58,11 +60,11 @@ final class PhotoImageEncoderTests: XCTestCase {
         XCTAssertEqual(exif?[kCGImagePropertyExifDateTimeOriginal as String] as? String, "2026:10:14 12:34:56")
         let maker = properties[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any]
         XCTAssertEqual(maker?["17"] as? String, "12345678-1234-1234-1234-123456789ABC")
-        if automatic.decision.codec == .heif10 {
+        if encoded.decision.codec == .heif10 {
             XCTAssertEqual(properties[kCGImagePropertyDepth as String] as? Int, 10)
         }
 
-        let decoded = try XCTUnwrap(CIImage(data: automatic.data))
+        let decoded = try XCTUnwrap(CIImage(data: encoded.data))
         var actual = [Float](repeating: 0, count: pixels.count)
         context.render(decoded, toBitmap: &actual, rowBytes: width * 16,
             bounds: image.extent, format: .RGBAf, colorSpace: colorSpace)

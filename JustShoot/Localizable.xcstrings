@@ -1289,6 +1289,28 @@
         }
       }
     },
+    "Edited %@" : {
+      "comment" : "Size of the edited still in Photos.",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "成片 %@"
+          }
+        }
+      }
+    },
+    "Edited %@ · Original %@" : {
+      "comment" : "Sizes of the edited still and its camera original in Photos.",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "成片 %1$@ · 原片 %2$@"
+          }
+        }
+      }
+    },
     "Camera original" : {
       "comment" : "The camera image before the captured film look was applied.",
       "localizations" : {

@@ -59,6 +59,9 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         let id = try await PhotoLibrary.save(imageData: source, creationDate: date,
             latitude: nil, longitude: nil, altitude: nil, locationTimestamp: nil, captureID: captureID)
         deletePhotoFixtureAfterTest(id)
+        let initialInfo = try await PhotoLibrary.currentFileInfo(id: id)
+        XCTAssertFalse(initialInfo.isEdited)
+        XCTAssertNil(initialInfo.originalBytes)
         let image = CIImage(color: CIColor(red: 0.2, green: 0.7, blue: 0.3))
             .cropped(to: CGRect(x: 0, y: 0, width: 768, height: 576))
         let edited = try XCTUnwrap(PhotoImageEncoder.encode(image, context: CIContext(),
@@ -67,6 +70,19 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
             focalLength: 24, outputQuality: nil, profile: FilmPreset.fujiC200.renderProfile,
             grainSeed: 1, location: nil, lutDimension: 2, chromaticSceneCCT: nil, photoDisplayTime: nil)
         try await PhotoLibrary.saveDeferredAdjustment(imageData: edited, id: id, recipe: recipe)
+        let fileInfo = try await PhotoLibrary.currentFileInfo(id: id)
+        XCTAssertTrue(fileInfo.isEdited)
+        let currentFile = try await PhotoLibrary.currentStill(id: id)
+        XCTAssertEqual(fileInfo.bytes, Int64(currentFile.data.count))
+        if #available(iOS 27, *) {
+            let asset = try XCTUnwrap(AssetImageLoader.shared.asset(id: id))
+            let resource = try XCTUnwrap(PHAssetResource.assetResources(for: asset).first { $0.type == .photo })
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            try await PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: nil)
+            let actualSize = try XCTUnwrap(url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            XCTAssertEqual(fileInfo.originalBytes, Int64(actualSize))
+        }
         let original = await AssetImageLoader.shared.imageData(id: id, original: true)
         let current = await AssetImageLoader.shared.imageData(id: id)
         // PhotoKit may rewrite container metadata. The original's pixel content

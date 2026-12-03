@@ -358,7 +358,7 @@ final class FilmGrainTests: XCTestCase {
             let input = image([color], width: 4_032, height: 128)
             let textured = FilmGrainRenderer.applying(to: input, parameters: grain, seed: seed)
             let encoded = try XCTUnwrap(PhotoImageEncoder.encode(textured, context: context,
-                colorSpace: space, mode: .quality))
+                colorSpace: space, mode: .capture(grain: grain, intensity: 1)))
             let decoded = try XCTUnwrap(FilmImagePipeline.decodePhoto(encoded.data))
             XCTAssertEqual(decoded.extent, textured.extent)
             let before = luminance(pixels(textured)), after = luminance(pixels(decoded))
