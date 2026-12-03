@@ -13,8 +13,6 @@ final class CameraShutterButtonTests: XCTestCase {
                 canCapture: true, isPressed: false) {}
             CameraShutterButton(isCapturing: true, isPreparingFilm: false,
                 canCapture: true, isPressed: false) {}.disabled(true)
-            CameraShutterButton(isCapturing: true, isPreparingFilm: false,
-                canCapture: true, isPressed: false, showsProgress: true) {}.disabled(true)
         }.padding(24).background(.black).environment(\.colorScheme, .dark))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -25,7 +23,7 @@ final class CameraShutterButtonTests: XCTestCase {
             host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
         }
         let attachment = XCTAttachment(image: image)
-        attachment.name = "Capture feedback: ready, short capture, extended wait"
+        attachment.name = "Ready and capturing shutter buttons"
         attachment.lifetime = .keepAlways
         add(attachment)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("JustShoot-capture-wait.png")

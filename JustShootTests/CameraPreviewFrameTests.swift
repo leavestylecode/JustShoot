@@ -10,6 +10,32 @@ final class CameraPreviewFrameTests: XCTestCase {
         XCTAssertEqual(image.extent, CGRect(x: 0, y: 0, width: 3, height: 4))
     }
 
+    func testCapturePreviewPreservesTheViewfinderCropInEveryStillOrientation() throws {
+        let context = CIContext()
+        func pixels(_ image: CIImage) -> [UInt8] {
+            let width = Int(image.extent.width)
+            var bytes = [UInt8](repeating: 0, count: width * Int(image.extent.height) * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: width * 4, bounds: image.extent,
+                           format: .RGBA8, colorSpace: FilmImagePipeline.colorSpace)
+            return bytes
+        }
+        let landscape = CGSize(width: 6, height: 4)
+        let portrait = CGSize(width: 4, height: 6)
+        let sensor = try frame(rotation: 0, crop: 1, outputSize: landscape).inputImage(maximumPixel: 8)
+        let orientations: [CGImagePropertyOrientation] = [.up, .right, .down, .left]
+        for window in UInt32(0)...3 {
+            let presented = try frame(rotation: window, crop: 1, outputSize: window.isMultiple(of: 2) ? landscape : portrait)
+            for (turn, orientation) in orientations.enumerated() {
+                let capture = presented.orientedForCapture(rotationAngle: Double(turn * 90))
+                let actual = capture.inputImage(maximumPixel: 8)
+                let expected = sensor.oriented(orientation)
+                XCTAssertEqual(actual.extent.size, expected.extent.size)
+                XCTAssertEqual(pixels(actual), pixels(expected), "window=\(window) capture=\(turn)")
+            }
+            XCTAssertEqual(presented.orientedForCapture(rotationAngle: nil).rotation, window)
+        }
+    }
+
     func testAspectFillAndZoomCropKeepTheCenterOfTheRenderedFrame() throws {
         // Eight columns: red edges, green center. A square aspect-fill removes
         // the edges; extra digital zoom must remain centered within that crop.
@@ -62,7 +88,7 @@ final class CameraPreviewFrameTests: XCTestCase {
         for y in 0..<4 {
             for x in 0..<8 {
                 let offset = y * CVPixelBufferGetBytesPerRow(pixels) + x * 4
-                address[offset] = 0
+                address[offset] = UInt8(y * 40 + x * 8)
                 address[offset + 1] = (2..<6).contains(x) ? 255 : 0
                 address[offset + 2] = (2..<6).contains(x) ? 0 : 255
                 address[offset + 3] = 255

@@ -540,6 +540,8 @@ final class CameraManager: NSObject, ObservableObject {
         entryCoordinator.updateEntryLUT(expectedKey: expectedKey, preparedKey: preparedKey)
     }
     func updateEntryPipelineReady(_ ready: Bool) { entryCoordinator.updateEntryPipelineReady(ready) }
+    var isCaptureSceneActive: Bool { entryCoordinator.entrySceneIsActive }
+
     func setEntrySceneActive(_ active: Bool) { entryCoordinator.setEntrySceneActive(active) }
     func setReviewingPhotos(_ reviewing: Bool) { entryCoordinator.setReviewingPhotos(reviewing) }
     func needsPreviewRender(lutKey: String, capturedAt: TimeInterval) -> Bool {

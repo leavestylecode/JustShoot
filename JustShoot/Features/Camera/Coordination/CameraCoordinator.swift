@@ -9,6 +9,7 @@ protocol CameraCaptureControlling: AnyObject {
     var diagnostics: DiagnosticTrace { get }
     var diagnosticGeneration: UInt64 { get }
     var captureFeedbackGeneration: UInt64 { get }
+    var isCaptureSceneActive: Bool { get }
     var entryPreparation: CameraEntryPreparation { get }
     var readiness: CameraReadiness { get }
     var isCaptureAvailable: Bool { get }
@@ -63,10 +64,8 @@ struct CameraCaptureSelection {
 @MainActor
 final class CameraCoordinator: ObservableObject {
     @Published private(set) var isShutterBusy = false
-    @Published private(set) var showsCaptureProgress = false
     @Published var error: String?
     private(set) var activeShutterID: UUID?
-    private var progressTask: Task<Void, Never>?
     private let camera: any CameraCaptureControlling
     private let pipeline: any CaptureProcessing
 
@@ -87,7 +86,7 @@ final class CameraCoordinator: ObservableObject {
 
     func capture(selection: CameraCaptureSelection?, currentLookKey: () -> String,
                  previewMaxPixel: Int = CapturePreviewRenderer.badgePixel,
-                 isSceneActive: @escaping () -> Bool, onAccepted: () -> Void,
+                 onAccepted: () -> Void,
                  onWillCapture: @escaping (UUID) -> Void,
                  onExposureComplete: @escaping (UUID) -> Void = { _ in }) async {
         guard camera.entryPreparation.isRevealed, camera.readiness == .ready else {
@@ -139,11 +138,6 @@ final class CameraCoordinator: ObservableObject {
         isShutterBusy = true
         error = nil
         let attempt = Attempt(feedbackGeneration: camera.captureFeedbackGeneration)
-        progressTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            guard let self, self.activeShutterID == admission.id else { return }
-            self.showsCaptureProgress = true
-        }
         attempt.timeout = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(admission.deadline.remaining())) } catch { return }
             // The hardware commit and cancellation compete under the same admission lock.
@@ -155,7 +149,7 @@ final class CameraCoordinator: ObservableObject {
             attempt.reservation?.cancel()
             self.releaseShutter(admission.id)
             self.report(self.preparationFailure(admission, fallback: .preparationTimedOut),
-                attempt: attempt, isSceneActive: isSceneActive)
+                attempt: attempt)
         }
         var handedToCamera = false
         defer { if !handedToCamera { attempt.timeout?.cancel() } }
@@ -185,7 +179,7 @@ final class CameraCoordinator: ObservableObject {
               currentLookKey() == selection.lutKey, !admission.deadline.hasExpired() else {
             if !Task.isCancelled, currentLookKey() == selection.lutKey {
                 report(preparationFailure(admission, fallback: .unavailable),
-                    attempt: attempt, isSceneActive: isSceneActive)
+                    attempt: attempt)
             }
             cancel(captureID, admission: admission)
             return
@@ -198,7 +192,7 @@ final class CameraCoordinator: ObservableObject {
             trace.event("capture_skip", "reason=matching_preview_unavailable")
             if !attempt.expired, !Task.isCancelled, currentLookKey() == selection.lutKey {
                 report(preparationFailure(admission, fallback: .previewUnavailable),
-                    attempt: attempt, isSceneActive: isSceneActive)
+                    attempt: attempt)
             }
             cancel(captureID, admission: admission)
             return
@@ -220,15 +214,16 @@ final class CameraCoordinator: ObservableObject {
         let pipeline = self.pipeline
         camera.capture(admission: admission, live: wantsLive, hdrFormat: hdrFormat, previewFrame: frame, trace: trace,
             onWillCapture: {
-                trace.event("shutter_feedback")
                 Log.capture.info("will_capture dt_from_tap=\(Log.ms(since: tapTime))ms")
                 if self.activeShutterID == captureID,
-                   self.camera.captureFeedbackGeneration == attempt.feedbackGeneration, isSceneActive() {
+                   self.camera.captureFeedbackGeneration == attempt.feedbackGeneration, self.camera.isCaptureSceneActive {
+                    trace.event("shutter_feedback")
                     onWillCapture(captureID)
                 }
             }, onExposureComplete: {
                 onExposureComplete(captureID)
-                pipeline.preparePreview(frame, recipe: recipe, lut: selection.lut, maxPixel: previewMaxPixel)
+                let photoFrame = frame.orientedForCapture(rotationAngle: admission.rotationAngle)
+                pipeline.preparePreview(photoFrame, recipe: recipe, lut: selection.lut, maxPixel: previewMaxPixel)
                 trace.event("exposure_complete_main")
                 Log.capture.info("exposure_complete dt_from_tap=\(Log.ms(since: tapTime))ms")
             }, onShutterReady: {
@@ -249,7 +244,7 @@ final class CameraCoordinator: ObservableObject {
                     self.releaseShutter(captureID)
                     self.pipeline.cancelReservation(captureID)
                     let reported = self.camera.diagnosticGeneration == admission.sessionGeneration ? failure : .interrupted
-                    self.report(reported, attempt: attempt, isSceneActive: isSceneActive)
+                    self.report(reported, attempt: attempt)
                     return
                 case .success(let result):
                     trace.event("capture_received", "bytes=\(result.imageData.count) live=\(result.livePhotoMovieURL != nil)")
@@ -270,9 +265,9 @@ final class CameraCoordinator: ObservableObject {
         return fallback
     }
 
-    private func report(_ failure: CameraCaptureFailure, attempt: Attempt, isSceneActive: () -> Bool) {
+    private func report(_ failure: CameraCaptureFailure, attempt: Attempt) {
         guard camera.captureFeedbackGeneration == attempt.feedbackGeneration,
-              isSceneActive(), let message = failure.message else { return }
+              camera.isCaptureSceneActive, let message = failure.message else { return }
         error = message
     }
 
@@ -286,9 +281,6 @@ final class CameraCoordinator: ObservableObject {
         guard activeShutterID == id else { return }
         activeShutterID = nil
         isShutterBusy = false
-        progressTask?.cancel()
-        progressTask = nil
-        showsCaptureProgress = false
     }
 }
 

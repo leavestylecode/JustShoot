@@ -263,6 +263,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         var nativeFinished = false
         var previewDelay: TimeInterval?
         var previewImage: UIImage?
+        var stillSize: CGSize?
         var reopeningFrameAge: TimeInterval?
         func present() {
             guard let exposure else { return }
@@ -290,14 +291,22 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             }
         }, onExposureComplete: {
             exposure?.nativeExposureEnded = true
-            pipeline.preparePreview(frame, recipe: recipe, lut: lut)
+            pipeline.preparePreview(frame.orientedForCapture(rotationAngle: token.rotationAngle), recipe: recipe, lut: lut)
         }) { result in
-            if case let .failure(error) = result { XCTFail("Native shutter failed: \(error)") }
+            switch result {
+            case let .success(capture):
+                stillSize = CIImage(data: capture.imageData, options: [.applyOrientationProperty: true])?.extent.size
+            case let .failure(error):
+                XCTFail("Native shutter failed: \(error)")
+            }
             nativeFinished = true
         }
         // Sample the presentation layer while the native delivery completes independently.
         let timeout = ContinuousClock.now + .seconds(15)
         var observedFlight = false
+        var irisCoveredCenter = false
+        var irisClearedCenter = false
+        let center = CGPoint(x: viewport.width / 2 + 1, y: viewport.height / 2 + 2)
         var inputAge: TimeInterval = 0
         var presentedAge: TimeInterval = 0
         var mainGap: TimeInterval = 0
@@ -311,6 +320,13 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                 if let last = camera.previewFrames.presentedFrame?.presentedAt { presentedAge = max(presentedAge, now - last) }
             }
             latestPoll = now
+            if let iris = overlay.layer.sublayers?.last?.sublayers?.first, let visible = iris.presentation() {
+                let covered = !visible.isHidden && (iris.sublayers ?? []).contains { layer in
+                    (layer.mask as? CAShapeLayer)?.presentation()?.path?.contains(center) == true
+                }
+                if covered { irisCoveredCenter = true }
+                else if irisCoveredCenter { irisClearedCenter = true }
+            }
             if let photo = overlay.layer.sublayers?.first?.presentation(), photo.opacity > 0.8 {
                 finderCovered = finderCovered || photo.bounds.width >= viewport.width - 1
                 if photo.bounds.width > badge.width + 1, photo.bounds.width < viewport.width - 1 {
@@ -321,8 +337,14 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(12))
         }
         XCTAssertTrue(nativeFinished)
+        XCTAssertTrue(irisCoveredCenter, "The displayed shutter blades must close over the viewfinder")
+        XCTAssertTrue(irisClearedCenter, "The displayed shutter blades must reopen")
         XCTAssertTrue(observedFlight)
         XCTAssertFalse(finderCovered)
+        let still = try XCTUnwrap(stillSize)
+        let thumbnail = try XCTUnwrap(previewImage).size
+        XCTAssertEqual(thumbnail.width / thumbnail.height, still.width / still.height, accuracy: 0.02)
+        print("physical_shutter_orientation capture_deg=\(token.rotationAngle ?? -1) preview=\(thumbnail) still=\(still)")
         let delay = try XCTUnwrap(previewDelay)
         let shot = try XCTUnwrap(exposure)
         let reopeningDelay = try XCTUnwrap(shot.previewResumedAt) - shot.startedAt
@@ -490,7 +512,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             adjustment: nil, plan: .resolve(mode: .quality, deferredDelivery: camera.usesDeferredPhotoDelivery),
             curve: .preset(.matte), curveFields: "", colorFields: "", lutIntensity: CameraCapturePolicy.defaultLUTIntensity,
             filmResource: resource)
-        await coordinator.capture(selection: selection, currentLookKey: { key }, isSceneActive: { true },
+        await coordinator.capture(selection: selection, currentLookKey: { key },
             onAccepted: {}, onWillCapture: { _ in })
         let deadline = ContinuousClock.now + .seconds(90)
         while pipeline.lastCompletion == nil && coordinator.error == nil && pipeline.lastError == nil && ContinuousClock.now < deadline {
@@ -1544,7 +1566,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             while (coordinator.isShutterBusy || !camera.isReadyToCapture || !pipeline.canCapture), Date() < deadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
-            await coordinator.capture(selection: selection, currentLookKey: { key }, isSceneActive: { true },
+            await coordinator.capture(selection: selection, currentLookKey: { key },
                 onAccepted: { if let id = coordinator.activeShutterID { accepted.append(id) } }, onWillCapture: { _ in })
             XCTAssertNil(coordinator.error)
             guard accepted.count == index + 1 else { return XCTFail("Shutter was not admitted at index \(index)") }

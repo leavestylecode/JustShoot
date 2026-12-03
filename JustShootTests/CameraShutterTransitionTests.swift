@@ -65,7 +65,7 @@ final class CameraShutterTransitionTests: XCTestCase {
         let shot = ShutterExposure(id: UUID())
         let source = CGRect(x: 0, y: 40, width: 320, height: 426)
         let badge = CGRect(x: 16, y: 530, width: 46, height: 46)
-        for (mount, delivery) in [(0.0, 0.373), (0, 0.86), (0.42, 0.48)] {
+        for (mount, delivery) in [(0.0, 0.373), (0, 0.86), (0, 1.03), (0.42, 0.48)] {
             let view = ShutterTransitionView()
             func show(image: UIImage?, at time: Double) {
                 view.present(shot, image: image, viewport: source, badge: badge,
@@ -85,6 +85,19 @@ final class CameraShutterTransitionTests: XCTestCase {
             XCTAssertNil(photo.animation(forKey: "flight"))
             XCTAssertNil(photo.contents)
         }
+    }
+
+    func testLateFirstLayoutStillClosesTheIrisAfterPreviewHasResumed() throws {
+        var shot = ShutterExposure(id: UUID(), waitsForLivePreview: true)
+        shot.previewResumedAt = shot.startedAt + 0.30
+        let mounted = shot.startedAt + 0.95
+        let view = ShutterTransitionView()
+        view.present(shot, image: nil, viewport: CGRect(x: 0, y: 0, width: 320, height: 426),
+                     badge: nil, corner: 12, rotation: 0, reduceMotion: false, style: .dark, at: mounted)
+        let blade = try XCTUnwrap(view.layer.sublayers?.last?.sublayers?.first?.sublayers?.first?.mask)
+        let stroke = try XCTUnwrap(blade.animation(forKey: "path"))
+        XCTAssertEqual(blade.convertTime(stroke.beginTime, to: nil), mounted, accuracy: 0.001)
+        XCTAssertEqual(stroke.duration, ShutterIrisTiming.duration)
     }
 
     func testShutterWaitsForLivePreviewBeforeOpeningAndStartingTheFlight() throws {
@@ -280,6 +293,11 @@ final class CameraShutterTransitionTests: XCTestCase {
                      reduceMotion: false, style: .dark, at: shot.startedAt)
         let photo = try XCTUnwrap(view.layer.sublayers?.first)
         let original = try XCTUnwrap(photo.animation(forKey: "flight"))
+        let startAnimations = try XCTUnwrap((original as? CAAnimationGroup)?.animations).compactMap { $0 as? CABasicAnimation }
+        let startRotation = try XCTUnwrap(startAnimations.first { $0.keyPath == "transform.rotation.z" }?.fromValue as? CGFloat)
+        XCTAssertEqual(startRotation, .pi / 2, accuracy: 0.001)
+        let startBounds = try XCTUnwrap(startAnimations.first { $0.keyPath == "bounds" }?.fromValue as? CGRect)
+        XCTAssertEqual(startBounds.width / startBounds.height, source.height / source.width, accuracy: 0.001)
         let arrival = original.beginTime + original.duration
         let middle = original.beginTime + original.duration * 0.45
         view.layer.speed = 0

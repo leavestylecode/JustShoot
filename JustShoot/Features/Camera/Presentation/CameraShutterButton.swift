@@ -9,7 +9,6 @@ struct CameraShutterButton: View {
     let isPreparingFilm: Bool
     let canCapture: Bool
     let isPressed: Bool
-    var showsProgress: Bool = false
     let action: () -> Void
 
     private var isUnavailable: Bool { isCapturing || isPreparingFilm || !canCapture }
@@ -28,24 +27,15 @@ struct CameraShutterButton: View {
 
     var body: some View {
         Button(action: action) {
-            ZStack {
-                CameraShutterFace(diameter: 72, isPressed: isPressed)
-                    .foregroundStyle(shutterColor)
-                    .animation(.easeOut(duration: 0.16), value: shutterColor)
-                if showsProgress {
-                    ProgressView()
-                        .tint(CameraPalette.foreground(for: colorScheme))
-                        .accessibilityHidden(true)
-                        .transition(.opacity)
+            CameraShutterFace(diameter: 72, isPressed: isPressed)
+                .foregroundStyle(shutterColor)
+                .animation(.easeOut(duration: 0.16), value: shutterColor)
+                .background {
+                    if colorScheme == .light {
+                        // Keep the dark ring legible over the iPad viewfinder.
+                        Circle().fill(.white.opacity(0.9)).padding(-4)
+                    }
                 }
-            }
-            .animation(.easeOut(duration: 0.16), value: showsProgress)
-            .background {
-                if colorScheme == .light {
-                    // Keep the dark ring legible over the iPad viewfinder.
-                    Circle().fill(.white.opacity(0.9)).padding(-4)
-                }
-            }
         }
         .buttonStyle(CaptureShutterButtonStyle())
         .accessibilityLabel("Capture")

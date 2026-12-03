@@ -10,9 +10,9 @@ struct CameraPreviewFrame: @unchecked Sendable {
     let frameID: UInt64
     let capturedAt: TimeInterval
     let lutKey: String
-    let rotation: UInt32
+    private(set) var rotation: UInt32
     let crop: CGFloat
-    let outputSize: CGSize
+    private(set) var outputSize: CGSize
     let grainSeed: UInt32
     var chromaticGain = SIMD3<Float>(repeating: 1)
     var lutIntensity: Float = 1
@@ -24,6 +24,19 @@ struct CameraPreviewFrame: @unchecked Sendable {
         let aperture = CVImageBufferGetCleanRect(buffer)
         let clean = String(format: "%.1f,%.1f,%.1f,%.1f", aperture.minX, aperture.minY, aperture.width, aperture.height)
         return "input=\(CVPixelBufferGetWidth(buffer))x\(CVPixelBufferGetHeight(buffer)) output=\(Int(outputSize.width))x\(Int(outputSize.height)) rotation=\(rotation) clean_aperture=\(clean)"
+    }
+
+    /// The viewfinder follows the window. The badge and review use the still's frozen sensor rotation.
+    func orientedForCapture(rotationAngle: Double?) -> Self {
+        guard let rotationAngle, rotationAngle.isFinite else { return self }
+        let turns = Int((rotationAngle.truncatingRemainder(dividingBy: 360) / 90).rounded())
+        let captureRotation = UInt32((turns + 4) % 4)
+        var frame = self
+        if captureRotation % 2 != rotation % 2 {
+            frame.outputSize = CGSize(width: outputSize.height, height: outputSize.width)
+        }
+        frame.rotation = captureRotation
+        return frame
     }
 
     func inputImage(maximumPixel: CGFloat) -> CIImage {

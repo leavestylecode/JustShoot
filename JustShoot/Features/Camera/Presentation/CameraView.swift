@@ -533,8 +533,7 @@ private struct ActiveCameraView: View {
             isCapturing: coordinator.isShutterBusy,
             isPreparingFilm: preparedLUT?.key != previewLUTKey || !cameraManager.entryPreparation.isCurrentLookRendered,
             canCapture: capturePipeline.canCapture,
-            isPressed: shutterPressed,
-            showsProgress: coordinator.showsCaptureProgress
+            isPressed: shutterPressed
         ) {
             Task { await capturePhoto() }
         }
@@ -821,7 +820,7 @@ private struct ActiveCameraView: View {
                 hdrFormat: hdrFormat, filmResource: prepared.resource)
         }
         await coordinator.capture(selection: selection, currentLookKey: { previewLUTKey },
-            isSceneActive: { scenePhase == .active }, onAccepted: {
+            onAccepted: {
                 shutterPressed = true
                 cameraManager.hapticMedium.impactOccurred()
                 Task { @MainActor in

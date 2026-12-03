@@ -155,15 +155,14 @@ final class ShutterTransitionView: UIView {
             photo.removeAllAnimations()
             photo.contents = nil
         }
-        let opening = exposure.previewResumedAt.map {
-            max($0, irisStart + ShutterIrisTiming.closing + ShutterIrisTiming.closed)
-        }
+        let earliestOpening = irisStart + ShutterIrisTiming.closing + ShutterIrisTiming.closed
+        let opening = exposure.previewResumedAt.map { max($0, earliestOpening) }
         if newExposure || motionChanged || resized || openingTime != opening {
             openingTime = opening
             viewportMask.removeAllAnimations()
             viewportMask.frame = viewport
             viewportMask.cornerRadius = corner
-            guard irisStart <= exposure.startedAt + ShutterExposure.latestPreviewDelay else {
+            guard now < exposure.startedAt + ShutterExposure.lifetime else {
                 viewportMask.opacity = 0
                 return
             }
@@ -181,7 +180,11 @@ final class ShutterTransitionView: UIView {
                 viewportMask.opacity = 1
                 viewportMask.backgroundColor = nil
                 diaphragm.layer.frame = viewportMask.bounds
-                if let opening, exposure.waitsForLivePreview {
+                if opening == earliestOpening, now < earliestOpening {
+                    // A late layout can receive the resumed preview before its closing stroke is visible.
+                    diaphragm.layer.isHidden = false
+                    diaphragm.animate(at: irisStart, duration: ShutterIrisTiming.duration)
+                } else if let opening, exposure.waitsForLivePreview {
                     diaphragm.layer.isHidden = now >= opening + ShutterIrisTiming.opening
                     if !diaphragm.layer.isHidden {
                         diaphragm.animate(at: opening, duration: ShutterIrisTiming.opening, using: .entry)
@@ -209,12 +212,13 @@ final class ShutterTransitionView: UIView {
         let target = Destination(badge: badge, rotation: rotation)
         let retargeting = flightTarget != nil
         guard target != flightTarget || resized else { return }
+        let depart = flightStart ?? max(now, irisClear)
         if !retargeting {
-            guard now <= exposure.startedAt + ShutterExposure.latestPreviewDelay, let pixels = image?.cgImage else { return }
+            guard depart + ShutterExposure.flightDuration <= exposure.startedAt + ShutterExposure.lifetime,
+                  let pixels = image?.cgImage else { return }
             photo.contents = pixels
         }
 
-        let depart = flightStart ?? max(now, irisClear)
         flightStart = depart
         let arrival = depart + ShutterExposure.flightDuration
         let inFlight = retargeting && now > depart
@@ -231,12 +235,15 @@ final class ShutterTransitionView: UIView {
         // The frozen shot travels as a small card below center. Live content
         // remains visible even when the thumbnail arrives after the iris opens.
         let scale = min(0.38, 148 / max(source.width, source.height))
-        let card = CGSize(width: source.width * scale, height: source.height * scale)
+        // The pixels are upright in photo coordinates. Keep the card aligned with the
+        // held device while preserving the viewfinder footprint in window coordinates.
+        let sideways = abs(sin(target.rotation)) > 0.5
+        let card = CGSize(width: (sideways ? source.height : source.width) * scale,
+                          height: (sideways ? source.width : source.height) * scale)
         let origin = presentation?.position ?? CGPoint(x: source.midX, y: source.minY + source.height * 0.68)
         let initialBounds = presentation?.bounds ?? CGRect(origin: .zero, size: card)
         let initialCorner = presentation?.cornerRadius ?? max(8, corner)
-        let transform = presentation?.transform ?? CATransform3DIdentity
-        let angle = atan2(transform.m12, transform.m11)
+        let angle = presentation.map { atan2($0.transform.m12, $0.transform.m11) } ?? target.rotation
         let turn = atan2(sin(target.rotation - angle), cos(target.rotation - angle))
         let destination = CGPoint(x: target.badge.midX, y: target.badge.midY)
         let finalBounds = CGRect(origin: .zero, size: target.badge.size)
