@@ -127,10 +127,6 @@ final class FilmPresetCatalogTests: XCTestCase {
             XCTAssertEqual(swatch, details.swatch, preset.id)
 
             XCTAssertGreaterThanOrEqual(contrast(of: rgb, in: details.contentScheme), 4.5, preset.id)
-            for scheme in [ColorScheme.light, .dark] {
-                let statusColor = details.statusBarColor(in: scheme).resolve(in: EnvironmentValues())
-                XCTAssertGreaterThanOrEqual(contrast(of: statusColor, in: scheme), 4.5, preset.id)
-            }
         }
     }
 

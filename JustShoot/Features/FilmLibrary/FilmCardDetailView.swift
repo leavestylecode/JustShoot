@@ -5,9 +5,8 @@ struct FilmCardDetailView: View {
 
     let preset: FilmPreset
     @ObservedObject private var settings: FilmPageSettings
+    @State private var confirmsAddition = false
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var appScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     init(preset: FilmPreset, settings: FilmPageSettings? = nil) {
@@ -16,17 +15,8 @@ struct FilmCardDetailView: View {
     }
 
     var body: some View {
-        if #available(iOS 27.1, *) {
-            detail.toolbarVerticalBehavior(.disabled)
-        } else {
-            detail
-        }
-    }
-
-    private var detail: some View {
         let packaging = preset.coverDetails
         let coverColor = packaging.color
-        let statusColor = packaging.statusBarColor(in: appScheme)
         let scheme = packaging.contentScheme
         let shade: Color = scheme == .dark ? .black : .white
         return GeometryReader { geometry in
@@ -35,7 +25,7 @@ struct FilmCardDetailView: View {
                 : min(PageLayout.readingWidth, max(PageLayout.detailCoverWidth, geometry.size.height))
             let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 32))
                               : AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
-            let scroll = ScrollView {
+            ScrollView {
                 VStack(spacing: 64) {
                     layout {
                         cover
@@ -54,55 +44,35 @@ struct FilmCardDetailView: View {
                 .frame(maxWidth: pageWidth)
                 .frame(maxWidth: .infinity)
             }
-
-            let header = navigationHeader
-                .padding(.horizontal, Self.pageInset)
-                .frame(maxWidth: pageWidth)
-                .frame(maxWidth: .infinity)
-                .background {
-                    LinearGradient(stops: [
-                        .init(color: statusColor, location: 0.40),
-                        .init(color: coverColor.opacity(0.96), location: 0.75),
-                        .init(color: coverColor.opacity(0), location: 1)
-                    ], startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea(edges: .top)
-                }
-
-            if #available(iOS 26.0, *) {
-                scroll
-                    .safeAreaBar(edge: .top, spacing: 0) { header }
-                    .scrollEdgeEffectStyle(.soft, for: .top)
-            } else {
-                scroll.safeAreaInset(edge: .top, spacing: 0) { header }
-            }
         }
         .background {
             coverColor.overlay {
-                LinearGradient(colors: [.clear, shade.opacity(0.16)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.25),
+                    .init(color: shade.opacity(0.16), location: 1)
+                ], startPoint: .top, endPoint: .bottom)
             }
             .ignoresSafeArea()
         }
-        .environment(\.colorScheme, scheme)
-        .navigationTitle(Text(verbatim: preset.coverTitle))
-        .toolbar(.hidden, for: .navigationBar)
-    }
-
-    private var navigationHeader: some View {
-        HStack(spacing: 12) {
-            Button { dismiss() } label: {
-                NavigationBackLabel()
+        .navigationTitle(Text(verbatim: ""))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(coverColor, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(scheme, for: .navigationBar)
+        .toolbar {
+            if #available(iOS 27.1, *) {
+                ToolbarItem(placement: .topBarPinnedTrailing) { membership }
+                    .axisBehavior(.verticalPreferred)
+            } else {
+                ToolbarItem(placement: .topBarTrailing) { membership }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Back")
-
-            Text("Film Vault")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity)
-
-            membership
         }
-        .padding(.vertical, 4)
+        .alert("Add “\(preset.displayName)” to your films?", isPresented: $confirmsAddition) {
+            Button("Cancel", role: .cancel) {}
+            Button("Add") { settings.setVisible(preset, true) }
+        }
+        .matchingNavigationBackButton()
+        .environment(\.colorScheme, scheme)
     }
 
     private var cover: some View {
@@ -149,22 +119,14 @@ struct FilmCardDetailView: View {
     @ViewBuilder
     private var membership: some View {
         if settings.preferences.isVisible(.preset(preset)) {
-            Image(systemName: "checkmark")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Color.primary)
-                .frame(width: 44, height: 44)
-                .background(.primary.opacity(0.12), in: Circle())
+            Label("Added \(preset.displayName)", systemImage: "checkmark")
+                .labelStyle(.iconOnly)
                 .accessibilityLabel(Text("Added \(preset.displayName)"))
         } else {
-            Button { settings.setVisible(preset, true) } label: {
-                Image(systemName: "plus")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .cameraControlSurface()
-                    .contentShape(.circle)
+            Button("Add \(preset.displayName) to Films", systemImage: "plus") {
+                confirmsAddition = true
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Add \(preset.displayName) to Films"))
+            .labelStyle(.iconOnly)
             .accessibilityIdentifier("filmLibrary.add.\(preset.id)")
         }
     }

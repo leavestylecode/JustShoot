@@ -4,9 +4,7 @@ struct FilmCardLibraryView: View {
     @StateObject private var settings: FilmPageSettings
     private let library: FilmCardLibrary
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var gridScale = 1.0
-    @Namespace private var zoomNamespace
 
     init(settings: FilmPageSettings? = nil, library: FilmCardLibrary = .shared) {
         _settings = StateObject(wrappedValue: settings ?? .shared)
@@ -54,12 +52,7 @@ struct FilmCardLibraryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .softScrollEdges()
         .navigationDestination(for: FilmPreset.self) { preset in
-            let detail = FilmCardDetailView(preset: preset, settings: settings)
-            if reduceMotion {
-                detail.standardCameraTransition()
-            } else {
-                detail.filmZoomTransition(id: preset.id, in: zoomNamespace)
-            }
+            FilmCardDetailView(preset: preset, settings: settings)
         }
         .navigationDestination(for: FilmSource.self) { source in
             CameraView(source: source, filmSettings: settings)
@@ -86,7 +79,6 @@ struct FilmCardLibraryView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-                .filmTransitionSource(id: preset.id, in: zoomNamespace)
                 Text(verbatim: preset.tileTitle)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary)

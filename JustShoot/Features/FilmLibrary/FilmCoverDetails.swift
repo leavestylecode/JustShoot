@@ -27,20 +27,6 @@ struct FilmCoverDetails {
         let whiteContrast = 1.05 / (luminance + 0.05)
         return blackContrast >= whiteContrast ? .light : .dark
     }
-
-    /// The hidden navigation bar leaves the status icons in the app's appearance.
-    func statusBarColor(in appScheme: ColorScheme) -> Color {
-        let level = luminance
-        let target = appScheme == .dark ? min(level, 0.15) : max(level, 0.22)
-        guard target != level else { return color }
-        let endpoint: Float = appScheme == .dark ? 0 : 1
-        let amount = (target - level) / (endpoint - level)
-        var rgb = resolvedSwatch
-        rgb.linearRed += (endpoint - rgb.linearRed) * amount
-        rgb.linearGreen += (endpoint - rgb.linearGreen) * amount
-        rgb.linearBlue += (endpoint - rgb.linearBlue) * amount
-        return Color(rgb)
-    }
 }
 
 extension FilmPreset {

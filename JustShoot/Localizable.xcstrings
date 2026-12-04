@@ -396,6 +396,23 @@
         }
       }
     },
+    "Add “%@” to your films?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add “%@” to your films?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将「%@」添加到胶片列表？"
+          }
+        }
+      }
+    },
     "Add Curve" : {
       "localizations" : {
         "zh-Hans" : {
