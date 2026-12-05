@@ -19,7 +19,7 @@ struct FilmCardDetailView: View {
         let coverColor = packaging.color
         let scheme = packaging.contentScheme
         let shade: Color = scheme == .dark ? .black : .white
-        return GeometryReader { geometry in
+        let page = GeometryReader { geometry in
             let wide = PageLayout.usesLandscapeColumns(in: geometry.size, isRegular: sizeClass == .regular)
             let pageWidth = wide ? PageLayout.browseWidth
                 : min(PageLayout.readingWidth, max(PageLayout.detailCoverWidth, geometry.size.height))
@@ -56,8 +56,6 @@ struct FilmCardDetailView: View {
         }
         .navigationTitle(Text(verbatim: ""))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(coverColor, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbarColorScheme(scheme, for: .navigationBar)
         .toolbar {
             if #available(iOS 27.1, *) {
@@ -73,6 +71,14 @@ struct FilmCardDetailView: View {
         }
         .matchingNavigationBackButton()
         .environment(\.colorScheme, scheme)
+
+        if #available(iOS 26.0, *) {
+            page.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            page
+                .toolbarBackground(coverColor, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+        }
     }
 
     private var cover: some View {
