@@ -367,6 +367,13 @@ final class PhotoDetailTransitionTests: XCTestCase {
         XCTAssertTrue(cell.transitionImage === image)
         coordinator.setActive(true, in: collection)
         source.currentPhotoID = nil
+
+        coordinator.parent.isBackgrounded = true
+        coordinator.setActive(false, in: collection)
+        XCTAssertTrue(cell.transitionImage === image)
+        coordinator.parent.isBackgrounded = false
+        coordinator.setActive(true, in: collection)
+
         coordinator.setActive(false, in: collection)
         XCTAssertNil(cell.transitionImage)
     }

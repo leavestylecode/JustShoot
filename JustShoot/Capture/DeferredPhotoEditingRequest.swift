@@ -8,6 +8,14 @@ struct DeferredEditingInput: @unchecked Sendable {
 }
 
 final class DeferredPhotoEditingRequest: Sendable {
+    private static let registrationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.justshoot.photo-file-requests"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
+
     private struct State {
         var continuation: CheckedContinuation<DeferredEditingInput?, Never>?
         var requestID: PHContentEditingInputRequestID?
@@ -18,6 +26,7 @@ final class DeferredPhotoEditingRequest: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     static func input(for asset: PHAsset, networkAccessAllowed: Bool = true,
+                      timeout: Duration = .seconds(120),
                       canHandle: @escaping @Sendable (PHAdjustmentData) -> Bool = { _ in false }) async throws -> PHContentEditingInput {
         let request = Self()
         let result = await withTaskCancellationHandler {
@@ -28,27 +37,30 @@ final class DeferredPhotoEditingRequest: Sendable {
                     return true
                 }
                 guard installed else { continuation.resume(returning: nil); return }
-                let options = PHContentEditingInputRequestOptions()
-                options.isNetworkAccessAllowed = networkAccessAllowed
-                options.canHandleAdjustmentData = canHandle
-                let id = asset.requestContentEditingInput(with: options) { input, _ in
-                    request.finish(input.map(DeferredEditingInput.init))
-                }
-                let cancel = request.state.withLock {
-                    $0.requestID = id
-                    return $0.cancelled
-                }
-                if cancel { asset.cancelContentEditingInputRequest(id) }
-                let timeout = Task {
-                    do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                let deadline = Task {
+                    do { try await Task.sleep(for: timeout) } catch { return }
                     request.cancel(asset: asset)
                 }
                 let finished = request.state.withLock {
                     guard !$0.finished else { return true }
-                    $0.timeout = timeout
+                    $0.timeout = deadline
                     return false
                 }
-                if finished { timeout.cancel() }
+                if finished { deadline.cancel(); return }
+                registrationQueue.addOperation {
+                    guard !request.state.withLock({ $0.finished }) else { return }
+                    let options = PHContentEditingInputRequestOptions()
+                    options.isNetworkAccessAllowed = networkAccessAllowed
+                    options.canHandleAdjustmentData = canHandle
+                    let id = asset.requestContentEditingInput(with: options) { input, _ in
+                        request.finish(input.map(DeferredEditingInput.init))
+                    }
+                    let cancel = request.state.withLock {
+                        $0.requestID = id
+                        return $0.cancelled
+                    }
+                    if cancel { asset.cancelContentEditingInputRequest(id) }
+                }
             }
         } onCancel: { request.cancel(asset: asset) }
         try Task.checkCancellation()
@@ -81,7 +93,9 @@ final class DeferredPhotoEditingRequest: Sendable {
             return (continuation, state.requestID, timeout)
         }
         result.2?.cancel()
-        if let id = result.1 { asset.cancelContentEditingInputRequest(id) }
         result.0?.resume(returning: nil)
+        if let id = result.1 {
+            DispatchQueue.global(qos: .utility).async { asset.cancelContentEditingInputRequest(id) }
+        }
     }
 }

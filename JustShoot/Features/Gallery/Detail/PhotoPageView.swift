@@ -26,17 +26,20 @@ struct PagerImage: View {
     var developingID: UUID?
     var pendingLivePhoto = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var preview: UIImage?
     @State private var asyncThumb: UIImage?
     @State private var loadFailed = false
     @State private var loadAttempt = 0
+    @State private var isBackgrounded = false
 
     private struct LoadRequest: Hashable {
         let photoID: UUID?
         let assetID: String?
         let attempt: Int
         let loadsPreview: Bool
+        let isBackgrounded: Bool
     }
 
     /// 取图优先级（按分辨率从高到低）：
@@ -83,6 +86,7 @@ struct PagerImage: View {
                 LivePhotoPage(
                     photo: photo, photoID: id,
                     isCurrent: isCurrent && loadsPreview,
+                    isActive: !isBackgrounded,
                     fallback: displayImage,
                     targetMaxPixel: previewMaxPixel,
                     dismisser: dismisser,
@@ -94,6 +98,12 @@ struct PagerImage: View {
             } else if let image = editor?.preview ?? displayImage {
                 ZoomablePhotoView(image: image, photoID: photo?.id ?? developingID, isCurrent: isCurrent,
                     dismisser: dismisser, editing: editor != nil, animatesImageChanges: developingID != nil && editor == nil)
+                    .overlay(alignment: .bottom) {
+                        if isCurrent, loadsPreview, loadFailed, editor == nil {
+                            PhotoLoadRetry(label: "Unable to load photo") { loadAttempt += 1 }
+                                .padding(.bottom, 20)
+                        }
+                    }
             } else if loadFailed {
                 PhotoLoadRetry(label: "Unable to load photo") { loadAttempt += 1 }
             } else {
@@ -105,10 +115,13 @@ struct PagerImage: View {
         .padding(.bottom, editor?.insets.bottom ?? 0)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor?.insets ?? .init())
         .onDisappear { preview = nil; asyncThumb = nil }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .inactive { isBackgrounded = phase == .background }
+        }
         .task(id: LoadRequest(photoID: photo?.id, assetID: photo?.isDeleted == true ? nil : photo?.assetLocalIdentifier,
-            attempt: loadAttempt, loadsPreview: loadsPreview)) {
+            attempt: loadAttempt, loadsPreview: loadsPreview, isBackgrounded: isBackgrounded)) {
             // Keep the outgoing frame until its cell leaves the screen.
-            guard let photo, !photo.isDeleted else { return }
+            guard !isBackgrounded, let photo, !photo.isDeleted else { return }
             guard loadsPreview else {
                 if isCurrent, displayImage == nil {
                     let thumbnail = await PhotoImage.thumbnail(for: photo, maxPixel: PhotoDetailView.placeholderMaxPixel)
@@ -130,8 +143,8 @@ struct PagerImage: View {
                 return await PhotoImage.preview(for: photo, maxPixel: previewMaxPixel, trace: trace)
             }, onThumbnail: { asyncThumb = $0 }, onPreview: { preview = $0 })
             guard !Task.isCancelled else { load.end("cancelled"); return }
-            loadFailed = displayImage == nil
-            load.end(preview != nil ? "ok" : loadFailed ? "missing" : "thumbnail_only")
+            loadFailed = preview == nil
+            load.end(preview != nil ? "ok" : displayImage == nil ? "missing" : "thumbnail_only")
         }
     }
 }
@@ -145,6 +158,7 @@ private struct LivePhotoPage: View {
     let photo: Photo?
     let photoID: UUID
     let isCurrent: Bool
+    let isActive: Bool
     let fallback: UIImage?
     let targetMaxPixel: Int
     let dismisser: DragDismissController
@@ -161,6 +175,7 @@ private struct LivePhotoPage: View {
         let photoID: UUID
         let assetID: String?
         let isCurrent: Bool
+        let isActive: Bool
         let maxPixel: Int
         let attempt: Int
     }
@@ -174,8 +189,8 @@ private struct LivePhotoPage: View {
                     naturalSize: livePhoto.size, isCurrent: isCurrent, dismisser: dismisser, editing: editing)
             } else if let fallback {
                 ZoomablePhotoView(image: fallback, photoID: photoID, isCurrent: isCurrent, dismisser: dismisser, editing: editing, animatesImageChanges: animatesImageChanges && !editing)
-                if isCurrent, liveLoadFailed {
-                    PhotoLoadRetry(label: "Unable to load Live Photo") { loadAttempt += 1 }
+                if isCurrent, !editing, liveLoadFailed || stillLoadFailed {
+                    PhotoLoadRetry(label: liveLoadFailed ? "Unable to load Live Photo" : "Unable to load photo") { loadAttempt += 1 }
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, 20)
                 }
@@ -192,13 +207,13 @@ private struct LivePhotoPage: View {
         }
         // photo.id + isCurrent 任一变化都重评估：翻到该页（isCurrent 变 true）即异步加载 live 资源。
         .task(id: LoadRequest(photoID: photoID, assetID: photo?.isDeleted == true ? nil : photo?.assetLocalIdentifier,
-            isCurrent: isCurrent, maxPixel: targetMaxPixel, attempt: loadAttempt)) {
+            isCurrent: isCurrent, isActive: isActive, maxPixel: targetMaxPixel, attempt: loadAttempt)) {
             guard let photo, !photo.isDeleted, isCurrent else {
                 livePhoto = nil
                 loadedAssetID = nil
                 return
             }
-            guard let aid = photo.assetLocalIdentifier,
+            guard isActive, let aid = photo.assetLocalIdentifier,
                   livePhoto == nil || loadedAssetID != aid else { return }
             if loadedAssetID != aid { livePhoto = nil }
             liveLoadFailed = false

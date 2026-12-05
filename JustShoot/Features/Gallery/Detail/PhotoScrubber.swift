@@ -3,6 +3,8 @@ import UIKit
 
 struct PhotoScrubber: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isBackgrounded = false
     let motion: PhotoBrowserMotion
     let catalog: PhotoGalleryCatalog
     @Binding var currentPhotoID: UUID?
@@ -11,6 +13,7 @@ struct PhotoScrubber: View {
 
     var body: some View {
         let height: CGFloat = sizeClass == .regular ? 38 : 30
+        let loadsThumbnails = loadsThumbnails && !isBackgrounded
         PhotoBrowserTrack(style: .thumbnails(height), motion: motion, catalog: catalog, selection: $currentPhotoID,
             loadsThumbnails: loadsThumbnails, onThumbnailTap: onThumbnailTap) {
             (cell: PhotoStripCell, item, selected) in
@@ -23,6 +26,9 @@ struct PhotoScrubber: View {
                            startPoint: .leading, endPoint: .trailing)
         }
         .pageContentWidth(PageLayout.cameraControlsWidth)
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .inactive { isBackgrounded = phase == .background }
+        }
     }
 }
 
@@ -99,13 +105,19 @@ final class PhotoStripCell: UICollectionViewCell {
                 hasPendingImage = true
             }
         }
-        guard loadsThumbnail, thumbnail.image == nil || hasPendingImage, request == nil else { return }
+        guard loadsThumbnail else {
+            request?.cancel()
+            request = nil
+            return
+        }
+        guard thumbnail.image == nil || hasPendingImage, request == nil else { return }
         request = Task { [weak self] in
             let result = await PhotoImage.thumbnail(for: photo, maxPixel: pixels)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.request = nil
             if let result {
-                self?.thumbnail.image = result
-                self?.hasPendingImage = false
+                self.thumbnail.image = result
+                self.hasPendingImage = false
             }
         }
     }

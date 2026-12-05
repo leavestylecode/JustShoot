@@ -20,7 +20,10 @@ struct PhotoGridView: UIViewRepresentable {
     @Binding var selectedPhotos: Set<UUID>
     let onOpen: (Photo) -> Void
     var isActive = true
+    var isBackgrounded = false
     var transitionSource: PhotoGridTransitionSource?
+
+    private var loadsThumbnails: Bool { isActive && !isBackgrounded }
 
     private var preferredColumns: Int {
         SquareGridLayout.columnRange.contains(zoomColumns) ? zoomColumns : defaultColumns
@@ -64,7 +67,7 @@ struct PhotoGridView: UIViewRepresentable {
         if !covered { transitionSource?.releaseLegacyInsets() }
         cv.accessibilityElementsHidden = covered
         cv.isUserInteractionEnabled = !covered
-        coord.setActive(isActive, in: cv)
+        coord.setActive(loadsThumbnails, in: cv)
         coord.syncPreferredColumns(preferredColumns)
         // 同步编辑模式（isSelecting）→ 刷新可见 cell 的角标 + 选中暗化
         if cv.isEditing != isSelecting {
@@ -73,7 +76,7 @@ struct PhotoGridView: UIViewRepresentable {
             coord.refreshEditingVisual(cv)
         }
         // 同步选中集合（Select All / 退出清空等外部变更 → 驱动 cv 选中态）
-        coord.rangeSelection.setEnabled(isSelecting && isActive && !covered)
+        coord.rangeSelection.setEnabled(isSelecting && loadsThumbnails && !covered)
         coord.syncSelection(cv, to: selectedPhotos)
     }
 
@@ -102,7 +105,7 @@ struct PhotoGridView: UIViewRepresentable {
 
         init(_ parent: PhotoGridView) {
             self.parent = parent
-            isActive = parent.isActive
+            isActive = parent.loadsThumbnails
         }
 
         func installZoom(in cv: PhotoGridCollectionView, layout: SquareGridLayout) {
@@ -151,7 +154,7 @@ struct PhotoGridView: UIViewRepresentable {
                 cell.configure(photo: photo, editing: cv.isEditing,
                                maxPixel: self.thumbnailPixels(for: cv),
                                isActive: self.isActive && !self.zoom.isPresentingOverlay,
-                               retainingImage: self.parent.transitionSource?.currentPhotoID != nil)
+                               retainingImage: self.retainsVisibleThumbnails)
                 cell.onZoom = { [weak self] cell, delta in
                     self?.zoom.adjust(in: cell, by: delta) ?? false
                 }
@@ -297,7 +300,7 @@ struct PhotoGridView: UIViewRepresentable {
                     cell.setThumbnailSize(thumbnailPixels(for: cv))
                     cell.resumeLoading()
                 } else {
-                    cell.suspendLoading(retainingImage: parent.transitionSource?.currentPhotoID != nil)
+                    cell.suspendLoading(retainingImage: retainsVisibleThumbnails)
                 }
             }
         }
@@ -309,8 +312,12 @@ struct PhotoGridView: UIViewRepresentable {
                 cell.setThumbnailSize(thumbnailPixels(for: cv))
                 cell.resumeLoading()
             } else {
-                cell.suspendLoading(retainingImage: zoom.isPresentingOverlay || parent.transitionSource?.currentPhotoID != nil)
+                cell.suspendLoading(retainingImage: zoom.isPresentingOverlay || retainsVisibleThumbnails)
             }
+        }
+
+        private var retainsVisibleThumbnails: Bool {
+            (parent.isActive && parent.isBackgrounded) || parent.transitionSource?.currentPhotoID != nil
         }
 
         func collectionView(_ cv: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {

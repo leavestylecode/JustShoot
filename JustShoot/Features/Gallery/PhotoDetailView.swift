@@ -94,6 +94,7 @@ import os
 struct PhotoDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @State private var dismisser = DragDismissController()
     @State private var motion = PhotoBrowserMotion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -228,6 +229,10 @@ struct PhotoDetailView: View {
             schedulePreheat()
         }
         .onChange(of: motion.scrubbing) { schedulePreheat() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { cancelPreheat() }
+            if phase == .active { schedulePreheat() }
+        }
         .onChange(of: galleryExpansion?.phase) { _, phase in
             if phase == .viewing { schedulePreheat() }
         }

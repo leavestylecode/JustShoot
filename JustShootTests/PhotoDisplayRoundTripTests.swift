@@ -165,6 +165,11 @@ final class PhotoDisplayRoundTripTests: XCTestCase {
         let thumb = await AssetImageLoader.shared.thumbnail(id: savedID, maxPixel: 600)
         XCTAssertNotNil(thumb, "缩略图请求失败——胶片条会全黑")
 
+        let asset = try XCTUnwrap(fetched.firstObject)
+        let recovered = await AssetImageLoader.shared.localStill(for: asset, maxPixel: 600)
+        XCTAssertEqual(recovered?.cgImage?.width, 600)
+        XCTAssertEqual(recovered?.cgImage?.height, 450)
+
         // 7) 成片字节本身可被 ImageIO 解码(排除渲染输出损坏)
         let decodable = UIImage(data: rendered)
         XCTAssertNotNil(decodable, "渲染输出的 HEIC 无法解码")

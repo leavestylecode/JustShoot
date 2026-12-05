@@ -28,6 +28,7 @@ private struct GalleryContent: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.capsuleTabSelection) private var capsuleTabSelection
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     @Environment(GalleryViewer.self) private var viewer
     private var transitionSource: PhotoGridTransitionSource { viewer.source }
@@ -35,6 +36,7 @@ private struct GalleryContent: View {
     @State private var selectedPhotos: Set<UUID> = []
     @State private var isPreparingShare = false
     @State private var isVisible = false
+    @State private var isBackgrounded = false
 
     @AppStorage("gallery.density") private var zoomColumns = 0
 
@@ -42,6 +44,9 @@ private struct GalleryContent: View {
         gridPage
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .inactive { isBackgrounded = phase == .background }
+            }
     }
 
     private var gridPage: some View {
@@ -64,6 +69,7 @@ private struct GalleryContent: View {
                             detail.open(reduceMotion: reduceMotion) { viewer.selection = detail }
                         },
                         isActive: isVisible && (viewer.selection?.showsGridDuringReturn ?? true),
+                        isBackgrounded: isBackgrounded,
                         transitionSource: transitionSource
                     )
                     // UIKit adjusts for system bars, but only SwiftUI knows the capsule's inset.
