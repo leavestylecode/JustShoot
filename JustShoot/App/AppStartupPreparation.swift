@@ -2,17 +2,19 @@ import Combine
 import Foundation
 import SwiftData
 
-struct HomeCustomFilter: Identifiable, Sendable {
+struct HomeCustomFilter: Identifiable, Hashable, Sendable {
     let id: UUID
     let displayName: String
     let iso: Float
     let fileName: String
+    let dimension: Int?
 
-    init(id: UUID, displayName: String, iso: Float, fileName: String) {
+    init(id: UUID, displayName: String, iso: Float, fileName: String, dimension: Int? = nil) {
         self.id = id
         self.displayName = displayName
         self.iso = iso
         self.fileName = fileName
+        self.dimension = dimension
     }
 
     init(_ model: CustomLUT) {
@@ -20,6 +22,7 @@ struct HomeCustomFilter: Identifiable, Sendable {
         displayName = model.displayName
         iso = model.iso
         fileName = model.fileName
+        dimension = model.dimension
     }
 
     var source: FilmSource { .custom(id: id, displayName: displayName, iso: iso, fileName: fileName) }

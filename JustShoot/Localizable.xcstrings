@@ -4,6 +4,22 @@
     "" : {
 
     },
+    "Import LUT" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import LUT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入 LUT"
+          }
+        }
+      }
+    },
     "LiDAR Fill Light" : {
       "localizations" : {
         "zh-Hans" : {
@@ -519,7 +535,6 @@
       }
     },
     "Add to Films" : {
-      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -3076,6 +3091,22 @@
         }
       }
     },
+    "Film Stocks unavailable" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Film Stocks unavailable"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "胶片图鉴暂不可用"
+          }
+        }
+      }
+    },
     "Film unavailable" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3110,6 +3141,7 @@
       }
     },
     "Film Vault unavailable" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -3574,8 +3606,39 @@
         }
       }
     },
+    "Hide “%@” from your films?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide “%@” from your films?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从胶片列表隐藏「%@」？"
+          }
+        }
+      }
+    },
+    "Hide %@ from Films" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide %@ from Films"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏%@"
+          }
+        }
+      }
+    },
     "Hide" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

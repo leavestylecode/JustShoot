@@ -36,13 +36,14 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
 
     var tileStyle = FilmTileStyle()
     var addedPresetIDs = Set(defaultPresets.map(\.rawValue))
+    var hiddenCustomLUTIDs: Set<String> = []
     var orderedFilmIDs: [String] = []
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
         case showsTitle, showsSubtitle, tileSize, roundedCorners
-        case addedPresetIDs, hiddenPresetIDs, orderedFilmIDs
+        case addedPresetIDs, hiddenPresetIDs, hiddenCustomLUTIDs, orderedFilmIDs
     }
 
     init(from decoder: any Decoder) throws {
@@ -52,6 +53,7 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
         tileStyle.size = (try? values.decode(FilmTileSize.self, forKey: .tileSize)) ?? .medium
         tileStyle.roundedCorners = (try? values.decode(Bool.self, forKey: .roundedCorners)) ?? true
         orderedFilmIDs = try values.decodeIfPresent([String].self, forKey: .orderedFilmIDs) ?? []
+        hiddenCustomLUTIDs = try values.decodeIfPresent(Set<String>.self, forKey: .hiddenCustomLUTIDs) ?? []
         if let added = try values.decodeIfPresent(Set<String>.self, forKey: .addedPresetIDs) {
             addedPresetIDs = added
         } else {
@@ -84,6 +86,9 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
         try values.encode(tileStyle.size, forKey: .tileSize)
         try values.encode(tileStyle.roundedCorners, forKey: .roundedCorners)
         try values.encode(addedPresetIDs, forKey: .addedPresetIDs)
+        if !hiddenCustomLUTIDs.isEmpty {
+            try values.encode(hiddenCustomLUTIDs, forKey: .hiddenCustomLUTIDs)
+        }
         try values.encode(orderedFilmIDs, forKey: .orderedFilmIDs)
     }
 
@@ -99,10 +104,12 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
     }
 
     func isVisible(_ source: FilmSource) -> Bool {
-        if case .preset(let preset) = source {
+        switch source {
+        case .preset(let preset):
             return addedPresetIDs.contains(preset.rawValue)
+        case .custom(let id, _, _, _):
+            return !hiddenCustomLUTIDs.contains(id.uuidString)
         }
-        return true
     }
 
     var addedPresets: [FilmPreset] {
@@ -145,6 +152,11 @@ final class FilmPageSettings: ObservableObject {
         else { preferences.addedPresetIDs.remove(id) }
     }
 
+    func setCustomVisible(_ id: UUID, _ visible: Bool) {
+        if visible { preferences.hiddenCustomLUTIDs.remove(id.uuidString) }
+        else { preferences.hiddenCustomLUTIDs.insert(id.uuidString) }
+    }
+
     func move(from offsets: IndexSet, to destination: Int, in sources: [FilmSource]) {
         var ids = preferences.ordered(sources).map(\.id)
         // Keep the ordering policy independent of SwiftUI's collection helpers.
@@ -158,6 +170,7 @@ final class FilmPageSettings: ObservableObject {
 
     func removeCustomFilm(id: UUID) {
         preferences.orderedFilmIDs.removeAll { $0 == id.uuidString }
+        preferences.hiddenCustomLUTIDs.remove(id.uuidString)
     }
 
     func resetOrder() {

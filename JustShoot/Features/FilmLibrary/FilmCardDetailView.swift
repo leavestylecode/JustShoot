@@ -5,9 +5,8 @@ struct FilmCardDetailView: View {
 
     let preset: FilmPreset
     @ObservedObject private var settings: FilmPageSettings
-    @State private var confirmsAddition = false
+    @State private var pendingVisibility: PendingFilmVisibility?
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     init(preset: FilmPreset, settings: FilmPageSettings? = nil) {
         self.preset = preset
@@ -36,7 +35,10 @@ struct FilmCardDetailView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    shootingButton
+                    FilmDetailShootingButton(
+                        source: .preset(preset),
+                        identifier: "filmLibrary.use.\(preset.id)"
+                    )
                 }
                 .padding(.top, 12)
                 .padding(.bottom, 44)
@@ -58,18 +60,16 @@ struct FilmCardDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(scheme, for: .navigationBar)
         .toolbar {
-            if #available(iOS 27.1, *) {
-                ToolbarItem(placement: .topBarPinnedTrailing) { membership }
-                    .axisBehavior(.verticalPreferred)
-            } else {
-                ToolbarItem(placement: .topBarTrailing) { membership }
+            ToolbarItem(placement: .topBarTrailing) {
+                membership
             }
         }
-        .alert("Add “\(preset.displayName)” to your films?", isPresented: $confirmsAddition) {
-            Button("Cancel", role: .cancel) {}
-            Button("Add") { settings.setVisible(preset, true) }
-        }
         .matchingNavigationBackButton()
+        .modifier(FilmVisibilityConfirmation(pending: $pendingVisibility) { change in
+            withAnimation(.smooth(duration: 0.22)) {
+                settings.setVisible(preset, change.makeVisible)
+            }
+        })
         .environment(\.colorScheme, scheme)
 
         if #available(iOS 26.0, *) {
@@ -110,9 +110,11 @@ struct FilmCardDetailView: View {
             .accessibilityAddTraits(.isHeader)
 
             if preset.rawSimulation == nil {
-                let specs = ["ISO \(Int(preset.iso))", packaging.format, packaging.process].compactMap { $0 }
-                Text(verbatim: specs.joined(separator: "  ·  "))
-                    .font(.caption.monospaced().weight(.medium))
+                let specs = [packaging.format, packaging.process].compactMap { $0 }
+                if !specs.isEmpty {
+                    Text(verbatim: specs.joined(separator: " · "))
+                        .font(.caption.monospaced().weight(.medium))
+                }
             }
 
             Text(preset.introduction)
@@ -122,35 +124,225 @@ struct FilmCardDetailView: View {
         }
     }
 
-    @ViewBuilder
     private var membership: some View {
-        if settings.preferences.isVisible(.preset(preset)) {
-            Label("Added \(preset.displayName)", systemImage: "checkmark")
-                .labelStyle(.iconOnly)
-                .accessibilityLabel(Text("Added \(preset.displayName)"))
-        } else {
-            Button("Add \(preset.displayName) to Films", systemImage: "plus") {
-                confirmsAddition = true
+        let shown = settings.preferences.isVisible(.preset(preset))
+        return Button {
+            pendingVisibility = PendingFilmVisibility(item: .official(preset), makeVisible: !shown)
+        } label: {
+            Image(systemName: shown ? "eye.slash" : "plus")
+                .toolbarControlSurface()
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .sensoryFeedback(.selection, trigger: shown)
+        .accessibilityLabel(
+            shown ? Text("Hide \(preset.displayName) from Films") : Text("Add \(preset.displayName) to Films")
+        )
+        .accessibilityIdentifier(shown ? "filmLibrary.hide.\(preset.id)" : "filmLibrary.add.\(preset.id)")
+    }
+}
+
+struct CustomLUTDetailView: View {
+    private static let pageInset: CGFloat = 20
+
+    let lut: HomeCustomFilter
+    @ObservedObject private var settings: FilmPageSettings
+    let onDelete: (UUID) throws -> Void
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dismiss) private var dismiss
+    @State private var pendingVisibility: PendingFilmVisibility?
+    @State private var pendingDelete: FilmSource?
+
+    init(
+        lut: HomeCustomFilter,
+        settings: FilmPageSettings? = nil,
+        onDelete: @escaping (UUID) throws -> Void
+    ) {
+        self.lut = lut
+        self.settings = settings ?? .shared
+        self.onDelete = onDelete
+    }
+
+    var body: some View {
+        let palette = VaultCustomLUTPalette.forID(lut.id)
+        let shown = settings.preferences.isVisible(lut.source)
+        let page = GeometryReader { geometry in
+            let wide = PageLayout.usesLandscapeColumns(in: geometry.size, isRegular: sizeClass == .regular)
+            let pageWidth = wide ? PageLayout.browseWidth
+                : min(PageLayout.readingWidth, max(PageLayout.detailCoverWidth, geometry.size.height))
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 32))
+                              : AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
+
+            ScrollView {
+                VStack(spacing: 64) {
+                    layout {
+                        cover
+                            .frame(maxWidth: wide ? PageLayout.detailCoverWidth : .infinity)
+                        info
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    FilmDetailShootingButton(
+                        source: lut.source,
+                        identifier: "filmLibrary.use.\(lut.id.uuidString)"
+                    )
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 44)
+                .padding(.horizontal, Self.pageInset)
+                .frame(maxWidth: pageWidth)
+                .frame(maxWidth: .infinity)
             }
-            .labelStyle(.iconOnly)
-            .accessibilityIdentifier("filmLibrary.add.\(preset.id)")
+        }
+        .background {
+            LinearGradient(
+                colors: [palette.top, palette.bottom],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .overlay {
+                RadialGradient(
+                    colors: [palette.glow.opacity(0.22), .clear],
+                    center: UnitPoint(x: 0.72, y: 0.18),
+                    startRadius: 20,
+                    endRadius: 360
+                )
+            }
+            .ignoresSafeArea()
+        }
+        .navigationTitle(Text(verbatim: ""))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    pendingVisibility = PendingFilmVisibility(item: .custom(lut), makeVisible: !shown)
+                } label: {
+                    Image(systemName: shown ? "eye.slash" : "plus")
+                        .toolbarControlSurface()
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .accessibilityLabel(
+                    shown ? Text("Hide \(lut.displayName) from Films") : Text("Add \(lut.displayName) to Films")
+                )
+                .accessibilityIdentifier(
+                    shown ? "filmLibrary.hide.\(lut.id.uuidString)" : "filmLibrary.add.\(lut.id.uuidString)"
+                )
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(role: .destructive) {
+                        pendingDelete = lut.source
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .toolbarControlSurface()
+                }
+                .accessibilityLabel("More")
+                .accessibilityIdentifier("filmLibrary.more.\(lut.id.uuidString)")
+            }
+        }
+        .matchingNavigationBackButton()
+        .modifier(FilmVisibilityConfirmation(pending: $pendingVisibility) { change in
+            withAnimation(.smooth(duration: 0.22)) {
+                settings.setCustomVisible(lut.id, change.makeVisible)
+            }
+        })
+        .modifier(FilmDeletionConfirmation(pending: $pendingDelete) { id in
+            try onDelete(id)
+            dismiss()
+        })
+        .sensoryFeedback(.selection, trigger: shown)
+        .environment(\.colorScheme, .dark)
+
+        if #available(iOS 26.0, *) {
+            page.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            page
+                .toolbarBackground(palette.top, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
         }
     }
 
-    private var shootingButton: some View {
+    private var cover: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return VaultCustomLUTCover(lut: lut)
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.18), lineWidth: 1) }
+            .accessibilityLabel(Text(verbatim: lut.displayName))
+    }
+
+    private var info: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: lut.displayName)
+                .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+
+            let spec = lut.dimension.flatMap { $0 > 0 ? "\($0)³ LUT" : nil } ?? "3D LUT"
+            Text(verbatim: spec)
+                .font(.caption.monospaced().weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct PendingFilmVisibility: Equatable {
+    let item: VaultFilmItem
+    let makeVisible: Bool
+}
+
+/// Shared confirmation prompt for both adding and hiding films across the library and detail views.
+struct FilmVisibilityConfirmation: ViewModifier {
+    @Binding var pending: PendingFilmVisibility?
+    let onConfirm: (PendingFilmVisibility) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(
+            alertTitle,
+            isPresented: Binding(
+                get: { pending != nil },
+                set: { if !$0 { pending = nil } }
+            ),
+            presenting: pending
+        ) { change in
+            Button("Cancel", role: .cancel) {}
+            Button(change.makeVisible ? "Add" : "Hide") {
+                onConfirm(change)
+                pending = nil
+            }
+        }
+    }
+
+    private var alertTitle: Text {
+        guard let pending else { return Text(verbatim: "") }
+        return pending.makeVisible
+            ? Text("Add “\(pending.item.displayName)” to your films?")
+            : Text("Hide “\(pending.item.displayName)” from your films?")
+    }
+}
+
+private struct FilmDetailShootingButton: View {
+    let source: FilmSource
+    let identifier: String
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
         let label = Label("Start Shooting", systemImage: "camera.fill")
             .font(.headline)
             .foregroundStyle(.primary)
             .padding(.horizontal, 18)
 
-        return Group {
+        Group {
             if #available(iOS 26.0, *), !reduceTransparency {
-                NavigationLink(value: FilmSource.preset(preset)) { label }
+                NavigationLink(value: source) { label }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
             } else {
-                NavigationLink(value: FilmSource.preset(preset)) {
+                NavigationLink(value: source) {
                     label
                         .padding(.horizontal, 20)
                         .frame(minHeight: 50)
@@ -160,7 +352,7 @@ struct FilmCardDetailView: View {
                 .buttonStyle(.plain)
             }
         }
-        .accessibilityIdentifier("filmLibrary.use.\(preset.id)")
+        .accessibilityIdentifier(identifier)
     }
 }
 
