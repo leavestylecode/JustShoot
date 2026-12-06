@@ -7,14 +7,16 @@ import SwiftUI
 struct FilmPresetTile: View {
     let preset: FilmPreset
     let style: FilmTileStyle
+    private let zoomNamespace: Namespace.ID?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.locale) private var locale
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .caption) private var captionScale = 1.0
 
-    init(preset: FilmPreset, style: FilmTileStyle = .init()) {
+    init(preset: FilmPreset, style: FilmTileStyle = .init(), zoomNamespace: Namespace.ID? = nil) {
         self.preset = preset
         self.style = style
+        self.zoomNamespace = zoomNamespace
     }
 
     var body: some View {
@@ -25,6 +27,7 @@ struct FilmPresetTile: View {
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: .infinity)
                 .clipShape(.rect(cornerRadius: style.cornerRadius))
+                .filmCoverZoomSource(id: preset.id, in: zoomNamespace, cornerRadius: style.cornerRadius)
 
             if style.showsText {
                 VStack(alignment: .leading, spacing: 3) {
@@ -88,19 +91,23 @@ enum FilmTileLayout {
 struct CustomLUTTile: View {
     let lut: HomeCustomFilter
     let style: FilmTileStyle
+    private let zoomNamespace: Namespace.ID?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @ScaledMetric(relativeTo: .caption) private var captionScale = 1.0
 
-    init(lut: HomeCustomFilter, style: FilmTileStyle = .init()) {
+    init(lut: HomeCustomFilter, style: FilmTileStyle = .init(), zoomNamespace: Namespace.ID? = nil) {
         self.lut = lut
         self.style = style
+        self.zoomNamespace = zoomNamespace
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            coverArt
+            CustomLUTCover()
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: .infinity)
+                .clipShape(.rect(cornerRadius: style.cornerRadius))
+                .filmCoverZoomSource(id: lut.id.uuidString, in: zoomNamespace, cornerRadius: style.cornerRadius)
 
             if style.showsTitle {
                 Text(lut.displayName)
@@ -115,10 +122,16 @@ struct CustomLUTTile: View {
         .accessibilityLabel(Text("Custom filter \(lut.displayName), ISO \(Int(lut.iso))"))
         .accessibilityHint("Start shooting with this filter")
     }
+}
 
-    private var coverArt: some View {
-        CustomLUTCover()
-            .clipShape(.rect(cornerRadius: style.cornerRadius))
+private extension View {
+    @ViewBuilder
+    func filmCoverZoomSource(id: String, in namespace: Namespace.ID?, cornerRadius: CGFloat) -> some View {
+        if #available(iOS 18.0, *), let namespace {
+            matchedTransitionSource(id: id, in: namespace) { $0.clipShape(.rect(cornerRadius: cornerRadius)) }
+        } else {
+            self
+        }
     }
 }
 

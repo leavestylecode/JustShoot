@@ -3,7 +3,10 @@ import SwiftData
 
 struct FilmHomeView: View {
     @State private var path: [FilmSource] = []
+    @State private var zoomedFilm: FilmSource?
+    @Namespace private var coverZoom
     @StateObject private var settings: FilmPageSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.locale) private var locale
@@ -30,6 +33,11 @@ struct FilmHomeView: View {
         usesLiveCustomFilters ? customLUTs.filter { !$0.isDeleted }.map(HomeCustomFilter.init) : initialCustomFilters
     }
 
+    private var zoomNamespace: Namespace.ID? {
+        if #available(iOS 18.0, *), !reduceMotion { return coverZoom }
+        return nil
+    }
+
     var body: some View {
         let sources = FilmPreset.allCases.map(FilmSource.preset) + visibleCustomFilters.map(\.source)
         let visibleFilms = settings.preferences.ordered(sources).filter(settings.preferences.isVisible)
@@ -48,13 +56,19 @@ struct FilmHomeView: View {
                             LazyVGrid(columns: gridColumns(availableWidth: geometry.size.width, style: style),
                                 spacing: FilmTileLayout.rowSpacing(showsText: style.showsText)) {
                                 ForEach(visibleFilms) { source in
-                                    NavigationLink(value: source) {
+                                    Button {
+                                        if zoomNamespace != nil {
+                                            zoomedFilm = source
+                                        } else {
+                                            path.append(source)
+                                        }
+                                    } label: {
                                         switch source {
                                         case .preset(let preset):
-                                            FilmPresetTile(preset: preset, style: style)
+                                            FilmPresetTile(preset: preset, style: style, zoomNamespace: zoomNamespace)
                                         case .custom(let id, let name, let iso, let fileName):
                                             CustomLUTTile(lut: HomeCustomFilter(id: id, displayName: name, iso: iso, fileName: fileName),
-                                                style: style)
+                                                style: style, zoomNamespace: zoomNamespace)
                                         }
                                     }
                                     .buttonStyle(ThumbnailButtonStyle())
@@ -100,6 +114,20 @@ struct FilmHomeView: View {
                 }
                 .navigationDestination(for: FilmSource.self) { source in
                     CameraView(source: source, filmSettings: settings)
+                }
+                // The full-screen presentation lets the system disable zoom's drag-to-dismiss gesture.
+                .fullScreenCover(item: $zoomedFilm) { source in
+                    if #available(iOS 18.0, *) {
+                        NavigationStack {
+                            CameraView(source: source, filmSettings: settings)
+                                .environment(\.cameraPresentation, Binding(
+                                    get: { zoomedFilm != nil },
+                                    set: { if !$0 { zoomedFilm = nil } }
+                                ))
+                        }
+                        .interactiveDismissDisabled()
+                        .navigationTransition(.zoom(sourceID: source.id, in: coverZoom))
+                    }
                 }
                 .sheet(isPresented: $showsManagement) {
                     FilmManagementView(settings: settings, sources: sources, onDelete: deleteCustomLUT)

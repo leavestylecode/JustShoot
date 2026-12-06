@@ -49,7 +49,7 @@ private struct LaunchedCameraView: View {
         NavigationStack {
             if let source {
                 CameraView(source: source)
-                    .environment(\.launchedCameraPresentation, $isPresented)
+                    .environment(\.cameraPresentation, $isPresented)
             }
         }
         .onAppear {
