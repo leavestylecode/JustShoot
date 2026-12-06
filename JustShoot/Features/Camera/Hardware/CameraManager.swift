@@ -111,9 +111,8 @@ final class CameraManager: NSObject, ObservableObject {
         let onStillCaptured: (@MainActor (CaptureStill) async -> Void)?
         let onFinalStill: ((Data) -> Void)?
         let soundMode: ShutterSoundMode
-        var nativeSettings: AVCapturePhotoSettings?
-        let onWillCapture: (() -> Void)?
-        let onExposureComplete: (() -> Void)?
+        let onWillCapture: ((TimeInterval) -> Void)?
+        let onExposureComplete: ((TimeInterval) -> Void)?
         /// 本次拍照是否要求 Live Photo。true 时 onData 要等
         /// 静态图 + 动态视频两个交付物都到齐（或 didFinishCaptureFor 终结兜底）才回调一次。
         let expectsLiveMovie: Bool
@@ -160,7 +159,12 @@ final class CameraManager: NSObject, ObservableObject {
     /// Deferred 成片的转发期望表：request 交付移除时登记，晚到的 didFinishProcessingPhoto 据此转发。
     private let deferredFinalExpectations = DeferredFinalExpectations()
     private let livePairIdentifiers = OSAllocatedUnfairLock<[Int64: UUID]>(initialState: [:])
-    private let captureTraces = OSAllocatedUnfairLock<[Int64: DiagnosticTrace]>(initialState: [:])
+    private struct CaptureDelegateContext: Sendable {
+        let trace: DiagnosticTrace
+        var audio: (mode: ShutterSoundMode, generation: UInt64)?
+    }
+
+    private let captureDelegateContexts = OSAllocatedUnfairLock<[Int64: CaptureDelegateContext]>(initialState: [:])
     @Published var flashMode: FlashMode = .off
     // The renderer and capture recipe pull the latest reading. A metering
     // update does not change the controls or rebuild the SwiftUI page.
@@ -2401,8 +2405,8 @@ final class CameraManager: NSObject, ObservableObject {
         hdr: Bool = false,
         previewFrame: CameraPreviewFrame? = nil,
         trace: DiagnosticTrace? = nil,
-        onWillCapture: (() -> Void)? = nil,
-        onExposureComplete: (() -> Void)? = nil,
+        onWillCapture: ((TimeInterval) -> Void)? = nil,
+        onExposureComplete: ((TimeInterval) -> Void)? = nil,
         onShutterReady: @escaping () -> Void = {},
         onStillCaptured: (@MainActor (CaptureStill) async -> Void)? = nil,
         onFinalStill: ((Data) -> Void)? = nil,
@@ -2616,11 +2620,10 @@ final class CameraManager: NSObject, ObservableObject {
         // 登记进 inFlightCaptures：以 settings.uniqueID 为键，delegate 回调按 resolvedSettings.uniqueID
         // 找回本 request。必须在 dispatch capturePhoto **之前**登记，否则 willCapture/didFinishProcessing
         // 可能先于登记到达而丢失。
-        request.nativeSettings = settings
         inFlightCaptures[settings.uniqueID] = request
         let nativeTraceID = settings.uniqueID
-        let nativeTrace = request.trace
-        captureTraces.withLock { $0[nativeTraceID] = nativeTrace }
+        let delegateContext = CaptureDelegateContext(trace: request.trace)
+        captureDelegateContexts.withLock { $0[nativeTraceID] = delegateContext }
         if wantsLive {
             let pairID = request.admission.id
             livePairIdentifiers.withLock { $0[nativeTraceID] = pairID }
@@ -2764,8 +2767,13 @@ final class CameraManager: NSObject, ObservableObject {
             "zsl=\(invocation.output.isZeroShutterLagEnabled) responsive=\(invocation.output.isResponsiveCaptureEnabled) fast=\(invocation.output.isFastCapturePrioritizationEnabled) deferred=\(invocation.output.isAutoDeferredPhotoDeliveryEnabled)")
         if #available(iOS 18.0, *) {
             let supported = invocation.output.isShutterSoundSuppressionSupported
-            if shutterAudio.canSuppressNativeSound(for: invocation.soundMode, supported: supported) {
+            let suppressNative = shutterAudio.canSuppressNativeSound(for: invocation.soundMode, supported: supported)
+            invocation.trace.event("shutter_sound_route", "mode=\(invocation.soundMode.rawValue) supported=\(supported) native_suppressed=\(suppressNative)")
+            if suppressNative {
                 invocation.settings.isShutterSoundSuppressionEnabled = true
+                if invocation.soundMode != .off {
+                    captureDelegateContexts.withLock { $0[id]?.audio = (invocation.soundMode, admission.sessionGeneration) }
+                }
             }
         }
         invocation.output.capturePhoto(with: invocation.settings, delegate: self)
@@ -3073,7 +3081,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         didFinishCapturingDeferredPhotoProxy deferredPhotoProxy: AVCaptureDeferredPhotoProxy?, error: (any Error)?) {
         guard let proxy = deferredPhotoProxy else { return } // didFinishCaptureFor terminates a failed request.
         let id = proxy.resolvedSettings.uniqueID
-        let trace = captureTraces.withLock { $0[id] }
+        let trace = captureDelegateContexts.withLock { $0[id]?.trace }
         guard error == nil, let data = proxy.fileDataRepresentation() else {
             trace?.event("deferred_photo_proxy_failed")
             return
@@ -3095,37 +3103,39 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
 
     /// 从原生曝光回调触发叶片和快门音，让两者跟随实际拍摄时刻。
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
-        Log.capture.info("delegate_will_capture")
+        let startedAt = CACurrentMediaTime()
         let id = resolvedSettings.uniqueID
-        captureTraces.withLock { $0[id] }?.event("exposure_begin_native", "av_id=\(id)")
-        DispatchQueue.main.async {
-            guard let request = self.inFlightCaptures[id] else { return }
-            if #available(iOS 18.0, *), request.nativeSettings?.isShutterSoundSuppressionEnabled == true,
-               request.soundMode != .off {
-                let mode = request.soundMode
-                let generation = request.admission.sessionGeneration
-                self.sessionQueue.async { [shutterAudio = self.shutterAudio, intent = self.sessionIntent, trace = request.trace] in
-                    guard intent.withLock({ $0.permitsStart(generation) }) else { return }
-                    let playback = trace.span("shutter_audio_feedback", "mode=\(mode.rawValue)")
-                    let result = shutterAudio.play(mode)
-                    playback.end(result?.rawValue ?? "unavailable")
-                }
-            }
-            request.onWillCapture?()
+        let context = captureDelegateContexts.withLock { contexts in
+            let context = contexts[id]
+            contexts[id]?.audio = nil
+            return context
         }
+        Log.capture.info("delegate_will_capture")
+        context?.trace.event("exposure_begin_native", "av_id=\(id) flash_enabled=\(resolvedSettings.isFlashEnabled)")
+        if let context, let audio = context.audio {
+            Self.hardwareQueue.async { [shutterAudio, sessionIntent] in
+                guard sessionIntent.withLock({ $0.permitsStart(audio.generation) }) else { return }
+                let delay = Diagnostics.milliseconds(since: startedAt)
+                let playback = context.trace.span("shutter_audio_feedback", "mode=\(audio.mode.rawValue) callback_to_request_ms=\(delay)")
+                let result = shutterAudio.play(audio.mode)
+                playback.end(result?.rawValue ?? "unavailable")
+            }
+        }
+        DispatchQueue.main.async { self.inFlightCaptures[id]?.onWillCapture?(startedAt) }
     }
 
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        let endedAt = CACurrentMediaTime()
         Log.capture.info("delegate_did_capture dims=\(resolvedSettings.photoDimensions.width)x\(resolvedSettings.photoDimensions.height)")
         let id = resolvedSettings.uniqueID
-        captureTraces.withLock { $0[id] }?.event("exposure_end_native", "av_id=\(id) resolved_photo=\(resolvedSettings.photoDimensions.width)x\(resolvedSettings.photoDimensions.height)")
-        DispatchQueue.main.async { self.inFlightCaptures[id]?.onExposureComplete?() }
+        captureDelegateContexts.withLock { $0[id]?.trace }?.event("exposure_end_native", "av_id=\(id) resolved_photo=\(resolvedSettings.photoDimensions.width)x\(resolvedSettings.photoDimensions.height)")
+        DispatchQueue.main.async { self.inFlightCaptures[id]?.onExposureComplete?(endedAt) }
     }
 
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: (any Error)?) {
         let id = resolvedSettings(of: photo)
         let isRAW = photo.isRawPhoto
-        let trace = captureTraces.withLock { $0[id] }
+        let trace = captureDelegateContexts.withLock { $0[id]?.trace }
         trace?.event("photo_delegate_arrived", "av_id=\(id) error=\(error != nil)")
         if let error = error {
             Log.capture.error("delegate_process_error \(Diagnostics.errorFields(error), privacy: .public)")
@@ -3299,7 +3309,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         }
 
         req.trace.event("capture_delivered", "av_id=\(id) bytes=\(req.stillData?.count ?? 0) live=\(req.movieURL != nil) terminal=\(req.terminalReceived)")
-        captureTraces.withLock { $0[id] = nil }
+        captureDelegateContexts.withLock { $0[id] = nil }
         livePairIdentifiers.withLock { $0[id] = nil }
         inFlightCaptures[id] = nil
         // Deferred 交付：本 request 生命周期到此为止，但晚到的 24MP 成片仍要转发。注册期望，

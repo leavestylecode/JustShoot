@@ -40,7 +40,7 @@ final class CameraShutterTransitionTests: XCTestCase {
         XCTAssertNil(photo.animation(forKey: "flight"))
         XCTAssertNil(photo.contents)
         let dim = try XCTUnwrap(view.layer.sublayers?.last?.animation(forKey: "dim"))
-        XCTAssertGreaterThanOrEqual(dim.duration, 0.3)
+        XCTAssertEqual(dim.duration, ShutterExposure.dimDuration)
         show(ShutterExposure(id: UUID(), startedAt: CACurrentMediaTime() - 2), reduced: false)
         XCTAssertNil(photo.animation(forKey: "flight"))
         XCTAssertNil(photo.contents)
@@ -60,12 +60,13 @@ final class CameraShutterTransitionTests: XCTestCase {
         }
     }
 
-    func testFlightStartsAfterTheIrisClearsEvenWhenTheImageOrLayoutIsLate() throws {
+    func testFlightStartsAfterTheIrisClearsAndSkipsLateImages() throws {
         let image = try sample()
         let shot = ShutterExposure(id: UUID())
         let source = CGRect(x: 0, y: 40, width: 320, height: 426)
         let badge = CGRect(x: 16, y: 530, width: 46, height: 46)
-        for (mount, delivery) in [(0.0, 0.373), (0, 0.86), (0, 1.03), (0.42, 0.48)] {
+        for (mount, delivery, shouldFly) in [(0.0, 0.30, true), (0, 0.45, true), (0.07, 0.30, true),
+                                             (0, 0.50, false), (0.14, 0.30, false)] {
             let view = ShutterTransitionView()
             func show(image: UIImage?, at time: Double) {
                 view.present(shot, image: image, viewport: source, badge: badge,
@@ -74,9 +75,13 @@ final class CameraShutterTransitionTests: XCTestCase {
             show(image: nil, at: mount)
             show(image: image, at: delivery)
             let photo = try XCTUnwrap(view.layer.sublayers?.first)
+            guard shouldFly else {
+                XCTAssertNil(photo.animation(forKey: "flight"))
+                continue
+            }
             let flight = try XCTUnwrap(photo.animation(forKey: "flight"))
             let start = photo.convertTime(shot.startedAt, from: nil)
-            XCTAssertEqual(flight.beginTime - start, max(mount + ShutterIrisTiming.duration, delivery), accuracy: 0.001)
+            XCTAssertEqual(flight.beginTime - start, max(ShutterIrisTiming.duration, delivery), accuracy: 0.001)
             XCTAssertLessThanOrEqual(flight.beginTime - start + flight.duration, ShutterExposure.lifetime)
 
             let next = ShutterExposure(id: UUID(), startedAt: shot.startedAt + delivery + 0.1)
@@ -87,20 +92,26 @@ final class CameraShutterTransitionTests: XCTestCase {
         }
     }
 
-    func testLateFirstLayoutStillClosesTheIrisAfterPreviewHasResumed() throws {
+    func testLateFirstLayoutUsesTheRemainingDimInsteadOfReplayingTheIris() throws {
         var shot = ShutterExposure(id: UUID(), waitsForLivePreview: true)
-        shot.previewResumedAt = shot.startedAt + 0.30
-        let mounted = shot.startedAt + 0.95
         let view = ShutterTransitionView()
+        let mounted = shot.startedAt + 0.14
         view.present(shot, image: nil, viewport: CGRect(x: 0, y: 0, width: 320, height: 426),
                      badge: nil, corner: 12, rotation: 0, reduceMotion: false, style: .dark, at: mounted)
-        let blade = try XCTUnwrap(view.layer.sublayers?.last?.sublayers?.first?.sublayers?.first?.mask)
-        let stroke = try XCTUnwrap(blade.animation(forKey: "path"))
-        XCTAssertEqual(blade.convertTime(stroke.beginTime, to: nil), mounted, accuracy: 0.001)
-        XCTAssertEqual(stroke.duration, ShutterIrisTiming.duration)
+        let viewport = try XCTUnwrap(view.layer.sublayers?.last)
+        let dim = try XCTUnwrap(viewport.animation(forKey: "dim"))
+        XCTAssertEqual(viewport.convertTime(dim.beginTime, to: nil), shot.startedAt, accuracy: 0.001)
+        XCTAssertEqual(dim.duration, ShutterExposure.dimDuration)
+        XCTAssertTrue(viewport.sublayers?.allSatisfy(\.isHidden) ?? true)
+
+        shot = ShutterExposure(id: UUID(), startedAt: shot.startedAt, waitsForLivePreview: true)
+        view.present(shot, image: nil, viewport: viewport.frame, badge: nil, corner: 12,
+                     rotation: 0, reduceMotion: false, style: .dark, at: shot.startedAt + 0.40)
+        XCTAssertNil(viewport.animation(forKey: "dim"))
+        XCTAssertEqual(viewport.opacity, 0)
     }
 
-    func testShutterWaitsForLivePreviewBeforeOpeningAndStartingTheFlight() throws {
+    func testShutterSchedulesReopeningByTheDeadlineAndShortensTheHoldForFreshFrames() throws {
         let image = try sample()
         var shot = ShutterExposure(id: UUID(), waitsForLivePreview: true)
         let source = CGRect(x: 0, y: 40, width: 320, height: 426)
@@ -113,21 +124,74 @@ final class CameraShutterTransitionTests: XCTestCase {
         show(at: 0)
         let photo = try XCTUnwrap(view.layer.sublayers?.first)
         let blade = try XCTUnwrap(view.layer.sublayers?.last?.sublayers?.first?.sublayers?.first?.mask as? CAShapeLayer)
-        let closing = try XCTUnwrap(blade.animation(forKey: "path"))
-        XCTAssertEqual(closing.duration, ShutterIrisTiming.closing)
-        show(at: 0.50)
+        let fallback = try XCTUnwrap(blade.animation(forKey: "path") as? CAKeyframeAnimation)
+        XCTAssertEqual(fallback.duration, ShutterExposure.maximumPreviewWait + ShutterIrisTiming.opening, accuracy: 0.001)
+        let fallbackOpening = try XCTUnwrap(fallback.keyTimes?.first {
+            $0.doubleValue * fallback.duration > ShutterIrisTiming.closing + 0.01
+        }).doubleValue * fallback.duration
+        XCTAssertEqual(fallbackOpening, ShutterExposure.maximumPreviewWait, accuracy: 0.001)
+        show(at: 0.25)
         XCTAssertNil(photo.animation(forKey: "flight"))
-        let closed = AperturePose.closed.outline(for: 0, in: source.size)
-        XCTAssertEqual(blade.path, closed.face)
 
-        let resumedAt = shot.startedAt + 0.57
+        let delay = 0.28
+        let resumedAt = shot.startedAt + delay
         shot.previewResumedAt = resumedAt
-        show(at: 0.57)
+        show(at: delay)
         let opening = try XCTUnwrap(blade.animation(forKey: "path") as? CAKeyframeAnimation)
-        XCTAssertEqual(blade.convertTime(opening.beginTime, to: nil), resumedAt, accuracy: 0.001)
-        XCTAssertEqual(opening.duration, ShutterIrisTiming.opening)
+        XCTAssertEqual(blade.convertTime(opening.beginTime, to: nil), shot.startedAt, accuracy: 0.001)
+        let shortenedOpening = try XCTUnwrap(opening.keyTimes?.first {
+            $0.doubleValue * opening.duration > ShutterIrisTiming.closing + 0.01
+        }).doubleValue * opening.duration
+        XCTAssertEqual(shortenedOpening, delay, accuracy: 0.001)
+        XCTAssertEqual(opening.duration, delay + ShutterIrisTiming.opening, accuracy: 0.001)
         let flight = try XCTUnwrap(photo.animation(forKey: "flight"))
-        XCTAssertEqual(photo.convertTime(flight.beginTime, to: nil), resumedAt + opening.duration, accuracy: 0.001)
+        XCTAssertEqual(photo.convertTime(flight.beginTime, to: nil), resumedAt + ShutterIrisTiming.opening, accuracy: 0.001)
+    }
+
+    func testRecentFramesFromBeforeExposureEndedCannotOpenTheIris() {
+        let shot = ShutterExposure(id: UUID(), startedAt: 10, waitsForLivePreview: true)
+        XCTAssertNil(shot.previewOpening(at: 10.20, exposureEndedAt: 10.16, frameCapturedAt: 10.19))
+        XCTAssertNil(shot.previewOpening(at: 10.24, exposureEndedAt: 10.22, frameCapturedAt: 10.21))
+        XCTAssertNil(shot.previewOpening(at: 10.30, exposureEndedAt: 10.12, frameCapturedAt: 10.15))
+        XCTAssertEqual(shot.previewOpening(at: 10.24, exposureEndedAt: 10.20, frameCapturedAt: 10.23), 10.24)
+        XCTAssertEqual(shot.previewOpening(at: 10.60, exposureEndedAt: nil, frameCapturedAt: nil),
+                       shot.startedAt + ShutterExposure.maximumPreviewWait)
+    }
+
+    func testBadgeIsRevealedAtFlightArrivalAndLateImagesRevealDirectly() async throws {
+        let source = CGRect(x: 0, y: 40, width: 320, height: 426)
+        let badge = CGRect(x: 16, y: 530, width: 46, height: 46)
+        let image = try sample()
+        let view = ShutterTransitionView()
+        var shot = ShutterExposure(id: UUID())
+        shot.badgeSnapshot = RecentPhotoThumbnail(id: UUID(), image: nil)
+        let arrival = shot.startedAt + ShutterIrisTiming.duration + ShutterExposure.flightDuration
+        var revealed: [UUID] = []
+        view.onBadgeReveal = { id in
+            XCTAssertGreaterThanOrEqual(CACurrentMediaTime(), arrival - 0.01)
+            revealed.append(id)
+        }
+        view.present(shot, image: image, viewport: source, badge: badge, corner: 12,
+                     rotation: 0, reduceMotion: false, style: .dark, at: shot.startedAt)
+        let photo = try XCTUnwrap(view.layer.sublayers?.first)
+        try await Task.sleep(for: .milliseconds(140))
+        XCTAssertTrue(revealed.isEmpty)
+        try await Task.sleep(for: .seconds(max(0, arrival - CACurrentMediaTime()) + 0.06))
+        XCTAssertEqual(revealed, [shot.id])
+        XCTAssertEqual(photo.opacity, 1)
+        shot.badgeSnapshot = nil
+        view.present(shot, image: image, viewport: source, badge: badge, corner: 12,
+                     rotation: 0, reduceMotion: false, style: .dark)
+        XCTAssertEqual(photo.opacity, 0)
+
+        let late = ShutterExposure(id: UUID(), startedAt: CACurrentMediaTime() - 0.60)
+        view.present(late, image: nil, viewport: source, badge: badge, corner: 12,
+                     rotation: 0, reduceMotion: false, style: .dark, at: late.startedAt)
+        view.present(late, image: image, viewport: source, badge: badge, corner: 12,
+                     rotation: 0, reduceMotion: false, style: .dark)
+        XCTAssertNil(view.layer.sublayers?.first?.animation(forKey: "flight"))
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(revealed, [shot.id, late.id])
     }
 
     func testFlightInDarkCameraWithLightAppAppearance() async throws {
@@ -192,7 +256,8 @@ final class CameraShutterTransitionTests: XCTestCase {
         func span(_ observations: [TimeInterval]) -> TimeInterval {
             (observations.last ?? 0) - (observations.first ?? 0)
         }
-        XCTAssertGreaterThan(span(closed), 0.02)
+        XCTAssertFalse(closed.isEmpty, "At least one presented frame must fully cover the finder")
+        XCTAssertLessThan(span(closed), 0.10, "A delayed thumbnail must not hold the iris closed")
         XCTAssertFalse(coveredByStill)
         XCTAssertGreaterThan(span(travelling), 0.18)
         XCTAssertTrue(reachedBadge)

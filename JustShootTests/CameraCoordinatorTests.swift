@@ -9,8 +9,8 @@ private final class CaptureCameraStub: CameraCaptureControlling {
     struct Callbacks {
         let hdrFormat: CameraRAWFormat?
         let still: @MainActor (CaptureStill) async -> Void
-        let willCapture: () -> Void
-        let exposed: () -> Void
+        let willCapture: (TimeInterval) -> Void
+        let exposed: (TimeInterval) -> Void
         let finalStill: (Data) -> Void
         let ready: () -> Void
         let result: (Result<CaptureResult, CameraCaptureFailure>) -> Void
@@ -70,8 +70,8 @@ private final class CaptureCameraStub: CameraCaptureControlling {
     }
     func capture(admission token: CameraCaptureAdmission.Token, live: Bool, hdrFormat: CameraRAWFormat?,
                  previewFrame: CameraPreviewFrame,
-                 trace: DiagnosticTrace, onWillCapture: @escaping () -> Void,
-                 onExposureComplete: @escaping () -> Void, onShutterReady: @escaping () -> Void,
+                 trace: DiagnosticTrace, onWillCapture: @escaping (TimeInterval) -> Void,
+                 onExposureComplete: @escaping (TimeInterval) -> Void, onShutterReady: @escaping () -> Void,
                  onStillCaptured: @escaping @MainActor (CaptureStill) async -> Void,
                  onFinalStill: @escaping (Data) -> Void,
                  completion: @escaping (Result<CaptureResult, CameraCaptureFailure>) -> Void) {
@@ -126,11 +126,11 @@ final class CameraCoordinatorTests: XCTestCase {
         let selected = try selection()
 
         await coordinator.capture(selection: selected, currentLookKey: { "different-film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertTrue(recorded.isEmpty)
 
         await coordinator.capture(selection: selected, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertEqual(recorded.count, 1)
         XCTAssertTrue(camera.callbacks.isEmpty)
     }
@@ -141,7 +141,7 @@ final class CameraCoordinatorTests: XCTestCase {
             let pipeline = CapturePipelineStub()
             let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
             await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-                onAccepted: {}, onWillCapture: { _ in })
+                onAccepted: {}, onWillCapture: { _, _ in })
             camera.callbacks[0].ready()
             camera.callbacks[0].result(.failure(failure))
             XCTAssertEqual(coordinator.error, failure.message)
@@ -157,7 +157,7 @@ final class CameraCoordinatorTests: XCTestCase {
             let pipeline = CapturePipelineStub()
             let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
             await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-                onAccepted: {}, onWillCapture: { _ in })
+                onAccepted: {}, onWillCapture: { _, _ in })
             camera.diagnosticGeneration += 1
             if leavesCamera { camera.captureFeedbackGeneration += 1 }
             camera.callbacks[0].ready()
@@ -174,7 +174,7 @@ final class CameraCoordinatorTests: XCTestCase {
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         pipeline.onReserve = { camera.diagnosticGeneration += 1 }
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertEqual(coordinator.error, CameraCaptureFailure.interrupted.message)
         XCTAssertTrue(camera.callbacks.isEmpty)
         XCTAssertFalse(coordinator.isShutterBusy)
@@ -189,7 +189,7 @@ final class CameraCoordinatorTests: XCTestCase {
         pipeline.onReserve = { await withCheckedContinuation { resumeStorage = $0 } }
         let selected = try selection()
         let task = Task { await coordinator.capture(selection: selected, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in }) }
+            onAccepted: {}, onWillCapture: { _, _ in }) }
         let limit = Date().addingTimeInterval(2)
         while coordinator.error == nil, Date() < limit { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(coordinator.error, CameraCaptureFailure.preparationTimedOut.message)
@@ -211,7 +211,7 @@ final class CameraCoordinatorTests: XCTestCase {
             let pipeline = CapturePipelineStub()
             let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
             await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-                onAccepted: {}, onWillCapture: { _ in })
+                onAccepted: {}, onWillCapture: { _, _ in })
             let callbacks = try XCTUnwrap(camera.callbacks.first)
             try await Task.sleep(for: .milliseconds(450))
             XCTAssertEqual(coordinator.isShutterBusy, issued)
@@ -240,22 +240,29 @@ final class CameraCoordinatorTests: XCTestCase {
         let pipeline = CapturePipelineStub()
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         var feedback: [UUID] = []
+        var feedbackTime: TimeInterval?
+        var endTime: TimeInterval?
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { feedback.append($0) })
+            onAccepted: {}, onWillCapture: { id, time in
+                feedback.append(id)
+                feedbackTime = time
+            }, onExposureComplete: { _, time in endTime = time })
         let id = try XCTUnwrap(coordinator.activeShutterID)
         XCTAssertTrue(feedback.isEmpty)
         let first = try XCTUnwrap(camera.callbacks.first)
-        first.willCapture()
-        first.exposed()
+        first.willCapture(10)
+        first.exposed(10.03)
         XCTAssertEqual(feedback, [id])
+        XCTAssertEqual(feedbackTime, 10)
+        XCTAssertEqual(endTime, 10.03)
         XCTAssertEqual(pipeline.preview?.id, id)
         first.ready()
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { feedback.append($0) })
-        first.willCapture()
+            onAccepted: {}, onWillCapture: { id, _ in feedback.append(id) })
+        first.willCapture(10)
         XCTAssertEqual(feedback, [id])
         camera.captureFeedbackGeneration += 1
-        camera.callbacks[1].willCapture()
+        camera.callbacks[1].willCapture(10)
         XCTAssertEqual(feedback, [id])
     }
 
@@ -268,21 +275,21 @@ final class CameraCoordinatorTests: XCTestCase {
         camera.isCaptureSceneActive = false
         camera.rotationAngle = 180
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { feedback.append($0) })
+            onAccepted: {}, onWillCapture: { id, _ in feedback.append(id) })
         let id = try XCTUnwrap(coordinator.activeShutterID)
         let callbacks = try XCTUnwrap(camera.callbacks.first)
         camera.isCaptureSceneActive = true
         camera.rotationAngle = 90
-        callbacks.willCapture()
-        callbacks.exposed()
+        callbacks.willCapture(10)
+        callbacks.exposed(10.03)
         XCTAssertEqual(feedback, [id])
         XCTAssertEqual(pipeline.previewFrame?.rotation, 2)
         callbacks.ready()
 
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { feedback.append($0) })
+            onAccepted: {}, onWillCapture: { id, _ in feedback.append(id) })
         camera.isCaptureSceneActive = false
-        camera.callbacks[1].willCapture()
+        camera.callbacks[1].willCapture(10)
         XCTAssertEqual(feedback, [id])
         camera.callbacks[1].ready()
     }
@@ -292,11 +299,11 @@ final class CameraCoordinatorTests: XCTestCase {
         let pipeline = CapturePipelineStub()
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         defer { camera.callbacks.removeAll() }
         XCTAssertTrue(coordinator.isShutterBusy)
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: { XCTFail("Duplicate press admitted") }, onWillCapture: { _ in })
+            onAccepted: { XCTFail("Duplicate press admitted") }, onWillCapture: { _, _ in })
         XCTAssertEqual(camera.callbacks.count, 1)
         try XCTUnwrap(camera.callbacks.first).ready()
         XCTAssertFalse(coordinator.isShutterBusy)
@@ -309,7 +316,7 @@ final class CameraCoordinatorTests: XCTestCase {
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         let unsupported = try selection(mode: .hdr, directHDRAvailable: true)
         await coordinator.capture(selection: unsupported, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertEqual(coordinator.error, CameraCaptureFailure.hdrUnavailable.message)
         XCTAssertTrue(camera.callbacks.isEmpty)
         XCTAssertTrue(pipeline.reserved.isEmpty)
@@ -318,7 +325,7 @@ final class CameraCoordinatorTests: XCTestCase {
         var supported = unsupported
         supported.hdrFormat = format
         await coordinator.capture(selection: supported, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         let callbacks = try XCTUnwrap(camera.callbacks.first)
         XCTAssertEqual(callbacks.hdrFormat, format)
         await callbacks.still(CaptureStill(imageData: Data([1]), pendingLivePhotoMovieURL: nil))
@@ -337,7 +344,7 @@ final class CameraCoordinatorTests: XCTestCase {
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         let hdr = try selection(mode: .hdr, deferredDelivery: true)
         await coordinator.capture(selection: hdr, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
 
         let callbacks = try XCTUnwrap(camera.callbacks.first)
         XCTAssertNil(callbacks.hdrFormat)
@@ -368,7 +375,7 @@ final class CameraCoordinatorTests: XCTestCase {
         var accepted = 0
         camera.entryPreparation.updateLUT(expectedKey: "warm-film", preparedKey: "film")
         await coordinator.capture(selection: try selection(), currentLookKey: { "warm-film" },
-            onAccepted: { accepted += 1 }, onWillCapture: { _ in })
+            onAccepted: { accepted += 1 }, onWillCapture: { _, _ in })
         XCTAssertEqual(accepted, 0)
         XCTAssertTrue(pipeline.reserved.isEmpty)
         XCTAssertTrue(camera.callbacks.isEmpty)
@@ -376,14 +383,14 @@ final class CameraCoordinatorTests: XCTestCase {
         camera.entryPreparation.updateLUT(expectedKey: "warm-film", preparedKey: "warm-film")
         let selected = try selection(lutKey: "warm-film")
         await coordinator.capture(selection: selected, currentLookKey: { "warm-film" },
-            onAccepted: { accepted += 1 }, onWillCapture: { _ in })
+            onAccepted: { accepted += 1 }, onWillCapture: { _, _ in })
         XCTAssertEqual(accepted, 0)
         XCTAssertTrue(pipeline.reserved.isEmpty)
         XCTAssertTrue(camera.callbacks.isEmpty)
 
         camera.entryPreparation.rendered(generation: 1, lutKey: "warm-film", capturedAt: 2)
         await coordinator.capture(selection: selected, currentLookKey: { "warm-film" },
-            onAccepted: { accepted += 1 }, onWillCapture: { _ in })
+            onAccepted: { accepted += 1 }, onWillCapture: { _, _ in })
         XCTAssertEqual(accepted, 1)
         XCTAssertEqual(camera.callbacks.count, 1)
         camera.callbacks.first?.ready()
@@ -396,7 +403,7 @@ final class CameraCoordinatorTests: XCTestCase {
         var key = "film"
         pipeline.onReserve = { key = "another" }
         await coordinator.capture(selection: try selection(), currentLookKey: { key },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertTrue(camera.callbacks.isEmpty)
         XCTAssertEqual(pipeline.cancelled.count, 1)
         XCTAssertFalse(camera.admission.isBusy)
@@ -411,14 +418,14 @@ final class CameraCoordinatorTests: XCTestCase {
         var selected = try selection()
         selected.lutIntensity = CameraCapturePolicy.defaultLUTIntensity
         await coordinator.capture(selection: selected, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertTrue(camera.callbacks.isEmpty)
 
         camera.frame?.lutIntensity = 0.88
         await coordinator.capture(selection: selected, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         let callbacks = try XCTUnwrap(camera.callbacks.first)
-        callbacks.exposed()
+        callbacks.exposed(10.03)
         XCTAssertEqual(pipeline.preview?.lutIntensity, 0.88)
         XCTAssertEqual(pipeline.preview?.withPhotoDisplayTime(1).curve, .preset(.punch))
         callbacks.ready()
@@ -433,7 +440,7 @@ final class CameraCoordinatorTests: XCTestCase {
             camera.isCaptureSceneActive = false
         }
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertTrue(camera.callbacks.isEmpty)
         XCTAssertEqual(pipeline.cancelled.count, 1)
         XCTAssertFalse(coordinator.isShutterBusy)
@@ -446,7 +453,7 @@ final class CameraCoordinatorTests: XCTestCase {
         pipeline.hasRoom = false
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertTrue(camera.callbacks.isEmpty)
         XCTAssertFalse(camera.admission.isBusy)
         XCTAssertFalse(coordinator.isShutterBusy)
@@ -458,7 +465,7 @@ final class CameraCoordinatorTests: XCTestCase {
         let pipeline = CapturePipelineStub()
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertTrue(camera.callbacks.isEmpty)
         XCTAssertEqual(pipeline.cancelled.count, 1)
         XCTAssertFalse(coordinator.isShutterBusy)
@@ -471,10 +478,10 @@ final class CameraCoordinatorTests: XCTestCase {
         let pipeline = CapturePipelineStub()
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         await coordinator.capture(selection: try selection(live: true), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         let callbacks = try XCTUnwrap(camera.callbacks.first)
         XCTAssertNil(pipeline.preview)
-        callbacks.exposed()
+        callbacks.exposed(10.03)
         XCTAssertEqual(pipeline.preview?.id, coordinator.activeShutterID)
         XCTAssertEqual(pipeline.preview?.grainSeed, 42)
         await callbacks.still(CaptureStill(imageData: Data([1]), pendingLivePhotoMovieURL: nil))
@@ -499,7 +506,7 @@ final class CameraCoordinatorTests: XCTestCase {
         let pipeline = CapturePipelineStub()
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         await coordinator.capture(selection: try selection(), currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         let callbacks = try XCTUnwrap(camera.callbacks.first)
         await callbacks.still(CaptureStill(imageData: Data([1]), pendingLivePhotoMovieURL: nil))
         let captureID = try XCTUnwrap(pipeline.checkpoints.first?.id)
@@ -518,10 +525,10 @@ final class CameraCoordinatorTests: XCTestCase {
         let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline)
         let selected = try selection(live: true)
         await coordinator.capture(selection: selected, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         camera.callbacks[0].ready()
         await coordinator.capture(selection: selected, currentLookKey: { "film" },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         XCTAssertEqual(camera.callbacks.count, 2)
         camera.callbacks[0].result(.failure(.imageUnavailable))
         XCTAssertTrue(coordinator.isShutterBusy)

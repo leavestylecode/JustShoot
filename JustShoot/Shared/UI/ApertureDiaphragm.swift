@@ -2,14 +2,15 @@ import UIKit
 
 enum ShutterIrisTiming {
     static let closing: TimeInterval = 0.18
-    static let closed: TimeInterval = 0.05
-    static let opening: TimeInterval = 0.19
-    static let duration = closing + closed + opening
+    static let closed: TimeInterval = 0.035
+    static let opening: TimeInterval = 0.14
+    static let earliestOpening = closing + closed
+    static let duration = earliestOpening + opening
 }
 
 /// Adjacent blades share a curved seam. Their inner lips form the six-sided opening.
 struct AperturePose {
-    enum Motion { case startup, shutter, shutterClosing, entry }
+    enum Motion { case startup, shutter, entry }
     static let bladeCount = 6
     static let closed = Self(time: 0, radius: 0, rotation: -0.38)
     let time: Double
@@ -19,18 +20,16 @@ struct AperturePose {
     static func poses(in size: CGSize, motion: Motion) -> [Self] {
         let corner = hypot(size.width, size.height) / 2
         let clearRadius = (corner + 4) / cos(.pi / CGFloat(bladeCount))
-        let isShutter = motion == .shutter || motion == .shutterClosing
+        let isShutter = motion == .shutter
         let initialRadius = isShutter ? clearRadius : 36 * (1 - 2 * AppBrand.ringStrokeFraction)
         let closedAt: Double = switch motion {
-        case .shutterClosing: 1
         case .shutter: ShutterIrisTiming.closing / ShutterIrisTiming.duration
         case .startup, .entry: 0.22
         }
-        if motion == .shutterClosing { return closingPoses(initialRadius: initialRadius, end: closedAt, isShutter: true) }
         let opensAt: Double = switch motion {
-        case .shutter: 1 - ShutterIrisTiming.opening / ShutterIrisTiming.duration
+        case .shutter: ShutterIrisTiming.earliestOpening / ShutterIrisTiming.duration
         case .startup: 0.28
-        case .entry, .shutterClosing: 0
+        case .entry: 0
         }
         let opening = (0...12).map { step in
             let t = CGFloat(step) / 12
@@ -166,6 +165,7 @@ final class ApertureDiaphragm {
     }
 
     func animate(at start: CFTimeInterval, duration: TimeInterval, using motion: AperturePose.Motion? = nil,
+                 shutterOpeningOffset: TimeInterval? = nil,
                  delegate: (any CAAnimationDelegate)? = nil) {
         let size = layer.bounds.size
         let motion = motion ?? self.motion
@@ -176,10 +176,19 @@ final class ApertureDiaphragm {
             cachedSize = size
             cachedMotion = motion
         }
+        // Only the hold changes when the live view resumes. Reuse the blade paths.
+        let times = if let shutterOpeningOffset {
+            keyTimes.map { key in
+                let elapsed = key.doubleValue * ShutterIrisTiming.duration
+                let isOpening = elapsed > ShutterIrisTiming.closing + ShutterIrisTiming.closed / 2
+                let adjusted = isOpening ? shutterOpeningOffset + elapsed - ShutterIrisTiming.earliestOpening : elapsed
+                return NSNumber(value: min(1, adjusted / duration))
+            }
+        } else { keyTimes }
         func animatePath(_ shape: CAShapeLayer, through paths: [CGPath]) {
             let animation = CAKeyframeAnimation(keyPath: "path")
             animation.values = paths
-            animation.keyTimes = keyTimes
+            animation.keyTimes = times
             animation.duration = duration
             animation.beginTime = shape.convertTime(start, from: nil)
             animation.fillMode = .backwards

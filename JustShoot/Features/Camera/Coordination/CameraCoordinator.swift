@@ -25,8 +25,8 @@ protocol CameraCaptureControlling: AnyObject {
                                admission: CameraCaptureAdmission.Token) async -> CameraPreviewFrame?
     func capture(admission: CameraCaptureAdmission.Token, live: Bool, hdrFormat: CameraRAWFormat?,
                  previewFrame: CameraPreviewFrame,
-                 trace: DiagnosticTrace, onWillCapture: @escaping () -> Void,
-                 onExposureComplete: @escaping () -> Void, onShutterReady: @escaping () -> Void,
+                 trace: DiagnosticTrace, onWillCapture: @escaping (TimeInterval) -> Void,
+                 onExposureComplete: @escaping (TimeInterval) -> Void, onShutterReady: @escaping () -> Void,
                  onStillCaptured: @escaping @MainActor (CaptureStill) async -> Void,
                  onFinalStill: @escaping (Data) -> Void,
                  completion: @escaping (Result<CaptureResult, CameraCaptureFailure>) -> Void)
@@ -89,8 +89,8 @@ final class CameraCoordinator: ObservableObject {
     func capture(selection: CameraCaptureSelection?, currentLookKey: () -> String,
                  previewMaxPixel: Int = CapturePreviewRenderer.badgePixel,
                  onAccepted: () -> Void,
-                 onWillCapture: @escaping (UUID) -> Void,
-                 onExposureComplete: @escaping (UUID) -> Void = { _ in }) async {
+                 onWillCapture: @escaping (UUID, TimeInterval) -> Void,
+                 onExposureComplete: @escaping (UUID, TimeInterval) -> Void = { _, _ in }) async {
         guard camera.entryPreparation.isRevealed, camera.readiness == .ready else {
             camera.diagnostics.event("shutter_ignored", "reason=camera_preparing")
             Log.capture.debug("shutter_ignored reason=camera_preparing")
@@ -216,15 +216,15 @@ final class CameraCoordinator: ObservableObject {
         handedToCamera = true
         let pipeline = self.pipeline
         camera.capture(admission: admission, live: wantsLive, hdrFormat: hdrFormat, previewFrame: frame, trace: trace,
-            onWillCapture: {
+            onWillCapture: { startedAt in
                 Log.capture.info("will_capture dt_from_tap=\(Log.ms(since: tapTime))ms")
                 if self.activeShutterID == captureID,
                    self.camera.captureFeedbackGeneration == attempt.feedbackGeneration, self.camera.isCaptureSceneActive {
-                    trace.event("shutter_feedback")
-                    onWillCapture(captureID)
+                    trace.event("shutter_feedback", "callback_to_main_ms=\(Diagnostics.milliseconds(since: startedAt))")
+                    onWillCapture(captureID, startedAt)
                 }
-            }, onExposureComplete: {
-                onExposureComplete(captureID)
+            }, onExposureComplete: { endedAt in
+                onExposureComplete(captureID, endedAt)
                 let photoFrame = frame.orientedForCapture(rotationAngle: admission.rotationAngle)
                 pipeline.preparePreview(photoFrame, recipe: recipe, lut: selection.lut, maxPixel: previewMaxPixel)
                 trace.event("exposure_complete_main")
@@ -290,8 +290,8 @@ final class CameraCoordinator: ObservableObject {
 extension CameraManager: CameraCaptureControlling {
     func capture(admission: CameraCaptureAdmission.Token, live: Bool, hdrFormat: CameraRAWFormat?,
                  previewFrame: CameraPreviewFrame,
-                 trace: DiagnosticTrace, onWillCapture: @escaping () -> Void,
-                 onExposureComplete: @escaping () -> Void, onShutterReady: @escaping () -> Void,
+                 trace: DiagnosticTrace, onWillCapture: @escaping (TimeInterval) -> Void,
+                 onExposureComplete: @escaping (TimeInterval) -> Void, onShutterReady: @escaping () -> Void,
                  onStillCaptured: @escaping @MainActor (CaptureStill) async -> Void,
                  onFinalStill: @escaping (Data) -> Void,
                  completion: @escaping (Result<CaptureResult, CameraCaptureFailure>) -> Void) {

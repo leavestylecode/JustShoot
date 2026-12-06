@@ -57,6 +57,7 @@ struct RecentPhotosBadge: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Binding var lastThumbnailHint: RecentPhotoThumbnail?
     let pendingPreview: CapturePreview?
+    let heldThumbnail: RecentPhotoThumbnail?
     let isShutterBusy: Bool
     let isProcessing: Bool
     let controlRotationAngle: Angle
@@ -87,6 +88,7 @@ struct RecentPhotosBadge: View {
     init(
         lastThumbnailHint: Binding<RecentPhotoThumbnail?>,
         pendingPreview: CapturePreview? = nil,
+        heldThumbnail: RecentPhotoThumbnail? = nil,
         isShutterBusy: Bool,
         isProcessing: Bool,
         controlRotationAngle: Angle,
@@ -96,6 +98,7 @@ struct RecentPhotosBadge: View {
     ) {
         self._lastThumbnailHint = lastThumbnailHint
         self.pendingPreview = pendingPreview
+        self.heldThumbnail = heldThumbnail
         self.isShutterBusy = isShutterBusy
         self.isProcessing = isProcessing
         self.controlRotationAngle = controlRotationAngle
@@ -107,9 +110,10 @@ struct RecentPhotosBadge: View {
 
     var body: some View {
         let hint = currentHint
-        let thumbnail = pendingPreview?.image ?? hint?.image
-        let thumbnailID = pendingPreview?.id ?? hint?.captureID ?? hint?.id
-        let isDeveloping = pendingPreview != nil && isProcessing
+        let visiblePendingID = heldThumbnail == nil ? pendingPreview?.id : nil
+        let thumbnail = heldThumbnail == nil ? pendingPreview?.image ?? hint?.image : heldThumbnail?.image
+        let thumbnailID = heldThumbnail.map { $0.captureID ?? $0.id } ?? pendingPreview?.id ?? hint?.captureID ?? hint?.id
+        let isDeveloping = visiblePendingID != nil && isProcessing
         return Button { openRecentPhotos() } label: {
             ZStack {
                 if let thumbnail {
@@ -122,7 +126,7 @@ struct RecentPhotosBadge: View {
                         .saturation(isDeveloping ? 0.82 : 1)
                         .contrast(isDeveloping ? 0.92 : 1)
                         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: pendingPreview?.id)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: isDeveloping)
                         .id(thumbnailID)
                         .transition(.opacity)
                 } else {
@@ -142,15 +146,15 @@ struct RecentPhotosBadge: View {
             .anchorPreference(key: ShutterAnchors.self, value: .bounds) { [.recentPhoto: $0] }
         }
         .buttonStyle(ThumbnailButtonStyle())
-        .onChange(of: pendingPreview?.id) { _, id in
+        .onChange(of: visiblePendingID) { _, id in
             if let id { DiagnosticTrace(id: id.uuidString).event("capture_badge_displayed") }
         }
         .accessibilityLabel("Most recent photo")
         .accessibilityValue(isProcessing ? Text("Saving…") : Text(""))
         .accessibilityHint(pendingPreview != nil ? Text("Preview while saving")
             : photos.isEmpty && currentHint == nil ? Text("No photos yet") : Text("Open larger view"))
-        // 仅在快门 race 窗口禁用，让详情页可以在后处理进行中正常打开历史照片。
-        .disabled((photos.isEmpty && currentHint == nil && pendingPreview == nil) || isShutterBusy)
+        // Keep the older thumbnail visible during flight without making it open the new photo.
+        .disabled((photos.isEmpty && currentHint == nil && pendingPreview == nil) || isShutterBusy || heldThumbnail != nil)
         .task(id: ThumbnailRequest(revision: thumbnailRevision, photoID: photos.first?.id)) {
             await loadFromQuery()
         }

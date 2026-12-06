@@ -154,7 +154,7 @@ private struct ActiveCameraView: View {
             do {
                 if exposure.waitsForLivePreview {
                     let resumedAt = try await exposure.waitForLivePreview(from: cameraManager) {
-                        shutterExposure?.id == exposure.id && shutterExposure?.nativeExposureEnded == true
+                        shutterExposure?.id == exposure.id ? shutterExposure?.nativeExposureEndedAt : nil
                     }
                     guard shutterExposure?.id == exposure.id else { return }
                     shutterExposure?.previewResumedAt = resumedAt
@@ -276,8 +276,7 @@ private struct ActiveCameraView: View {
                 .animation(.easeOut(duration: 0.2), value: isCaptureInterfaceReady)
             }
         }
-        .modifier(CameraShutterTransition(exposure: isIPad ? nil : shutterExposure, image: shutterImage,
-            viewfinderCorner: 12, badgeRotation: controlRotationAngle, reduceMotion: reduceMotion))
+        .modifier(shutterTransition(corner: 12, isActive: !isIPad))
         .accessibilityHidden(cameraManager.entryPreparation.failure != nil)
         .overlay {
             if let failure = cameraManager.entryPreparation.failure {
@@ -296,6 +295,17 @@ private struct ActiveCameraView: View {
         if let preview = capturePipeline.lastPreview, preview.id == id { return preview.image }
         if let completion = capturePipeline.lastCompletion, completion.captureID == id { return completion.thumbnail }
         return nil
+    }
+
+    private func shutterTransition(corner: CGFloat, isActive: Bool = true) -> CameraShutterTransition {
+        CameraShutterTransition(exposure: isActive ? shutterExposure : nil, image: shutterImage,
+            viewfinderCorner: corner, badgeRotation: controlRotationAngle, reduceMotion: reduceMotion,
+            onBadgeReveal: { id in
+                guard shutterExposure?.id == id else { return }
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { shutterExposure?.badgeSnapshot = nil }
+            })
     }
 
     private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -330,8 +340,7 @@ private struct ActiveCameraView: View {
             toolCount: iPadToolCount,
             zoomCount: cameraManager.focalInfo.options.count,
             permissionCount: permissionControlCount,
-            shutterTransition: CameraShutterTransition(exposure: shutterExposure, image: shutterImage,
-                viewfinderCorner: 0, badgeRotation: controlRotationAngle, reduceMotion: reduceMotion)) { layout in
+            shutterTransition: shutterTransition(corner: 0)) { layout in
             viewfinder(obscuredBy: showFilmPicker
                 ? layout.picker.offsetBy(dx: -layout.preview.minX, dy: -layout.preview.minY) : nil)
         } tools: { axis in
@@ -518,6 +527,7 @@ private struct ActiveCameraView: View {
         RecentPhotosBadge(
             lastThumbnailHint: $lastPhotoThumbnail,
             pendingPreview: capturePipeline.lastPreview,
+            heldThumbnail: reduceMotion ? nil : shutterExposure?.badgeSnapshot,
             isShutterBusy: coordinator.isShutterBusy && coordinator.activeShutterID != capturePipeline.lastPreview?.id,
             isProcessing: capturePipeline.lastPreview.map { capturePipeline.isProcessing($0.id) } ?? false,
             controlRotationAngle: controlRotationAngle,
@@ -830,11 +840,18 @@ private struct ActiveCameraView: View {
                     try? await Task.sleep(for: .milliseconds(100))
                     shutterPressed = false
                 }
-            }, onWillCapture: { id in
+            }, onWillCapture: { id, startedAt in
                 guard shutterAnimationEnabled, !isReviewingPhotos else { return }
-                shutterExposure = ShutterExposure(id: id, waitsForLivePreview: !reduceMotion)
-            }, onExposureComplete: { id in
-                if shutterExposure?.id == id { shutterExposure?.nativeExposureEnded = true }
+                var exposure = ShutterExposure(id: id, startedAt: startedAt, waitsForLivePreview: !reduceMotion)
+                if !reduceMotion, CACurrentMediaTime() - startedAt <= ShutterExposure.lateMountThreshold {
+                    let previous = capturePipeline.lastPreview.map {
+                        RecentPhotoThumbnail(id: $0.id, image: $0.image, captureDate: $0.captureDate, captureID: $0.id)
+                    }
+                    exposure.badgeSnapshot = previous ?? lastPhotoThumbnail ?? RecentPhotoThumbnail(id: id, image: nil)
+                }
+                shutterExposure = exposure
+            }, onExposureComplete: { id, endedAt in
+                if shutterExposure?.id == id { shutterExposure?.nativeExposureEndedAt = endedAt }
             })
     }
 

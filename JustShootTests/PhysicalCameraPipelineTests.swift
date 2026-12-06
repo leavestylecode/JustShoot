@@ -203,6 +203,26 @@ final class PhysicalCameraPipelineTests: XCTestCase {
 
     @MainActor
     func testShutterTransitionDuringOneExposureWithoutSavingToPhotos() async throws {
+        try await verifyShutterTransition(sound: .automatic, flash: .off)
+    }
+
+    @MainActor
+    func testShutterTransitionWithForcedSoundAndFlashWithoutSavingToPhotos() async throws {
+        try await verifyShutterTransition(sound: .on, flash: .on)
+    }
+
+    @MainActor
+    func testShutterTransitionWithForcedSoundWithoutSavingToPhotos() async throws {
+        try await verifyShutterTransition(sound: .on, flash: .off)
+    }
+
+    @MainActor
+    func testMutedShutterTransitionWithoutSavingToPhotos() async throws {
+        try await verifyShutterTransition(sound: .off, flash: .off)
+    }
+
+    @MainActor
+    private func verifyShutterTransition(sound: ShutterSoundMode, flash: FlashMode) async throws {
         guard ProcessInfo.processInfo.environment["JUSTSHOOT_VALIDATE_SHUTTER_TRANSITION"] == "1" else {
             throw XCTSkip("Opt in to one physical exposure without a Photos import")
         }
@@ -221,6 +241,8 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         await pipeline.configure(container: container)
         let camera = CameraManager()
         defer { camera.stopSession() }
+        camera.setShutterSound(sound)
+        camera.flashMode = flash
         let source = FilmSource.preset(.fujiProvia100F)
         let key = "shutter-transition-validation"
         let lut = try await FilmCapturePreparation.shared.displayLUT(source: source, curve: .builtIn(.none))
@@ -245,6 +267,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         }
         let token = try XCTUnwrap(camera.beginCaptureAdmission())
         defer { camera.cancelCaptureAdmission(token) }
+        let trace = DiagnosticTrace(id: token.id.uuidString)
         let reserved = await pipeline.reserve(lutBytes: lut.byteCount, id: token.id)
         XCTAssertEqual(try XCTUnwrap(reserved), token.id)
         defer { pipeline.cancelReservation(token.id) }
@@ -255,6 +278,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             grainSeed: frame.grainSeed, location: nil, lutDimension: lut.dimension, chromaticSceneCCT: nil)
         let overlay = ShutterTransitionView(frame: window.bounds)
         window.addSubview(overlay)
+        defer { overlay.cancelBadgeReveal() }
         let viewport = CameraFraming.centeredCrop(in: overlay.bounds, aspect: camera.previewAspectRatio)
         let badge = CGRect(x: viewport.minX, y: viewport.maxY - 46, width: 46, height: 46)
         var exposure: ShutterExposure?
@@ -265,6 +289,12 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         var previewImage: UIImage?
         var stillSize: CGSize?
         var reopeningFrameAge: TimeInterval?
+        var firstPostExposureFrame: TimeInterval?
+        var badgeRevealTimes: [TimeInterval] = []
+        overlay.onBadgeReveal = { id in
+            XCTAssertEqual(id, token.id)
+            badgeRevealTimes.append(CACurrentMediaTime())
+        }
         func present() {
             guard let exposure else { return }
             overlay.present(exposure, image: previewImage, viewport: viewport, badge: badge,
@@ -277,20 +307,20 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             present()
         }
         defer { observation.cancel() }
-        camera.capturePhoto(admission: token, previewFrame: frame, onWillCapture: {
-            let moment = ShutterExposure(id: token.id, waitsForLivePreview: true)
+        camera.capturePhoto(admission: token, previewFrame: frame, trace: trace, onWillCapture: { startedAt in
+            let moment = ShutterExposure(id: token.id, startedAt: startedAt, waitsForLivePreview: true)
             exposure = moment
             present()
             resumeTask = Task { @MainActor in
                 let resumedAt = try await moment.waitForLivePreview(from: camera) {
-                    exposure?.nativeExposureEnded == true
+                    exposure?.nativeExposureEndedAt
                 }
                 reopeningFrameAge = camera.previewFrames.presentedFrame.map { resumedAt - $0.capturedAt }
                 exposure?.previewResumedAt = resumedAt
                 present()
             }
-        }, onExposureComplete: {
-            exposure?.nativeExposureEnded = true
+        }, onExposureComplete: { endedAt in
+            exposure?.nativeExposureEndedAt = endedAt
             pipeline.preparePreview(frame.orientedForCapture(rotationAngle: token.rotationAngle), recipe: recipe, lut: lut)
         }) { result in
             switch result {
@@ -317,7 +347,12 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             if let exposure, CACurrentMediaTime() - exposure.startedAt < 2 {
                 mainGap = max(mainGap, now - latestPoll)
                 if let last = camera.previewHealth().lastFrameAt { inputAge = max(inputAge, now - last) }
-                if let last = camera.previewFrames.presentedFrame?.presentedAt { presentedAge = max(presentedAge, now - last) }
+                if let current = camera.previewFrames.presentedFrame, let last = current.presentedAt {
+                    presentedAge = max(presentedAge, now - last)
+                    if firstPostExposureFrame == nil, let ended = exposure.nativeExposureEndedAt, current.capturedAt >= ended {
+                        firstPostExposureFrame = last - exposure.startedAt
+                    }
+                }
             }
             latestPoll = now
             if let iris = overlay.layer.sublayers?.last?.sublayers?.first, let visible = iris.presentation() {
@@ -333,13 +368,13 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                     observedFlight = true
                 }
             }
-            if nativeFinished, let exposure, CACurrentMediaTime() - exposure.startedAt > ShutterExposure.lifetime { break }
+            if nativeFinished, let exposure, CACurrentMediaTime() - exposure.startedAt > ShutterExposure.lifetime,
+               firstPostExposureFrame != nil, !badgeRevealTimes.isEmpty { break }
             try await Task.sleep(for: .milliseconds(12))
         }
         XCTAssertTrue(nativeFinished)
         XCTAssertTrue(irisCoveredCenter, "The displayed shutter blades must close over the viewfinder")
         XCTAssertTrue(irisClearedCenter, "The displayed shutter blades must reopen")
-        XCTAssertTrue(observedFlight)
         XCTAssertFalse(finderCovered)
         let still = try XCTUnwrap(stillSize)
         let thumbnail = try XCTUnwrap(previewImage).size
@@ -349,11 +384,42 @@ final class PhysicalCameraPipelineTests: XCTestCase {
         let shot = try XCTUnwrap(exposure)
         let reopeningDelay = try XCTUnwrap(shot.previewResumedAt) - shot.startedAt
         let reopeningAge = try XCTUnwrap(reopeningFrameAge)
-        XCTAssertLessThan(delay, ShutterExposure.latestPreviewDelay)
-        XCTAssertGreaterThanOrEqual(reopeningDelay, ShutterIrisTiming.closing + ShutterIrisTiming.closed)
-        XCTAssertLessThan(reopeningDelay, ShutterExposure.maximumPreviewWait + 0.1)
+        let flightDeadline = reopeningDelay + ShutterIrisTiming.opening + ShutterExposure.flightGrace
+        if delay < flightDeadline - 0.03 { XCTAssertTrue(observedFlight) }
+        if delay > flightDeadline + 0.03 { XCTAssertFalse(observedFlight) }
+        XCTAssertGreaterThanOrEqual(reopeningDelay, ShutterIrisTiming.earliestOpening - 0.001)
+        XCTAssertLessThanOrEqual(reopeningDelay, ShutterExposure.maximumPreviewWait + 0.001)
+        XCTAssertEqual(badgeRevealTimes.count, 1)
+        let badgeDelay = try XCTUnwrap(badgeRevealTimes.first) - shot.startedAt
+        if observedFlight {
+            let arrival = max(delay, reopeningDelay + ShutterIrisTiming.opening) + ShutterExposure.flightDuration
+            XCTAssertGreaterThanOrEqual(badgeDelay, arrival - 0.01)
+        }
+        let postExposureFrame = try XCTUnwrap(firstPostExposureFrame)
         print("physical_shutter_transition preview_after_exposure_ms=\(Int(delay * 1_000)) flight_observed=\(observedFlight)")
-        print("physical_shutter_preview input_age_ms=\(inputAge * 1_000) presented_age_ms=\(presentedAge * 1_000) main_gap_ms=\(mainGap * 1_000) finder_covered_by_still=\(finderCovered) reopen_after_exposure_ms=\(reopeningDelay * 1_000) reopened_frame_age_ms=\(reopeningAge * 1_000)")
+        print("physical_shutter_preview input_age_ms=\(inputAge * 1_000) presented_age_ms=\(presentedAge * 1_000) main_gap_ms=\(mainGap * 1_000) finder_covered_by_still=\(finderCovered) reopen_after_exposure_ms=\(reopeningDelay * 1_000) reopened_frame_age_ms=\(reopeningAge * 1_000) first_post_exposure_frame_ms=\(postExposureFrame * 1_000) badge_reveal_ms=\(badgeDelay * 1_000)")
+
+        if #available(iOS 18.0, *) {
+            let log = String(decoding: try await DiagnosticLogStore.shared.snapshot(), as: UTF8.self)
+            let shotLines = log.split(separator: "\n").filter { $0.contains("run=\(Diagnostics.runID) id=\(trace.id) ") }
+            let route = try XCTUnwrap(shotLines.first { $0.contains("event=shutter_sound_route ") })
+            let request = shotLines.filter { $0.contains("event=shutter_audio_feedback_begin ") }
+            let playback = shotLines.filter { $0.contains("event=shutter_audio_feedback_end ") }
+            let capture = try XCTUnwrap(shotLines.first { $0.contains("event=exposure_begin_native ") })
+            XCTAssertTrue(capture.contains("flash_enabled=\(flash == .on)"))
+            if route.contains("supported=true") { XCTAssertTrue(route.contains("native_suppressed=true")) }
+            let expectsPlayback = sound != .off && route.contains("native_suppressed=true")
+            XCTAssertEqual(request.count, expectsPlayback ? 1 : 0)
+            XCTAssertEqual(playback.count, expectsPlayback ? 1 : 0)
+            if expectsPlayback {
+                let requestLine = try XCTUnwrap(request.first)
+                let timing = try XCTUnwrap(requestLine.split(separator: " ").first { $0.hasPrefix("callback_to_request_ms=") })
+                XCTAssertLessThan(try XCTUnwrap(Double(timing.dropFirst("callback_to_request_ms=".count))), 50)
+                let result = try XCTUnwrap(playback.first)
+                if sound == .on { XCTAssertTrue(result.contains("status=routed_player")) }
+                else { XCTAssertTrue(result.contains("status=system_sound") || result.contains("status=routed_player")) }
+            }
+        }
         #endif
     }
 
@@ -513,7 +579,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             curve: .preset(.matte), curveFields: "", colorFields: "", lutIntensity: CameraCapturePolicy.defaultLUTIntensity,
             filmResource: resource)
         await coordinator.capture(selection: selection, currentLookKey: { key },
-            onAccepted: {}, onWillCapture: { _ in })
+            onAccepted: {}, onWillCapture: { _, _ in })
         let deadline = ContinuousClock.now + .seconds(90)
         while pipeline.lastCompletion == nil && coordinator.error == nil && pipeline.lastError == nil && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(100))
@@ -1289,7 +1355,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
             let result: Result<CaptureResult, CameraCaptureFailure> = await withCheckedContinuation { continuation in
                 camera.capturePhoto(admission: admission, live: plan.capturesLivePhoto, raw: plan.capturesRAW,
                     expectedRAWFormat: plan.capturesRAW ? format : nil, previewFrame: previewFrame, trace: trace,
-                    onExposureComplete: {
+                    onExposureComplete: { _ in
                         trace.event("exposure_complete_main")
                         pipeline.preparePreview(previewFrame, recipe: recipe, lut: cube)
                         if requestBackground {
@@ -1567,7 +1633,7 @@ final class PhysicalCameraPipelineTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(20))
             }
             await coordinator.capture(selection: selection, currentLookKey: { key },
-                onAccepted: { if let id = coordinator.activeShutterID { accepted.append(id) } }, onWillCapture: { _ in })
+                onAccepted: { if let id = coordinator.activeShutterID { accepted.append(id) } }, onWillCapture: { _, _ in })
             XCTAssertNil(coordinator.error)
             guard accepted.count == index + 1 else { return XCTFail("Shutter was not admitted at index \(index)") }
             peakPending = max(peakPending, pipeline.pendingCount)

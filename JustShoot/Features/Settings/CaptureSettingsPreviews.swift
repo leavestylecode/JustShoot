@@ -24,19 +24,15 @@ struct ShutterAnimationPreview: View {
         .background(scheme == .light ? Color.white : .black, in: housing)
         .overlay { housing.strokeBorder(.primary.opacity(0.14), lineWidth: 1) }
         .modifier(CameraShutterTransition(exposure: exposure, image: sample,
-            viewfinderCorner: 11, badgeRotation: .zero, reduceMotion: reduceMotion))
+            viewfinderCorner: 11, badgeRotation: .zero, reduceMotion: reduceMotion, onBadgeReveal: { id in
+                if exposure?.id == id { showsThumbnail = true }
+            }))
         .environment(\.colorScheme, scheme)
         .task {
             let image = await FilmCardImageCache.shared.loadImage(imageName: FilmSampleScene.fuji.filename, maxPixel: 880)
             guard !Task.isCancelled else { return }
             sample = image
             failed = image == nil
-        }
-        .task(id: exposure?.id) {
-            guard exposure != nil else { return }
-            let arrival = reduceMotion ? 0.36 : ShutterIrisTiming.duration + ShutterExposure.flightDuration
-            do { try await Task.sleep(for: .seconds(arrival - 0.05)) } catch { return }
-            showsThumbnail = true
         }
     }
 
