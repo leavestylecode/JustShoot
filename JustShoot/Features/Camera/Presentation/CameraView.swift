@@ -84,7 +84,10 @@ private struct ActiveCameraView: View {
         _source = State(initialValue: source)
         _filmSettings = ObservedObject(wrappedValue: filmSettings ?? .shared)
         _cameraManager = ObservedObject(wrappedValue: manager)
-        _coordinator = StateObject(wrappedValue: CameraCoordinator(camera: manager, pipeline: CapturePipeline.shared))
+        _coordinator = StateObject(wrappedValue: CameraCoordinator(camera: manager, pipeline: CapturePipeline.shared) { date in
+            let timeZone = TimeZone.current
+            Task(priority: .utility) { await ShootingActivityStore.shared.recordShutter(at: date, timeZone: timeZone) }
+        })
     }
 
     var body: some View {

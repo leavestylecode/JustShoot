@@ -117,7 +117,10 @@ final class CapturePipeline: ObservableObject {
         for await update in manager.sessionContentUpdates {
             let sessions: [URL]
             switch update {
-            case .initial(let urls): sessions = urls
+            case .initial(let urls):
+                guard !Task.isCancelled else { return }
+                await ShootingActivityStore.shared.retainLockedSessions(Set(urls.map(\.lastPathComponent)))
+                sessions = urls
             case .added(let url): sessions = [url]
             case .removed: continue
             @unknown default: continue
@@ -127,6 +130,7 @@ final class CapturePipeline: ObservableObject {
                     do {
                         try await worker.importLockedSession(at: url)
                         try await manager.invalidateSessionContent(at: url)
+                        await ShootingActivityStore.shared.finishLockedSession(url.lastPathComponent)
                         break
                     } catch CaptureJournal.JournalError.full where pendingCount > 0 {
                         // Let the bounded save queue drain before importing the next still.
@@ -439,7 +443,11 @@ private actor CaptureWorker {
                                                               options: .skipsHiddenFiles)
         for file in files {
             try Task.checkCancellation()
-            let job = try journal.stageLockedPhoto(at: file, container: container)
+            guard let photo = LockedCameraPhoto(url: file) else { throw CaptureJournal.JournalError.invalidJob }
+            let job = try journal.stageLockedPhoto(at: file, container: container, photo: photo)
+            let date = photo.capturedAt ?? job?.recipe.captureDate ?? (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
+            await ShootingActivityStore.shared.recordLockedShutter(id: photo.id, session: directory.lastPathComponent,
+                at: date, timeZone: photo.timeZone ?? .current)
             if let job {
                 await publishRecovery(try journal.inventory())
                 await schedule([job])

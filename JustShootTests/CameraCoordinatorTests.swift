@@ -117,6 +117,24 @@ private final class CapturePipelineStub: CaptureProcessing {
 
 @MainActor
 final class CameraCoordinatorTests: XCTestCase {
+    func testStatisticsCountAcceptedShutterOnceEvenIfStorageRejectsTheCapture() async throws {
+        let camera = try CaptureCameraStub()
+        let pipeline = CapturePipelineStub()
+        pipeline.hasRoom = false
+        var recorded: [Date] = []
+        let coordinator = CameraCoordinator(camera: camera, pipeline: pipeline) { recorded.append($0) }
+        let selected = try selection()
+
+        await coordinator.capture(selection: selected, currentLookKey: { "different-film" },
+            onAccepted: {}, onWillCapture: { _ in })
+        XCTAssertTrue(recorded.isEmpty)
+
+        await coordinator.capture(selection: selected, currentLookKey: { "film" },
+            onAccepted: {}, onWillCapture: { _ in })
+        XCTAssertEqual(recorded.count, 1)
+        XCTAssertTrue(camera.callbacks.isEmpty)
+    }
+
     func testExposureFailuresKeepTheirActionableReason() async throws {
         for failure in [CameraCaptureFailure.exposureFailed, .exposureTimedOut, .preparationTimedOut] {
             let camera = try CaptureCameraStub()

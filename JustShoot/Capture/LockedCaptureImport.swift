@@ -4,8 +4,8 @@ import SwiftData
 extension CaptureJournal {
     /// Called on the capture worker. A crash after stage() can replay the same session
     /// file before or after the original job has reached the photo index.
-    func stageLockedPhoto(at url: URL, container: ModelContainer) throws -> CaptureJob? {
-        guard let photo = LockedCameraPhoto(url: url), let preset = FilmPreset(rawValue: photo.presetID) else {
+    func stageLockedPhoto(at url: URL, container: ModelContainer, photo parsed: LockedCameraPhoto? = nil) throws -> CaptureJob? {
+        guard let photo = parsed ?? LockedCameraPhoto(url: url), let preset = FilmPreset(rawValue: photo.presetID) else {
             throw JournalError.invalidJob
         }
         let id = photo.id
@@ -16,7 +16,7 @@ extension CaptureJournal {
         saved.fetchLimit = 1
         guard try ModelContext(container).fetchCount(saved) == 0 else { return nil }
 
-        let date = try url.resourceValues(forKeys: [.creationDateKey]).creationDate ?? Date()
+        let date = try photo.capturedAt ?? url.resourceValues(forKeys: [.creationDateKey]).creationDate ?? Date()
         let source = FilmSource.preset(preset)
         let lut = try FilmProcessor.shared.loadLUT(source: source)
         let recipe = CaptureRecipe(id: id, captureDate: date, filterName: source.photoFilterName,

@@ -307,6 +307,12 @@ The Settings profile syncs its nickname, motto and cropped avatar through the us
 
 For signing, associate `iCloud.leavestylecode.JustShoot` with the `leavestylecode.JustShoot` App ID and refresh the provisioning profile. Save a profile in a development-signed build to initialize the `SettingsProfile` record type with its encrypted `profileData` field. Deploy the development schema to production in CloudKit Console before distributing a build that uses profile sync.
 
+## Shooting activity
+
+The app records each accepted shutter press and each still delivered by the Lock Screen camera. It groups counts by device model and by the local Gregorian date and hour at capture time. The payload uses six bytes per occupied hour, up to 52,704 bytes per installation per year before record overhead. It contains counts and the device model, and follows the user's private iCloud account. Offline counts survive app restarts and upload automatically when the app can reach iCloud. `ShootingActivityStore.history(forYear:)` combines counts across installations for future charts.
+
+For release, take a photo in a development-signed build while signed into iCloud and leave the app active until it uploads. In the `iCloud.leavestylecode.JustShoot` development schema, confirm the `ShootingActivity` record type has an Int64 `year` field and an encrypted Bytes `dataV1` field. Add a QUERYABLE index on `year` for history reads, then deploy the schema to production in CloudKit Console.
+
 ## Validation
 
 The November 1, 2026 structure refactor used `JustShoot.xcodeproj` / `JustShoot` in Debug

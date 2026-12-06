@@ -91,13 +91,17 @@ final class CameraControlLaunchTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let journal = CaptureJournal(root: root.appendingPathComponent("journal"))
-        let photo = LockedCameraPhoto(presetID: FilmPreset.kodakGold200.id)
+        let date = Date(timeIntervalSince1970: 1_788_950_000)
+        let timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 19_800))
+        let photo = LockedCameraPhoto(presetID: FilmPreset.kodakGold200.id, capturedAt: date, timeZone: timeZone)
         let file = photo.url(in: root)
+        XCTAssertEqual(LockedCameraPhoto(url: file), photo)
         let image = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).jpegData(withCompressionQuality: 1) { _ in }
         try image.write(to: file)
         let job = try XCTUnwrap(journal.stageLockedPhoto(at: file, container: container))
         XCTAssertEqual(job.id, photo.id)
         XCTAssertEqual(job.recipe.filterName, photo.presetID)
+        XCTAssertEqual(job.recipe.captureDate, date)
         XCTAssertNil(job.recipe.metadataFocalLength)
         XCTAssertEqual(try Data(contentsOf: journal.file("original.image", for: photo.id)), image)
         let replay = try XCTUnwrap(journal.stageLockedPhoto(at: file, container: container))

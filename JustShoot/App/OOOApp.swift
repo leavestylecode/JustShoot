@@ -76,10 +76,25 @@ struct OOOApp: App {
                         curveLibrary.refreshCloud()
                     }
                 }
+                .task(id: scenePhase, priority: .utility) {
+                    guard !isRunningUnitTests else { return }
+                    switch scenePhase {
+                    case .active:
+                        await ShootingActivityStore.shared.synchronize(checkAccount: true)
+                        while (try? await Task.sleep(for: .seconds(30))) != nil {
+                            await ShootingActivityStore.shared.synchronize()
+                        }
+                    case .background:
+                        await ShootingActivityStore.shared.synchronize()
+                    default:
+                        break
+                    }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
                     if !isRunningUnitTests {
                         curveLibrary.cloudAccountChanged()
                         SettingsProfileStore.shared.accountDidChange()
+                        Task(priority: .utility) { await ShootingActivityStore.shared.accountDidChange() }
                     }
                 }
         }

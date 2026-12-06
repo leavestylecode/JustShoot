@@ -27,7 +27,7 @@ private struct LockedCameraView: View {
         VStack(spacing: 0) {
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 LockedViewfinder { info in
-                    let photo = LockedCameraPhoto(presetID: presetID)
+                    let photo = LockedCameraPhoto(presetID: presetID, capturedAt: Date())
                     pending = LockedStill(info: info, destination: photo.url(in: session.sessionContentURL))
                     save()
                 } onCancel: { dismiss() }

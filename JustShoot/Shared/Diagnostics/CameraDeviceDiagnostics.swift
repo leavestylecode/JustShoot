@@ -130,9 +130,8 @@ enum CameraDeviceDiagnostics {
         log.info("📷 lens_dump_end")
     }
 
-    /// 原始硬件标识（如 "iPhone18,3"）。仅用于日志排查，不再参与焦距推算
-    /// （iOS 26 的 `nominalFocalLengthIn35mmFilm` 已让查表式硬编码彻底过时）。
-    nonisolated private static func hardwareModelIdentifier() -> String {
+    /// Hardware model shared by all units of a given model, e.g. "iPhone18,3".
+    nonisolated static func hardwareModelIdentifier() -> String {
         #if targetEnvironment(simulator)
         return ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? "Simulator"
         #else

@@ -68,6 +68,7 @@ final class CameraCoordinator: ObservableObject {
     private(set) var activeShutterID: UUID?
     private let camera: any CameraCaptureControlling
     private let pipeline: any CaptureProcessing
+    private let recordShutter: (Date) -> Void
 
     @MainActor
     private final class Attempt {
@@ -79,9 +80,10 @@ final class CameraCoordinator: ObservableObject {
         init(feedbackGeneration: UInt64) { self.feedbackGeneration = feedbackGeneration }
     }
 
-    init(camera: any CameraCaptureControlling, pipeline: any CaptureProcessing) {
+    init(camera: any CameraCaptureControlling, pipeline: any CaptureProcessing, recordShutter: @escaping (Date) -> Void = { _ in }) {
         self.camera = camera
         self.pipeline = pipeline
+        self.recordShutter = recordShutter
     }
 
     func capture(selection: CameraCaptureSelection?, currentLookKey: () -> String,
@@ -154,6 +156,7 @@ final class CameraCoordinator: ObservableObject {
         var handedToCamera = false
         defer { if !handedToCamera { attempt.timeout?.cancel() } }
         onAccepted()
+        recordShutter(captureDate)
         trace.event("shutter_acknowledged", "tap_to_ack_ms=\(Log.ms(since: tapTime))")
         let reservation = Task { await pipeline.reserve(lutBytes: selection.lut.byteCount, id: admission.id) }
         attempt.reservation = reservation
