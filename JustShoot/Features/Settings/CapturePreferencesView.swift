@@ -4,6 +4,8 @@ struct CapturePreferencesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showsHDR = PhotoCaptureMode.supportsHDR && CameraManager.cachedHDRCaptureSupport == true
     @AppStorage(PhotoCaptureMode.hdrPreferenceKey) private var hdrEnabled = PhotoCaptureMode.hdrEnabledByDefault
+    @State private var showsLiDARFillLight = false
+    @AppStorage(CameraFillLightPolicy.preferenceKey) private var lidarFillEnabled = false
     @AppStorage(ShutterFeedbackPreferences.animationKey) private var animationEnabled = ShutterFeedbackPreferences.animationEnabledByDefault
     @AppStorage(ShutterFeedbackPreferences.soundKey) private var sound = ShutterSoundMode.automatic
 
@@ -16,6 +18,16 @@ struct CapturePreferencesView: View {
                     }
                     .tint(.green)
                     .accessibilityIdentifier("settings.capture.hdr")
+                    Divider()
+                }
+                if showsLiDARFillLight {
+                    SettingsHelpRow(title: "LiDAR Fill Light", identifier: "settings.capture.lidarFill",
+                                    icon: SettingsIcon("bolt.circle.fill", color: .orange), isOn: $lidarFillEnabled) {
+                        SettingsHelpSheet(title: "LiDAR Fill Light") {
+                            Text("Uses the 1× main camera when opening the camera with HDR and Live Photo off. Turn on the flash to use distance-based fill light.")
+                                .font(.body)
+                        }
+                    }
                     Divider()
                 }
                 SettingsHelpRow(title: "Shutter Animation", identifier: "settings.capture.shutterAnimation",
@@ -41,6 +53,8 @@ struct CapturePreferencesView: View {
             guard scenePhase == .active else { return }
             let supported = await CameraManager.deviceSupportsHDRCapture()
             if !Task.isCancelled { showsHDR = supported }
+            let supportsFillLight = await CameraManager.deviceSupportsLiDARFillLight()
+            if !Task.isCancelled { showsLiDARFillLight = supportsFillLight }
         }
         .appPageBackground()
         .navigationTitle("Preferences")

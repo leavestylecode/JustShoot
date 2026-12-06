@@ -32,6 +32,7 @@ final class CameraManager: NSObject, ObservableObject {
         let photo = AVCapturePhotoOutput()
         let video = AVCaptureVideoDataOutput()
         let audio = AVCaptureAudioDataOutput()
+        let fillLight: CameraFillLight?
     }
     private let captureGraph = OSAllocatedUnfairLock<CaptureGraph?>(initialState: nil)
     private var graph: CaptureGraph? { captureGraph.withLock { $0 } }
@@ -151,6 +152,11 @@ final class CameraManager: NSObject, ObservableObject {
         let hdr: Bool
         let previewSourceRevision: UInt64?
         let enqueuedAt: TimeInterval
+        let fillLight: CameraFillLight?
+    }
+
+    private enum FillLightStage: Sendable {
+        case initial, metering, reduced
     }
     /// 在途拍照按 `settings.uniqueID` 分桶——取代旧的单槽 `inFlightCapture?`。分桶后多张拍照可重叠：
     /// 静态图就绪即放开快门，上一张还在等 ~1.5s 配对视频时用户已能按下一张，新旧 capture 各自独立、
@@ -356,6 +362,12 @@ final class CameraManager: NSObject, ObservableObject {
         let device = discovery.devices.first
         cachedBackDevice.withLock { $0.device = device }
         return device
+    }
+
+    static func deviceSupportsLiDARFillLight() async -> Bool {
+        await withCheckedContinuation { continuation in
+            hardwareQueue.async { continuation.resume(returning: CameraFillLight.configuration() != nil) }
+        }
     }
 
     private(set) static var cachedHDRCaptureSupport: Bool?
@@ -721,11 +733,12 @@ final class CameraManager: NSObject, ObservableObject {
     func setFocusAndExposure(normalizedPoint: CGPoint, resetExposure: Bool = true) {
         diagnostics.event("focus_requested", "readiness=\(readiness.logValue) exposing=\(isExposing)")
         guard !isExposing, videoCaptureDevice != nil else { return }
+        let exposureMode: AVCaptureDevice.ExposureMode = graph?.fillLight == nil ? .autoExpose : .continuousAutoExposure
         configureDevice { device in
             if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = normalizedPoint }
             if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = normalizedPoint }
             if device.isFocusModeSupported(.autoFocus) { device.focusMode = .autoFocus }
-            if device.isExposureModeSupported(.autoExpose) { device.exposureMode = .autoExpose }
+            if device.isExposureModeSupported(exposureMode) { device.exposureMode = exposureMode }
         }
         if resetExposure { setExposureBias(0) }
         isFocusLocked = true
@@ -1123,7 +1136,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// 在专用串行队列上配置并启动 AVCaptureSession。虚拟设备模式（iOS 26 推荐）：
     /// 单 input（如 .builtInTripleCamera），constituent 切换由系统在内部完成，不再需要 swap。
-    private func configureAndStartSession(token: UInt64) async {
+    private func configureAndStartSession(token: UInt64, allowsFillLight: Bool = true) async {
         let trace = diagnostics
         trace.event("camera_configuration_requested", "generation=\(token)")
         if sessionConfigured, let graph {
@@ -1131,7 +1144,16 @@ final class CameraManager: NSObject, ObservableObject {
             return
         }
         startOrientationMonitoring()
-        if captureDevice == nil {
+        let fillConfiguration: CameraFillLight.Configuration?
+        if allowsFillLight, photoCaptureModeDesired == .quality,
+           UserDefaults.standard.bool(forKey: CameraFillLightPolicy.preferenceKey) {
+            fillConfiguration = await withCheckedContinuation { continuation in
+                sessionQueue.async { continuation.resume(returning: CameraFillLight.configuration()) }
+            }
+        } else {
+            fillConfiguration = nil
+        }
+        if fillConfiguration == nil, captureDevice == nil {
             captureDevice = await withCheckedContinuation { continuation in
                 let queuedAt = ProcessInfo.processInfo.systemUptime
                 sessionQueue.async {
@@ -1142,14 +1164,14 @@ final class CameraManager: NSObject, ObservableObject {
             }
         }
         guard !Task.isCancelled, sessionIntent.withLock({ $0.permitsStart(token) }) else { return }
-        guard let device = captureDevice else {
+        guard let device = fillConfiguration?.device ?? captureDevice else {
             diagnostics.event("camera_unavailable", "reason=no_capture_device generation=\(token)")
             setReadiness(.failed)
             return
         }
         // Native 24 MP processing must round-trip through Photos. Request the same
         // read/write permission already used by saving, before configuring this output.
-        if !PhotoLibrary.isAuthorized {
+        if fillConfiguration == nil, !PhotoLibrary.isAuthorized {
             let supports24MP = await withCheckedContinuation { continuation in
                 sessionQueue.async {
                     continuation.resume(returning: device.formats.contains {
@@ -1172,7 +1194,9 @@ final class CameraManager: NSObject, ObservableObject {
                 if let previousGraph {
                     Self.releaseSession(previousGraph, shutterAudio: shutterAudio, trace: trace)
                 }
-                let graph = trace.measure("camera_capture_graph_create") { CaptureGraph() }
+                let graph = trace.measure("camera_capture_graph_create") {
+                    CaptureGraph(fillLight: fillConfiguration.map(CameraFillLight.init(configuration:)))
+                }
                 continuation.resume(returning: graph)
             }
         }
@@ -1240,9 +1264,12 @@ final class CameraManager: NSObject, ObservableObject {
                     }
 
                     trace.measure("session_format") {
-                        self.applyBestFormatAndModes(on: device, allowsDeferredDelivery: photosAuthorized && modeDesired != .livePhoto)
+                        self.applyBestFormatAndModes(on: device, allowsDeferredDelivery: photosAuthorized && modeDesired != .livePhoto,
+                            preferredFormat: fillConfiguration?.video)
                     }
-                    let info = trace.measure("session_focal_info") { DeviceFocalInfo.from(virtualDevice: device) }
+                    let info = trace.measure("session_focal_info") {
+                        DeviceFocalInfo.from(virtualDevice: device, nativeMainOnly: fillConfiguration != nil)
+                    }
                     preparedFocalInfo = info
                     focalFormat = device.activeFormat
                     // 关键：在 startRunning 之前把 videoZoomFactor 设到目标焦段，让 ZSL ring 一开始就
@@ -1260,7 +1287,8 @@ final class CameraManager: NSObject, ObservableObject {
                         output.isLivePhotoCaptureEnabled = false
                         output.maxPhotoQualityPrioritization = CameraCapturePolicy.qualityPrioritization
                         if output.isZeroShutterLagSupported {
-                            output.isZeroShutterLagEnabled = true
+                            // A buffered frame may predate the selected lamp level.
+                            output.isZeroShutterLagEnabled = fillConfiguration == nil
                         }
                         if output.isResponsiveCaptureSupported {
                             output.isResponsiveCaptureEnabled = true
@@ -1283,6 +1311,14 @@ final class CameraManager: NSObject, ObservableObject {
                         // connection 在 addOutput 后才存在；必须在 commitConfiguration 前/后任意时机设置。
                         // 这里紧跟 addOutput 设置，与其他输出配置一起原子提交，避免首帧抖动可见。
                         self.applyPreviewStabilization(output: videoOutput, device: device)
+                    }
+                    if let fillLight = graph.fillLight,
+                       (videoOutput.connection(with: .video) == nil || output.connection(with: .video) == nil
+                            || !fillLight.install(in: captureSession)) {
+                        trace.event("camera_fill_light_unavailable", "reason=configuration")
+                        captureSession.commitConfiguration()
+                        preparedFocalInfo = nil
+                        return
                     }
                     if captureSession.canAddOutput(audioOutput) { captureSession.addOutput(audioOutput) }
                     trace.measure("session_preview_delegates") {
@@ -1314,7 +1350,7 @@ final class CameraManager: NSObject, ObservableObject {
                 // Device metadata reads stay on the hardware queue in either case.
                 if focalFormat !== device.activeFormat || preparedFocalInfo == nil {
                     preparedFocalInfo = trace.measure("session_focal_info_refresh") {
-                        DeviceFocalInfo.from(virtualDevice: device)
+                        DeviceFocalInfo.from(virtualDevice: device, nativeMainOnly: fillConfiguration != nil)
                     }
                 }
                 trace.event("session_output_ready", "running=\(captureSession.isRunning) inputs=\(captureSession.inputs.count) outputs=\(captureSession.outputs.count) photo=\(output.maxPhotoDimensions.width)x\(output.maxPhotoDimensions.height) live_supported=\(output.isLivePhotoCaptureSupported) live=\(output.isLivePhotoCaptureEnabled) preset=\(captureSession.sessionPreset.rawValue) preview_auto=\(videoOutput.automaticallyConfiguresOutputBufferDimensions) preview_proxy=\(videoOutput.deliversPreviewSizedOutputBuffers)")
@@ -1343,10 +1379,19 @@ final class CameraManager: NSObject, ObservableObject {
             trace.event("session_configuration_discarded", "generation=\(token)")
             return
         }
+        if graph.fillLight != nil,
+           !captureSession.isRunning || configuredFocalInfo == nil || !device.isTorchAvailable
+               || output.connection(with: .video)?.isActive != true
+               || videoOutput.connection(with: .video)?.isActive != true {
+            trace.event("camera_fill_light_unavailable", "reason=session_start")
+            await configureAndStartSession(token: token, allowsFillLight: false)
+            return
+        }
         guard captureSession.isRunning, let configuredFocalInfo else {
             setReadiness(.failed)
             return
         }
+        if graph.fillLight != nil { trace.event("camera_fill_light_session_ready") }
         setReadiness(.waitingForFirstFrame)
         usesPreviewProxyBuffers = videoOutput.deliversPreviewSizedOutputBuffers
 
@@ -1435,7 +1480,11 @@ final class CameraManager: NSObject, ObservableObject {
                 }
                 self.diagnostics.event("session_interrupted", "reason=\(reason) waiting_for_end=\(shouldWait)")
                 guard shouldWait else { return }
-                self.sessionQueue.async { [shutterAudio = self.shutterAudio] in shutterAudio.stop() }
+                let fillLight = self.graph?.fillLight
+                self.sessionQueue.async { [shutterAudio = self.shutterAudio] in
+                    fillLight?.reset()
+                    shutterAudio.stop()
+                }
                 self.finishLivePhotoRecording()
                 self.cancelEntryPreparation()
                 self.cancelUnexposedCapture()
@@ -1538,11 +1587,13 @@ final class CameraManager: NSObject, ObservableObject {
                     _ = Self.applyConstituentSwitchingPolicy(to: device)
                     let base = device.videoZoomFactor
                     let maxZoom = device.activeFormat.videoMaxZoomFactor
-                    device.ramp(toVideoZoomFactor: min(maxZoom, base + 0.02), withRate: 32)
-                    device.unlockForConfiguration()
-                    // 直接写回目标值：取消 ramp 并瞬时归位
-                    try device.lockForConfiguration()
-                    device.videoZoomFactor = base
+                    if fillConfiguration == nil {
+                        device.ramp(toVideoZoomFactor: min(maxZoom, base + 0.02), withRate: 32)
+                        device.unlockForConfiguration()
+                        // 直接写回目标值：取消 ramp 并瞬时归位
+                        try device.lockForConfiguration()
+                        device.videoZoomFactor = base
+                    }
                     device.unlockForConfiguration()
                     status = "ok"
                     warming.end("ok", "zoom=\(device.videoZoomFactor)")
@@ -1567,8 +1618,7 @@ final class CameraManager: NSObject, ObservableObject {
         guard let output = graph?.photo else { return }
         // Entry waits for the current flash mode, rather than allocating every mode. Live
         // capture support and its audio graph are prepared separately with the session.
-        let selectedFlash: AVCaptureDevice.FlashMode = flashMode == .on ? .on : .off
-        let device = videoCaptureDevice
+        let selectedFlash = flashMode
         let generation = diagnosticGeneration
         let intent = sessionIntent
         let trace = diagnostics
@@ -1579,7 +1629,7 @@ final class CameraManager: NSObject, ObservableObject {
                 : AVCapturePhotoSettings()
             settings.maxPhotoDimensions = output.maxPhotoDimensions
             settings.photoQualityPrioritization = CameraCapturePolicy.qualityPrioritization(supportedMax: output.maxPhotoQualityPrioritization)
-            if device?.hasFlash == true { settings.flashMode = selectedFlash }
+            settings.flashMode = selectedFlash.captureMode(supportedModes: output.supportedFlashModes)
             output.setPreparedPhotoSettingsArray([settings]) { prepared, error in
                 trace.event("camera_entry_photo_template", "generation=\(generation) prepared=\(prepared) fallback_to_system_ready=\(error != nil || !prepared)")
                 if let error {
@@ -1602,8 +1652,9 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Rank compatible formats by the still size available in the starting mode.
     /// Look at the other mode next to keep both modes on the same format when possible.
-    nonisolated private func applyBestFormatAndModes(on device: AVCaptureDevice, allowsDeferredDelivery: Bool) {
-        let candidates = device.formats.filter { fmt in
+    nonisolated private func applyBestFormatAndModes(on device: AVCaptureDevice, allowsDeferredDelivery: Bool,
+                                                     preferredFormat: AVCaptureDevice.Format? = nil) {
+        let candidates = preferredFormat.map { [$0] } ?? device.formats.filter { fmt in
             let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
             guard d.width > 0, d.height > 0 else { return false }
             let aspect = Float(d.width) / Float(d.height)
@@ -1671,9 +1722,10 @@ final class CameraManager: NSObject, ObservableObject {
 
             let ranges = device.activeFormat.videoSupportedFrameRateRanges.map { $0.minFrameRate...$0.maxFrameRate }
             if let targetFPS = CameraPerformancePolicy.frameRate(in: ranges) {
-                nominalFPSLock.withLock { $0 = targetFPS }
-                device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: CMTimeScale(targetFPS))
-                device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: CMTimeScale(targetFPS))
+                let fps = preferredFormat == nil ? targetFPS : 30
+                nominalFPSLock.withLock { $0 = fps }
+                device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+                device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
             }
 
             device.unlockForConfiguration()
@@ -2512,8 +2564,7 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     /// capturePhoto 主体——拆出来是为了让外层 capturePhoto 能 await waitForReadyToCapture。
-    /// 必须 @MainActor：访问 photoOutput / videoCaptureDevice / inFlightCaptures / flashMode。
-    /// Native flash metering remains owned by AVFoundation.
+    /// 必须 @MainActor：访问 photoOutput / videoCaptureDevice / inFlightCaptures。
     private func issueCapturePhoto(_ request: CaptureRequest) async {
         var request = request
         guard !Task.isCancelled, isCaptureAdmissionValid(request.admission),
@@ -2582,10 +2633,6 @@ final class CameraManager: NSObject, ObservableObject {
         settings.photoQualityPrioritization = CameraCapturePolicy.qualityPrioritization(supportedMax: photoOutput.maxPhotoQualityPrioritization)
         if request.rawFormat?.kind == .bayerRAW { settings.photoQualityPrioritization = .speed }
 
-        if let device = videoCaptureDevice, device.hasFlash {
-            settings.flashMode = request.admission.flashEnabled ? .on : .off
-        }
-
         settings.embedsDepthDataInPhoto = false
         settings.embedsPortraitEffectsMatteInPhoto = false
         settings.embedsSemanticSegmentationMattesInPhoto = false
@@ -2602,12 +2649,6 @@ final class CameraManager: NSObject, ObservableObject {
                 .appendingPathComponent("livephoto_src_\(UUID().uuidString).mov")
             request.pendingMovieURL = movieURL
             request.includesLiveAudio = includesLiveAudio
-        }
-
-        // 闪光灯下恒定色彩（Constant Color）减少白平衡偏移。Live Photo 与 Constant Color（内部走
-        // bracketed capture）不兼容——live 时跳过，避免 AVF 拒绝 settings。
-        if #available(iOS 18.0, *), request.rawFormat == nil, photoOutput.isConstantColorSupported, request.admission.flashEnabled, !wantsLive {
-            settings.isConstantColorEnabled = true
         }
 
         // 抓取当前 rotation 角度（避免在 sessionQueue 跨 actor 访问）。
@@ -2671,16 +2712,18 @@ final class CameraManager: NSObject, ObservableObject {
         let invocation = NativeCaptureInvocation(output: output, settings: settings, soundMode: request.soundMode,
             admission: request.admission, trace: request.trace, rotationAngle: rotationAngle,
             expectsLiveMovie: wantsLive, rawFormat: request.rawFormat, hdr: request.hdr,
-            previewSourceRevision: request.previewSourceRevision, enqueuedAt: enqueuedAt)
+            previewSourceRevision: request.previewSourceRevision, enqueuedAt: enqueuedAt,
+            fillLight: photoCaptureModeDesired == .quality ? graph?.fillLight : nil)
         sessionQueue.async { delegate.invokeCapturePhoto(invocation) }
     }
 
     /// Runs only on the hardware queue. Source KVO updates the native grace synchronously,
     /// so an already-prepared capture cannot outrun its main-actor source-change callback.
-    nonisolated private func invokeCapturePhoto(_ invocation: NativeCaptureInvocation) {
+    nonisolated private func invokeCapturePhoto(_ invocation: NativeCaptureInvocation, fillStage: FillLightStage = .initial) {
         let admission = invocation.admission
         let id = invocation.settings.uniqueID
         func finish(_ failure: CameraCaptureFailure) {
+            invocation.fillLight?.end(id: id)
             Task { @MainActor in self.deliverCaptureIfReady(id: id, terminal: true, failure: failure) }
         }
         guard !admission.deadline.hasExpired() else { finish(.preparationTimedOut); return }
@@ -2737,13 +2780,50 @@ final class CameraManager: NSObject, ObservableObject {
             }
             let delay = min(max(0.015, sourceWait), admission.deadline.remaining(at: now))
             invocation.trace.event("capture_native_wait", "reason=source_or_output_readiness wait_ms=\(Int(delay * 1_000))")
-            Self.hardwareQueue.asyncAfter(deadline: .now() + delay) { self.invokeCapturePhoto(invocation) }
+            Self.hardwareQueue.asyncAfter(deadline: .now() + delay) { self.invokeCapturePhoto(invocation, fillStage: fillStage) }
+            return
+        }
+        if let graph = captureGraph.withLock({ $0 }), graph.photo === invocation.output,
+           let fillLight = graph.fillLight, !fillLight.isReadyForCapture(id: id) {
+            // Wait for the previous exposure's lamp to turn off before taking another photo.
+            Self.hardwareQueue.asyncAfter(deadline: .now() + .milliseconds(50)) {
+                self.invokeCapturePhoto(invocation, fillStage: fillStage)
+            }
             return
         }
         if let angle = invocation.rotationAngle,
            let connection = invocation.output.connection(with: .video),
            connection.isVideoRotationAngleSupported(angle) {
             connection.videoRotationAngle = angle
+        }
+        if let fillLight = invocation.fillLight {
+            switch fillStage {
+            case .initial:
+                if CameraFillLightPolicy.permits(flashEnabled: admission.flashEnabled,
+                       standardStill: !invocation.expectsLiveMovie && invocation.rawFormat == nil && !invocation.hdr,
+                       deferred: invocation.output.isAutoDeferredPhotoDeliveryEnabled,
+                       zeroShutterLag: invocation.output.isZeroShutterLagEnabled),
+                   invocation.output.supportedFlashModes.contains(.off),
+                   admission.deadline.remaining(at: now) > CameraFillLightPolicy.initialSettle + CameraFillLightPolicy.reductionSettle,
+                   fillLight.begin(id: id, point: fillLight.configuration.device.focusPointOfInterest, trace: invocation.trace) {
+                    Self.hardwareQueue.asyncAfter(deadline: .now() + CameraFillLightPolicy.initialSettle) {
+                        self.invokeCapturePhoto(invocation, fillStage: .metering)
+                    }
+                    return
+                }
+            case .metering:
+                if fillLight.isLit(id: id), admission.deadline.remaining(at: now) > CameraFillLightPolicy.reductionSettle,
+                   let (frame, _, receivedAt, focalSequence, _) = previewFrames.latestFrame(),
+                   focalSequence == admission.focalSequence,
+                   fillLight.reduceHighlights(id: id, frame: frame, receivedAt: receivedAt) {
+                    Self.hardwareQueue.asyncAfter(deadline: .now() + CameraFillLightPolicy.reductionSettle) {
+                        self.invokeCapturePhoto(invocation, fillStage: .reduced)
+                    }
+                    return
+                }
+            case .reduced:
+                break
+            }
         }
         // Lock ordering is lifecycle -> source -> admission. A pause or source change before
         // this commit keeps the request unissued and eligible for cancellation/retry.
@@ -2758,11 +2838,18 @@ final class CameraManager: NSObject, ObservableObject {
             if !admission.deadline.hasExpired(),
                permitsFocalRequest(admission.focalSequence, generation: admission.sessionGeneration),
                captureAdmission.withLock({ $0.permits(admission, generation: admission.sessionGeneration) }) {
-                Self.hardwareQueue.asyncAfter(deadline: .now() + 0.015) { self.invokeCapturePhoto(invocation) }
+                Self.hardwareQueue.asyncAfter(deadline: .now() + 0.015) { self.invokeCapturePhoto(invocation, fillStage: fillStage) }
             } else { finish(admission.deadline.hasExpired() ? .preparationTimedOut : .interrupted) }
             return
         }
-        invocation.trace.event("capture_invoke", "av_id=\(id) hardware_wait_ms=\(Diagnostics.milliseconds(since: invocation.enqueuedAt))")
+        // Resolve against the current output configuration on the hardware queue.
+        // AVFoundation owns flash metering and handles temporary unavailability.
+        let requestedFlash: FlashMode = admission.flashEnabled ? .on : .off
+        let usesFillLight = invocation.fillLight?.isLit(id: id) == true
+        let nativeFlash: AVCaptureDevice.FlashMode = usesFillLight
+            ? .off : requestedFlash.captureMode(supportedModes: invocation.output.supportedFlashModes)
+        invocation.settings.flashMode = nativeFlash
+        invocation.trace.event("capture_invoke", "av_id=\(id) hardware_wait_ms=\(Diagnostics.milliseconds(since: invocation.enqueuedAt)) flash_requested=\(requestedFlash.rawValue) flash_mode=\(nativeFlash == .on ? "on" : "off") lidar_fill=\(usesFillLight)")
         invocation.trace.event("capture_native_features",
             "zsl=\(invocation.output.isZeroShutterLagEnabled) responsive=\(invocation.output.isResponsiveCaptureEnabled) fast=\(invocation.output.isFastCapturePrioritizationEnabled) deferred=\(invocation.output.isAutoDeferredPhotoDeliveryEnabled)")
         if #available(iOS 18.0, *) {
@@ -2800,12 +2887,14 @@ final class CameraManager: NSObject, ObservableObject {
         stopLocationServices()
         beginCameraPreparation()
         let captureSession = session
+        let fillLight = graph?.fillLight
         let shutterAudio = self.shutterAudio
         let pause = diagnostics.span("session_pause")
         sessionQueue.async {
             defer { pause.end() }
             let timer = Log.perf("session_pause", logger: Log.session)
             // An interrupted session retains its implicit start request until explicitly stopped.
+            fillLight?.reset()
             captureSession?.stopRunning()
             shutterAudio.stop()
             timer.end()
@@ -3006,6 +3095,7 @@ final class CameraManager: NSObject, ObservableObject {
         trace.measure("session_detach_delegate") {
             graph.video.setSampleBufferDelegate(nil, queue: nil)
             graph.audio.setSampleBufferDelegate(nil, queue: nil)
+            graph.fillLight?.detach()
         }
         if session.isRunning { trace.measure("session_stop_running") { session.stopRunning() } }
         if #available(iOS 18.0, *), session.controlsDelegateCallbackQueue != nil {
@@ -3124,10 +3214,16 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         DispatchQueue.main.async { self.inFlightCaptures[id]?.onWillCapture?(startedAt) }
     }
 
+    nonisolated private func endFillLight(for id: Int64, output: AVCapturePhotoOutput) {
+        guard let graph = captureGraph.withLock({ $0 }), graph.photo === output, let fillLight = graph.fillLight else { return }
+        Self.hardwareQueue.async { fillLight.end(id: id) }
+    }
+
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
         let endedAt = CACurrentMediaTime()
         Log.capture.info("delegate_did_capture dims=\(resolvedSettings.photoDimensions.width)x\(resolvedSettings.photoDimensions.height)")
         let id = resolvedSettings.uniqueID
+        endFillLight(for: id, output: output)
         captureDelegateContexts.withLock { $0[id]?.trace }?.event("exposure_end_native", "av_id=\(id) resolved_photo=\(resolvedSettings.photoDimensions.width)x\(resolvedSettings.photoDimensions.height)")
         DispatchQueue.main.async { self.inFlightCaptures[id]?.onExposureComplete?(endedAt) }
     }
@@ -3207,6 +3303,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         }
         let id = resolvedSettings.uniqueID
         let failed = error != nil
+        endFillLight(for: id, output: output)
         DispatchQueue.main.async {
             // The native capture sequence is complete; a forwarded final either already happened
             // or never will. Bounded lifetime also clears strays when delegates never arrive.
@@ -3270,6 +3367,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
     private func deliverCaptureIfReady(id: Int64, terminal: Bool, failure: CameraCaptureFailure? = nil) {
         guard var req = inFlightCaptures[id] else { return }
 
+        if terminal, let output = graph?.photo { endFillLight(for: id, output: output) }
         req.terminalReceived = req.terminalReceived || terminal
         if req.failure == nil { req.failure = failure }
         if req.isCheckpointingStill { inFlightCaptures[id] = req; return }

@@ -130,7 +130,7 @@ struct DeviceFocalInfo: Sendable {
     /// 在 session 配置完成、虚拟设备已运行后调用。读 constituentDevices +
     /// virtualDeviceSwitchOverVideoZoomFactors 推导每颗 constituent 的 virtualZoomRange，
     /// 并据实际镜头生成焦段档位。
-    static func from(virtualDevice device: AVCaptureDevice) -> DeviceFocalInfo? {
+    static func from(virtualDevice device: AVCaptureDevice, nativeMainOnly: Bool = false) -> DeviceFocalInfo? {
         // Preserve AVFoundation's constituent order: each switch-over belongs
         // to that order. Invalid or non-monotonic estimates are rejected below.
         let devices = device.constituentDevices.isEmpty ? [device] : device.constituentDevices
@@ -163,7 +163,8 @@ struct DeviceFocalInfo: Sendable {
         guard let primaryMm = constituents.first?.nativeMm else { return nil }
 
         // 3) 据实际镜头生成档位
-        let options = buildOptions(constituents: constituents, maxZoom: maxZoom)
+        let availableOptions = buildOptions(constituents: constituents, maxZoom: maxZoom)
+        let options = nativeMainOnly ? availableOptions.filter { $0.isNative && $0.value == Int(primaryMm.rounded()) } : availableOptions
         guard !options.isEmpty else { return nil }
 
         let constituentLog = constituents.map { c in

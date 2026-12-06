@@ -3,6 +3,13 @@ import XCTest
 @testable import JustShoot
 
 final class CameraCapturePolicyTests: XCTestCase {
+    func testFlashUsesOnlyExplicitOnAndOffModes() {
+        XCTAssertEqual(FlashMode.off.captureMode(supportedModes: [.off, .on, .auto]), .off)
+        XCTAssertEqual(FlashMode.on.captureMode(supportedModes: [.off, .on, .auto]), .on)
+        XCTAssertEqual(FlashMode.on.captureMode(supportedModes: [.off, .auto]), .off)
+        XCTAssertEqual(FlashMode.on.captureMode(supportedModes: []), .off)
+    }
+
     func testAutomaticCaptureRespectsOutputCapability() {
         XCTAssertEqual(CameraCapturePolicy.qualityPrioritization, .quality)
         XCTAssertEqual(CameraCapturePolicy.qualityPrioritization(supportedMax: .quality), .quality)
