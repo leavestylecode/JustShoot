@@ -56,7 +56,11 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
             header.clipsToBounds = true
             header.translatesAutoresizingMaskIntoConstraints = false
             scroll.addSubview(header)
-            for (child, parent) in [(page as UIViewController, header), (information, scroll as UIView)] {
+            let photoSurface = scroll.photoSurface
+            photoSurface.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(photoSurface)
+            scroll.pageView = page.view
+            for (child, parent) in [(page as UIViewController, photoSurface), (information, scroll as UIView)] {
                 addChild(child)
                 child.view.backgroundColor = .clear
                 child.view.translatesAutoresizingMaskIntoConstraints = false
@@ -77,10 +81,14 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
                 header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
                 header.widthAnchor.constraint(equalTo: frame.widthAnchor),
                 header.heightAnchor.constraint(equalTo: frame.heightAnchor),
-                page.view.topAnchor.constraint(equalTo: header.topAnchor),
-                page.view.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-                page.view.widthAnchor.constraint(equalTo: header.widthAnchor),
-                page.view.heightAnchor.constraint(equalTo: header.heightAnchor),
+                photoSurface.topAnchor.constraint(equalTo: header.topAnchor),
+                photoSurface.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+                photoSurface.widthAnchor.constraint(equalTo: header.widthAnchor),
+                photoSurface.heightAnchor.constraint(equalTo: header.heightAnchor),
+                page.view.topAnchor.constraint(equalTo: photoSurface.topAnchor),
+                page.view.leadingAnchor.constraint(equalTo: photoSurface.leadingAnchor),
+                page.view.widthAnchor.constraint(equalTo: photoSurface.widthAnchor),
+                page.view.heightAnchor.constraint(equalTo: photoSurface.heightAnchor),
                 information.view.topAnchor.constraint(equalTo: header.bottomAnchor),
                 information.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
                 information.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
@@ -137,7 +145,7 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
             }
             information.view.alpha = progress * progress * (3 - 2 * progress)
             guard offset > 0, let viewport = dismisser.currentViewport else {
-                page.view.transform = .identity
+                scroll.photoSurface.transform = .identity
                 return
             }
             let imageSize = viewport.contentView.bounds.size
@@ -146,7 +154,7 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
             let headerHeight = scroll.bounds.height - scroll.revealOffset
             let fill = max(scroll.bounds.width / imageSize.width, headerHeight / imageSize.height)
             let scale = UIAccessibility.isReduceMotionEnabled ? 1 : 1 + (fill - 1) * progress
-            page.view.transform = CGAffineTransform(translationX: 0, y: offset / 2).scaledBy(x: scale, y: scale)
+            scroll.photoSurface.transform = CGAffineTransform(translationX: 0, y: offset / 2).scaledBy(x: scale, y: scale)
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -174,6 +182,78 @@ struct PhotoInformationScroll<Page: View, Information: View>: UIViewControllerRe
 
 final class PhotoInformationScrollView: UIScrollView {
     weak var dismisser: DragDismissController?
+    fileprivate let photoSurface = UIView()
+    fileprivate weak var pageView: UIView?
+
+    private struct HeldPhoto {
+        let id: UUID
+        let frame: UIView
+        var targetID: UUID?
+        var fading = false
+    }
+    private var heldPhoto: HeldPhoto?
+    private var replacementDeadline: Task<Void, Never>?
+
+    func holdPhotoFrame(for id: UUID) {
+        guard heldPhoto?.id != id, let pageView, pageView.window != nil, !pageView.bounds.isEmpty else { return }
+        releasePhotoFrame()
+        // The page can be invalidated before the index operation returns. Keep its composited frame.
+        guard let frame = pageView.snapshotView(afterScreenUpdates: false) else { return }
+        frame.frame = photoSurface.bounds
+        frame.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        frame.isUserInteractionEnabled = false
+        frame.accessibilityElementsHidden = true
+        photoSurface.addSubview(frame)
+        heldPhoto = HeldPhoto(id: id, frame: frame, targetID: id)
+        pageView.alpha = 0
+        dismisser?.replacingPhoto = true
+    }
+
+    func preparePhotoReplacement(removing id: UUID, selecting targetID: UUID?) {
+        if heldPhoto?.targetID != id || heldPhoto?.fading == true { holdPhotoFrame(for: id) }
+        heldPhoto?.targetID = targetID
+        replacementDeadline?.cancel()
+        replacementDeadline = nil
+        guard heldPhoto != nil, let targetID else { return }
+        // Show the pager's loading state if the next photo needs to download from iCloud.
+        replacementDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.revealReplacementPhoto(targetID, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        }
+    }
+
+    func photoSelectionDidChange(to id: UUID?) {
+        if let heldPhoto, heldPhoto.targetID != id { releasePhotoFrame() }
+    }
+
+    func cancelPhotoRemoval(for id: UUID) {
+        if heldPhoto?.targetID == id { releasePhotoFrame() }
+    }
+
+    func revealReplacementPhoto(_ id: UUID, reduceMotion: Bool) {
+        guard let heldPhoto, heldPhoto.targetID == id, heldPhoto.id != id, !heldPhoto.fading, let pageView else { return }
+        replacementDeadline?.cancel()
+        replacementDeadline = nil
+        self.heldPhoto?.fading = true
+        UIView.animate(withDuration: reduceMotion ? 0.12 : 0.22, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+            pageView.alpha = 1
+            heldPhoto.frame.alpha = 0
+        } completion: { [weak self] _ in
+            if self?.heldPhoto?.frame === heldPhoto.frame { self?.releasePhotoFrame() }
+        }
+    }
+
+    private func releasePhotoFrame() {
+        guard let heldPhoto else { return }
+        replacementDeadline?.cancel()
+        replacementDeadline = nil
+        heldPhoto.frame.removeFromSuperview()
+        self.heldPhoto = nil
+        pageView?.alpha = 1
+        dismisser?.replacingPhoto = false
+    }
+
     private struct Reveal {
         let visible: Bool
         let from: CGFloat
@@ -242,7 +322,10 @@ final class PhotoInformationScrollView: UIScrollView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { cancelReveal() }
+        if window == nil {
+            cancelReveal()
+            releasePhotoFrame()
+        }
     }
 
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {

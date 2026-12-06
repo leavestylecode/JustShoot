@@ -16,8 +16,9 @@ final class PhotoGalleryCatalog {
         }
 
         var photo: Photo? {
-            if case let .saved(_, photo, _) = self { return photo }
-            return nil
+            guard case let .saved(_, photo, _) = self, !photo.isDeleted,
+                  photo.modelContext != nil || photo.persistentModelID.storeIdentifier == nil else { return nil }
+            return photo
         }
     }
 

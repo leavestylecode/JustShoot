@@ -31,6 +31,7 @@ import os
     }
     @ObservationIgnored weak var informationScroll: PhotoInformationScrollView?
     var chromeHidden = false
+    var replacingPhoto = false
     /// 触发实际关闭（PhotoDetailView 在 onAppear 注入 `dismiss()`）。
     @ObservationIgnored var onDismiss: (() -> Void)?
     @ObservationIgnored weak var currentViewport: ZoomingScrollView?
@@ -170,16 +171,15 @@ struct PhotoDetailView: View {
     }
 
     private var currentPhoto: Photo? {
-        // 同时排除已失效（跨视图删除 / 状态恢复后留下的 stale）模型——对已删除的 SwiftData
-        // @Model 访问属性会触发 "object has been deleted" 崩溃。
-        guard let currentPhotoID, let photo = catalog[currentPhotoID], !photo.isDeleted else { return nil }
-        return photo
+        currentPhotoID.flatMap { catalog[$0] }
     }
 
     private var currentPending: CapturePreview? {
         guard let pending = catalog.pending, pending.id == currentPhotoID else { return nil }
         return pending
     }
+
+    private var deletionInProgress: Bool { isDeleting || dismisser.replacingPhoto }
 
     private var visiblePreviewIDs: Set<UUID> {
         guard isVisible, !motion.scrubbing, galleryExpansion?.phase != .opening, let currentPhotoID else { return [] }
@@ -219,6 +219,7 @@ struct PhotoDetailView: View {
             schedulePreheat()
         }
         .onChange(of: currentPhotoID) { _, _ in
+            dismisser.informationScroll?.photoSelectionDidChange(to: currentPhotoID)
             editor = nil
             savedPoster = nil
             if tappedPoster?.id != currentPhotoID { tappedPoster = nil }
@@ -308,9 +309,11 @@ struct PhotoDetailView: View {
                     .ignoresSafeArea()
                     .modifier(PhotoDragBackdrop(controller: dismisser, expanded: galleryExpansion?.expanded ?? true))
             }
-            PhotoInformationScroll(dismisser: dismisser, browsing: editor == nil && currentPhoto != nil, page: photoSurface,
+            PhotoInformationScroll(dismisser: dismisser,
+                browsing: editor == nil && currentPhoto != nil && !dismisser.replacingPhoto, page: photoSurface,
                 information: informationContent)
                 .ignoresSafeArea()
+                .opacity(galleryExpansion?.match == nil && (galleryExpansion?.expanded ?? true) ? 1 : 0)
             if let editor {
                 editorControls(editor)
                     .id(ObjectIdentifier(editor))
@@ -413,11 +416,11 @@ struct PhotoDetailView: View {
                         }
                     }
                     Button(action: { shareCurrentPhoto(copying: true) }) { Label("Copy", systemImage: "doc.on.doc") }
-                        .disabled(isPreparingShare || isDeleting || currentPhoto == nil)
+                        .disabled(isPreparingShare || deletionInProgress || currentPhoto == nil)
                     Button(action: { dismisser.setInformationVisible(true) }) { Label("Photo information", systemImage: "info.circle") }
-                        .disabled(currentPhoto == nil)
+                        .disabled(dismisser.replacingPhoto || currentPhoto == nil)
                     Button(role: .destructive, action: requestDeletion) { Label("Delete", systemImage: "trash") }
-                        .disabled(isDeleting || currentPhoto == nil)
+                        .disabled(deletionInProgress || currentPhoto == nil)
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 17, weight: .semibold))
@@ -459,15 +462,14 @@ struct PhotoDetailView: View {
     private var photoSurface: some View {
         let previewIDs = visiblePreviewIDs
         return ZStack {
-            if catalog.items.isEmpty {
-                Text("No photos").font(.subheadline).foregroundStyle(.secondary)
-            } else {
+            if !catalog.items.isEmpty {
                 PhotoBrowserTrack(style: .pages, motion: motion, catalog: catalog, selection: $currentPhotoID,
                     previewIDs: previewIDs, editingID: editor?.assetID, capturePoster: captureID == nil ? nil : initialImage) {
                     (cell: PhotoPageCell, item, selected) in
-                    let revision = item.photo.map { PhotoEditChanges.shared[$0] } ?? 0
+                    let photo = item.photo
+                    let revision = photo.map { PhotoEditChanges.shared[$0] } ?? 0
                     let isCapture = item.id == captureID
-                    cell.display(PagerImage(photo: item.photo, isCurrent: selected,
+                    cell.display(PagerImage(photo: photo, isCurrent: selected,
                         loadsPreview: previewIDs.contains(item.id), previewMaxPixel: previewMaxPixel,
                         dismisser: dismisser, initialImage: poster(for: item.id, revision: revision),
                         editor: selected ? editor : nil, developingID: isCapture ? item.id : nil,
@@ -475,7 +477,6 @@ struct PhotoDetailView: View {
                         id: item.id, revision: revision)
                 }
                 .ignoresSafeArea()
-                .opacity(galleryExpansion?.match == nil && (galleryExpansion?.expanded ?? true) ? 1 : 0)
             }
         }
     }
@@ -502,6 +503,8 @@ struct PhotoDetailView: View {
         }
             .padding(.horizontal, 18)
             .padding(.bottom, 8)
+            .allowsHitTesting(!dismisser.replacingPhoto)
+            .accessibilityHidden(dismisser.replacingPhoto)
     }
 
     private func escape() {
@@ -511,7 +514,7 @@ struct PhotoDetailView: View {
 
     private func close() {
         if let galleryExpansion, let onClose {
-            galleryExpansion.close(photoID: currentPhotoID, viewport: dismisser.currentViewport,
+            galleryExpansion.close(photoID: dismisser.replacingPhoto ? nil : currentPhotoID, viewport: dismisser.currentViewport,
                 reduceMotion: reduceMotion, completion: onClose)
         } else if let onClose { onClose() }
         else { dismiss() }
@@ -601,14 +604,15 @@ struct PhotoDetailView: View {
         }
     }
 
-    struct ShareLabel: View {
-        let isPreparing: Bool
+    struct ToolbarActionLabel: View {
+        let systemImage: String
+        let isWorking: Bool
 
         var body: some View {
-            Image(systemName: "square.and.arrow.up")
-                .opacity(isPreparing ? 0 : 1)
+            Image(systemName: systemImage)
+                .opacity(isWorking ? 0 : 1)
                 .overlay {
-                    if isPreparing {
+                    if isWorking {
                         ProgressView().controlSize(.small)
                     }
                 }
@@ -617,10 +621,10 @@ struct PhotoDetailView: View {
 
     @ViewBuilder private var bottomActions: some View {
         Button(action: { shareCurrentPhoto() }) {
-            ShareLabel(isPreparing: isPreparingShare)
+            ToolbarActionLabel(systemImage: "square.and.arrow.up", isWorking: isPreparingShare)
                 .toolbarControlSurface(inToolbar: false)
         }
-        .disabled(isPreparingShare || isDeleting || currentPhoto == nil)
+        .disabled(isPreparingShare || deletionInProgress || currentPhoto == nil)
         .accessibilityLabel("Share this photo")
         Spacer()
         HStack(spacing: 0) {
@@ -644,15 +648,13 @@ struct PhotoDetailView: View {
         }
         .buttonStyle(GalleryGroupedButtonStyle())
         .cameraControlSurface()
+        .disabled(dismisser.replacingPhoto)
         Spacer()
         Button(role: .destructive, action: requestDeletion) {
-            Group {
-                if isDeleting { ProgressView() }
-                else { Image(systemName: "trash") }
-            }
-            .toolbarControlSurface(inToolbar: false)
+            ToolbarActionLabel(systemImage: "trash", isWorking: deletionInProgress)
+                .toolbarControlSurface(inToolbar: false)
         }
-        .disabled(isDeleting || isPreparingShare || currentPhoto == nil)
+        .disabled(deletionInProgress || isPreparingShare || currentPhoto == nil)
         .accessibilityLabel("Delete this photo")
     }
 
@@ -698,24 +700,23 @@ struct PhotoDetailView: View {
     /// 与底层数据对账：剔除快照里已被删除 / 失效的 Photo（跨视图删除、状态恢复会留下 stale 引用，
     /// 渲染时访问其属性会崩）。保持相邻位置，整册皆空则退出。
     private func reconcilePhotos(removing removedIDs: Set<UUID> = []) {
+        guard galleryExpansion?.phase != .closing else { return }
         let live = catalog.items.compactMap { item -> Photo? in
             guard case let .saved(id, photo, _) = item, !removedIDs.contains(id),
                   !photo.isDeleted, photo.modelContext != nil else { return nil }
             return photo
         }
-        guard !live.isEmpty || catalog.pending != nil else {
-            catalog = PhotoGalleryCatalog([])
-            currentPhotoID = nil
-            close()
-            return
-        }
-        guard live.count != catalog.photos.count else { return }
+        guard live.count != catalog.photos.count || catalog.items.isEmpty else { return }
         let updated = PhotoGalleryCatalog(live, pending: catalog.pending)
         let selection = PhotoDetailSelectionPolicy.selection(current: currentPhotoID,
             previousIDs: catalog.ids, remainingIDs: updated.ids)
+        if let currentPhotoID, selection != currentPhotoID {
+            dismisser.informationScroll?.preparePhotoReplacement(removing: currentPhotoID, selecting: selection)
+        }
         catalog = updated
         currentPhotoID = selection
-        schedulePreheat()
+        if selection == nil { close() }
+        else { schedulePreheat() }
     }
 
     /// 分享当前照片：异步导出全分辨率原图临时文件后，从最顶层 VC present 系统分享面板。
@@ -750,7 +751,7 @@ struct PhotoDetailView: View {
     }
 
     private func deleteCurrentPhoto() {
-        guard !isDeleting, let photoToDelete = currentPhoto else { return }
+        guard !deletionInProgress, let photoToDelete = currentPhoto else { return }
         isDeleting = true
         let deletedId = photoToDelete.id
         let assetID = photoToDelete.assetLocalIdentifier
@@ -763,14 +764,18 @@ struct PhotoDetailView: View {
             defer { isDeleting = false }
             do {
                 guard let removedIDs = try await PhotoDeletionService(container: container, pipeline: pipeline)
-                    .delete(rowIDs: [deletedId], assetIDs: assetID.map { [$0] } ?? []) else {
+                    .delete(rowIDs: [deletedId], assetIDs: assetID.map { [$0] } ?? [], beforeIndexDeletion: {
+                        guard isVisible, galleryExpansion?.phase != .closing, currentPhotoID == deletedId else { return }
+                        dismisser.informationScroll?.holdPhotoFrame(for: deletedId)
+                    }) else {
                     actionError = pipeline.lastError ?? String(localized: "Please wait for these photos to finish saving before deleting them.")
                     return
                 }
-                reconcilePhotos(removing: removedIDs.union([deletedId]))
+                if isVisible { reconcilePhotos(removing: removedIDs.union([deletedId])) }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 Log.save.info("photo_deleted id=\(deletedId.uuidString, privacy: .public)")
             } catch {
+                dismisser.informationScroll?.cancelPhotoRemoval(for: deletedId)
                 Log.save.info("photo_delete_cancelled_or_failed id=\(deletedId.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 let photosError = error as NSError
                 if photosError.domain != PHPhotosErrorDomain || photosError.code != PHPhotosError.Code.userCancelled.rawValue {

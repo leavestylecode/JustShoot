@@ -45,10 +45,12 @@ final class PhotoDeletionServiceTests: XCTestCase {
 
     func testCommitCompletesQueueAndClearsAllAliasesBeforeReleasingGate() async throws {
         let transaction = Transaction()
-        let removed = try await transaction.service.delete(rowIDs: [transaction.row], assetIDs: ["asset"])
+        let removed = try await transaction.service.delete(rowIDs: [transaction.row], assetIDs: ["asset"]) {
+            transaction.events.append("hold_frame")
+        }
         XCTAssertEqual(removed, [transaction.row, transaction.alias])
         XCTAssertEqual(transaction.cachedIDs, [transaction.row, transaction.alias])
-        XCTAssertEqual(transaction.events, ["begin", "photos", "index", "complete", "cache", "cache", "end"])
+        XCTAssertEqual(transaction.events, ["begin", "photos", "hold_frame", "index", "complete", "cache", "cache", "end"])
     }
 
     func testBusyCapturePreservesAllData() async throws {
@@ -63,7 +65,9 @@ final class PhotoDeletionServiceTests: XCTestCase {
         let transaction = Transaction()
         transaction.assetError = .cancelled
         do {
-            _ = try await transaction.service.delete(rowIDs: [transaction.row], assetIDs: ["asset"])
+            _ = try await transaction.service.delete(rowIDs: [transaction.row], assetIDs: ["asset"]) {
+                XCTFail("The outgoing frame should only be held after Photos confirms the deletion")
+            }
             XCTFail("Cancellation must propagate")
         } catch {
             XCTAssertEqual(transaction.events, ["begin", "photos", "end"])

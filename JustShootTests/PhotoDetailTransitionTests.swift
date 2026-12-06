@@ -7,22 +7,24 @@ import UIKit
 
 @MainActor
 final class PhotoDetailTransitionTests: XCTestCase {
-    func testPreparingShareKeepsTheShareIconFootprint() {
-        func labelSize(isPreparing: Bool) -> CGSize {
-            let host = UIHostingController(rootView: PhotoDetailView.ShareLabel(isPreparing: isPreparing)
-                .controlSize(.large))
+    func testProgressKeepsToolbarActionIconFootprints() {
+        func labelSize(systemImage: String, isWorking: Bool) -> CGSize {
+            let label = PhotoDetailView.ToolbarActionLabel(systemImage: systemImage, isWorking: isWorking)
+            let host = UIHostingController(rootView: label.controlSize(.large))
             return host.sizeThatFits(in: CGSize(width: 200, height: 100))
         }
 
-        let idle = labelSize(isPreparing: false)
-        XCTAssertGreaterThan(idle.width, 0)
-        XCTAssertGreaterThan(idle.height, 0)
-        XCTAssertEqual(labelSize(isPreparing: true), idle)
+        for systemImage in ["square.and.arrow.up", "trash"] {
+            let idle = labelSize(systemImage: systemImage, isWorking: false)
+            XCTAssertGreaterThan(idle.width, 0)
+            XCTAssertGreaterThan(idle.height, 0)
+            XCTAssertEqual(labelSize(systemImage: systemImage, isWorking: true), idle, systemImage)
+        }
     }
 
-    private func makePhoto() async throws -> Photo {
+    private func makePhoto(color: UIColor = .orange) async throws -> Photo {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).image { context in
-            UIColor.orange.setFill()
+            color.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
         }
         let data = try XCTUnwrap(image.jpegData(compressionQuality: 0.9))
@@ -405,6 +407,62 @@ final class PhotoDetailTransitionTests: XCTestCase {
         try container.mainContext.save()
         try await waitFor { self.photoGrid(in: root.view) == nil }
         XCTAssertEqual(root.view.traitCollection.userInterfaceStyle, .light)
+    }
+
+    func testCurrentPhotoDeletionKeepsFrameThroughNeighborAndLastPhotoTransitions() async throws {
+        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let first = try await makePhoto()
+        let next = try await makePhoto(color: .blue)
+        let firstID = first.id, nextID = next.id
+        next.timestamp = first.timestamp.addingTimeInterval(1)
+        container.mainContext.insert(first)
+        container.mainContext.insert(next)
+        try container.mainContext.save()
+
+        let window = UIWindow(windowScene: try await TestWindowScene.foreground())
+        let previous = window.windowScene?.windows.first(where: \.isKeyWindow)
+        let root = UIHostingController(rootView: NavigationStack { GalleryView(isRevealed: false) }
+            .galleryViewerHost().modelContainer(container))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            for id in [firstID, nextID] { ImageLoader.shared.removeDiskCache(for: id) }
+        }
+
+        let path = IndexPath(item: 0, section: 0)
+        try await waitFor { (self.photoGrid(in: root.view)?.cellForItem(at: path) as? PhotoCell)?.transitionImage != nil }
+        let grid = try XCTUnwrap(photoGrid(in: root.view))
+        grid.delegate?.collectionView?(grid, didSelectItemAt: path)
+        try await waitFor { self.visiblePhoto(in: root.view)?.photoID == firstID }
+        let scroll: PhotoInformationScrollView = try XCTUnwrap(identifiedView("gallery.information.scroll", in: root.view))
+        let state = try XCTUnwrap(scroll.dismisser)
+
+        func remove(_ photo: Photo, id: UUID) throws {
+            // Keep the confirmed deletion's frame before SwiftData invalidates the row.
+            scroll.holdPhotoFrame(for: id)
+            XCTAssertTrue(state.replacingPhoto)
+            container.mainContext.delete(photo)
+            try container.mainContext.save()
+            NotificationCenter.default.post(name: .photoLibraryDidReconcile, object: nil)
+        }
+
+        capture("photo-before-deletion", window)
+        try remove(first, id: firstID)
+        capture("photo-held-during-deletion", window)
+        scroll.revealReplacementPhoto(firstID, reduceMotion: false)
+        XCTAssertTrue(state.replacingPhoto)
+        try await waitFor { !state.replacingPhoto && self.visiblePhoto(in: root.view)?.photoID == nextID }
+        XCTAssertTrue(identifiedView("gallery.information.scroll", in: root.view) === scroll)
+        capture("photo-after-deletion", window)
+
+        try remove(next, id: nextID)
+        try await waitFor { scroll.window == nil }
+        XCTAssertFalse(state.replacingPhoto)
+        XCTAssertNil(photoGrid(in: root.view))
     }
 
     func testDetailKeepsItsAppearanceWhenThePageGradientIsEnabled() async throws {

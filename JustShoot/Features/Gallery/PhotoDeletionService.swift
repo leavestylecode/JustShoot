@@ -35,11 +35,12 @@ struct PhotoDeletionService {
     }
 
     /// nil means a capture is busy; the caller preserves its current presentation.
-    func delete(rowIDs: [UUID], assetIDs: [String]) async throws -> Set<UUID>? {
+    func delete(rowIDs: [UUID], assetIDs: [String], beforeIndexDeletion: () -> Void = {}) async throws -> Set<UUID>? {
         guard !rowIDs.isEmpty else { return [] }
         guard let gateIDs = await operations.begin(rowIDs, assetIDs) else { return nil }
         defer { operations.end(gateIDs) }
         if !assetIDs.isEmpty { try await operations.deleteAssets(assetIDs) }
+        beforeIndexDeletion()
         let removedIDs = try await operations.deleteIndex(gateIDs)
         await operations.complete(removedIDs)
         for id in removedIDs { operations.removeCachedImage(id) }

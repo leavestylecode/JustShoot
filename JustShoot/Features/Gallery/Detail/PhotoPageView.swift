@@ -70,8 +70,11 @@ struct PagerImage: View {
     }
 
     var body: some View {
+        let deleted = photo.map { $0.isDeleted || ($0.modelContext == nil && $0.persistentModelID.storeIdentifier != nil) } ?? false
+        let image = deleted ? nil : displayImage
+        let photoID = deleted ? nil : photo?.id ?? developingID
         Group {
-            if photo?.isDeleted == true {
+            if deleted {
                 // 外部/跨视图删除与 reconcile 剪枝之间的窗口：对已删除 @Model 读持久化属性会
                 // "object has been deleted" trap，渲染层先于数组剪枝兜底为空占位。
                 Color.clear
@@ -80,14 +83,14 @@ struct PagerImage: View {
                 PhotoCropCanvas(image: image, crop: $editor.recipe.crop, renderedCrop: rendered.crop, adjustingGeometry: editor.adjustingCrop)
                     .onGeometryChange(for: CGSize.self) { PhotoCropCanvas.viewport(in: $0.size) } action: { editor.cropViewport = $0 }
                     .allowsHitTesting(!editor.saving && editor.cropImageRecipe == editor.previewRecipe)
-            } else if photo?.isLivePhoto ?? pendingLivePhoto, let id = photo?.id ?? developingID, editor?.preview == nil {
+            } else if photo?.isLivePhoto ?? pendingLivePhoto, let photoID, editor?.preview == nil {
                 // Live Photo：当前页用可缩放的 PHLivePhotoView（长按播放含音轨）；displayImage 作为
                 // live 资源加载前的占位静图。
                 LivePhotoPage(
-                    photo: photo, photoID: id,
+                    photo: photo, photoID: photoID,
                     isCurrent: isCurrent && loadsPreview,
                     isActive: !isBackgrounded,
-                    fallback: displayImage,
+                    fallback: image,
                     targetMaxPixel: previewMaxPixel,
                     dismisser: dismisser,
                     editing: editor != nil,
@@ -95,8 +98,8 @@ struct PagerImage: View {
                     stillLoadFailed: loadFailed,
                     loadAttempt: $loadAttempt
                 )
-            } else if let image = editor?.preview ?? displayImage {
-                ZoomablePhotoView(image: image, photoID: photo?.id ?? developingID, isCurrent: isCurrent,
+            } else if let image = editor?.preview ?? image {
+                ZoomablePhotoView(image: image, photoID: photoID, isCurrent: isCurrent,
                     dismisser: dismisser, editing: editor != nil, animatesImageChanges: developingID != nil && editor == nil)
                     .overlay(alignment: .bottom) {
                         if isCurrent, loadsPreview, loadFailed, editor == nil {
@@ -118,7 +121,10 @@ struct PagerImage: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .inactive { isBackgrounded = phase == .background }
         }
-        .task(id: LoadRequest(photoID: photo?.id, assetID: photo?.isDeleted == true ? nil : photo?.assetLocalIdentifier,
+        .onChange(of: isCurrent && (image != nil || loadFailed) ? photoID : nil, initial: true) { _, readyID in
+            if let readyID { dismisser.informationScroll?.revealReplacementPhoto(readyID, reduceMotion: reduceMotion) }
+        }
+        .task(id: LoadRequest(photoID: photoID, assetID: deleted ? nil : photo?.assetLocalIdentifier,
             attempt: loadAttempt, loadsPreview: loadsPreview, isBackgrounded: isBackgrounded)) {
             // Keep the outgoing frame until its cell leaves the screen.
             guard !isBackgrounded, let photo, !photo.isDeleted else { return }

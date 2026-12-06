@@ -79,8 +79,7 @@ final class PhotoStripCell: UICollectionViewCell {
             }
             return
         }
-        guard let photo = item.photo else { return }
-        guard !photo.isDeleted else { endDisplay(); return }
+        guard let photo = item.photo else { endDisplay(); return }
         let edit = PhotoEditChanges.shared[photo]
         let asset = photo.assetLocalIdentifier
         let pixels = PhotoDetailImagePolicy.thumbnailMaxPixel
