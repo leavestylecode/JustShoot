@@ -34,6 +34,7 @@ final class IPadBrowsingLayoutTests: XCTestCase {
         }
         let pages: [(String, AnyView)] = [
             ("films", AnyView(FilmHomeView(customFilters: []))),
+            ("vault", AnyView(NavigationStack { FilmVaultView() })),
             ("library", AnyView(NavigationStack { FilmCardLibraryView() })),
             ("film-detail", AnyView(NavigationStack { FilmCardDetailView(preset: preset) })),
             ("settings", AnyView(SettingsView())),

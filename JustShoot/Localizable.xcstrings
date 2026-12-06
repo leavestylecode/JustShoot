@@ -181,6 +181,22 @@
         }
       }
     },
+    "%lld / %lld added" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld / %2$lld added"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已添加 %1$lld / %2$lld"
+          }
+        }
+      }
+    },
     "%lld percent" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -237,6 +253,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 张照片正在等待保存。"
+          }
+        }
+      }
+    },
+    "%lld shown" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld shown"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已显示 %lld"
+          }
+        }
+      }
+    },
+    "%lld shown · %lld custom" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld shown · %2$lld custom"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已显示 %1$lld · %2$lld 自定义"
           }
         }
       }
@@ -3008,6 +3056,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "胶片柔和"
+          }
+        }
+      }
+    },
+    "Film Stocks" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Film Stocks"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "胶片图鉴"
           }
         }
       }

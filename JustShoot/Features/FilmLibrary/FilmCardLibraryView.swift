@@ -48,8 +48,9 @@ struct FilmCardLibraryView: View {
             }
         }
         .appPageBackground()
-        .navigationTitle("Film Vault")
+        .navigationTitle("Film Stocks")
         .navigationBarTitleDisplayMode(.inline)
+        .matchingNavigationBackButton()
         .softScrollEdges()
         .navigationDestination(for: FilmPreset.self) { preset in
             FilmCardDetailView(preset: preset, settings: settings)
@@ -58,7 +59,6 @@ struct FilmCardLibraryView: View {
             CameraView(source: source, filmSettings: settings)
         }
         .task { await library.loadIfNeeded() }
-        .mainTabRoot(.library)
     }
 
     private func tile(_ preset: FilmPreset) -> some View {

@@ -21,7 +21,7 @@ struct MainTabView: View {
                 .mainTabItem(.films)
             NavigationStack { GalleryView(isRevealed: isRevealed) }
                 .mainTabItem(.photos)
-            NavigationStack(path: $libraryPath) { FilmCardLibraryView() }
+            NavigationStack(path: $libraryPath) { FilmVaultView() }
                 .tabNavigationDepth(libraryPath.count)
                 .mainTabItem(.library)
             SettingsView()

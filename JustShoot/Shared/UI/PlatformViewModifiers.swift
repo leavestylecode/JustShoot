@@ -104,7 +104,7 @@ extension View {
 
     @ViewBuilder
     func settingsGlassCard(cornerRadius: CGFloat = 16, interactive: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(iOS 26.0, *) {
             modifier(AppGlassSurface(shape: shape, interactive: interactive))
         } else {

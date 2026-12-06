@@ -3,7 +3,7 @@ import UIKit
 
 struct SettingsView: View {
     private enum Destination: Hashable {
-        case membership, capture, curves, appearance, author
+        case membership, capture, appearance, author
     }
 
     @State private var path = NavigationPath()
@@ -70,7 +70,6 @@ struct SettingsView: View {
                 switch destination {
                 case .membership: MembershipView()
                 case .capture: CapturePreferencesView()
-                case .curves: FilmCurveLibraryView()
                 case .appearance: AppearanceSettingsView()
                 case .author: AboutAuthorView()
                 }
@@ -129,10 +128,6 @@ struct SettingsView: View {
             .accessibilityHint("Opens the language options in iOS Settings")
             NavigationLink(value: Destination.capture) {
                 SettingRow(icon: .preferences, title: "Preferences", chevron: .forward)
-            }
-            NavigationLink(value: Destination.curves) {
-                SettingRow(icon: SettingsIcon("chart.line.uptrend.xyaxis.circle.fill", color: .mint),
-                           title: "Film Curves", chevron: .forward)
             }
             NavigationLink(value: Destination.appearance) {
                 SettingRow(icon: .appearance, title: "Appearance", chevron: .forward)
