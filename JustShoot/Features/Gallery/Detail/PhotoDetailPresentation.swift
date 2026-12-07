@@ -77,6 +77,7 @@ final class GalleryPhotoExpansion: Identifiable {
         let image: UIImage
         let tile: CGRect
         var detail: CGRect?
+        var cornerRadius: CGFloat = 2
     }
 
     let startID: UUID
@@ -98,7 +99,8 @@ final class GalleryPhotoExpansion: Identifiable {
         let cell = source.cell(for: photo.id)
         initialImage = cell?.transitionImage
         if let cell, let image = initialImage, let window = cell.window {
-            match = Match(image: image, tile: cell.convert(cell.bounds, to: window))
+            match = Match(image: image, tile: cell.convert(cell.bounds, to: window),
+                cornerRadius: cell.thumbnailCornerRadius)
             source.conceal(cell)
         }
     }
@@ -160,7 +162,8 @@ final class GalleryPhotoExpansion: Identifiable {
                     view.window === window && view.photoID == photoID
                         ? view.contentView.convert(view.contentView.bounds, to: window) : nil
                 }
-                match = Match(image: image, tile: cell.convert(cell.bounds, to: window), detail: detail)
+                match = Match(image: image, tile: cell.convert(cell.bounds, to: window), detail: detail,
+                    cornerRadius: cell.thumbnailCornerRadius)
             }
         }
         if match == nil { source.restoreThumbnail() }
@@ -265,7 +268,7 @@ final class PhotoTransitionCanvas: UIView {
             x: bounds.midX - fitted.width / 2, y: bounds.midY - fitted.height / 2, width: fitted.width, height: fitted.height)
         let fill = max(tile.width / image.width, tile.height / image.height)
         let cropped = CGSize(width: image.width * fill, height: image.height * fill)
-        let radius = PhotoGridThumbnailView.cornerRadius(for: tile.width)
+        let radius = match.cornerRadius
 
         // Reversing an unfinished opening starts at the actual on-screen crop.
         let interrupted = animator != nil && !opening && imageView.image === match.image

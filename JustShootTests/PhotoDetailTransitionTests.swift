@@ -618,7 +618,7 @@ final class PhotoDetailTransitionTests: XCTestCase {
     func testDenseGridTapZoomsBeforeOpeningAndRestoresGridAndToolbar() async throws {
         let suite = "gallery-inline-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.set(9, forKey: "gallery.density")
+        defaults.set(40, forKey: "gallery.density")
         defer { defaults.removePersistentDomain(forName: suite) }
         let container = try ModelContainer(for: Photo.self, CustomLUT.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
@@ -644,16 +644,31 @@ final class PhotoDetailTransitionTests: XCTestCase {
         }
         let path = IndexPath(item: 75, section: 0)
         try await waitFor {
-            let grid = self.photoGrid(in: root.view)
-            return (grid?.cellForItem(at: path) as? PhotoCell)?.transitionImage != nil
+            guard let grid = self.photoGrid(in: root.view) as? PhotoGridCollectionView else { return false }
+            return grid.overviewCanvas.mountedBandCount > 0 && !grid.overviewCanvas.hasMissingVisibleThumbnails()
         }
-        let grid = try XCTUnwrap(photoGrid(in: root.view))
+        let grid = try XCTUnwrap(photoGrid(in: root.view) as? PhotoGridCollectionView)
+        let layout = try XCTUnwrap(grid.collectionViewLayout as? SquareGridLayout)
+        XCTAssertEqual(layout.columns, 30)
+        XCTAssertTrue(grid.visibleCells.isEmpty)
+        // A tiny library must still put its tappable photos below the title bar.
+        XCTAssertGreaterThan(grid.adjustedContentInset.top, 0)
+        let overviewFrame = try XCTUnwrap(layout.layoutAttributesForItem(at: path)?.frame)
+        XCTAssertGreaterThan(overviewFrame.midY - grid.bounds.minY, grid.adjustedContentInset.top)
         let coordinator = try XCTUnwrap(grid.delegate as? PhotoGridView.Coordinator)
+        capture("gallery-smallest-overview", window)
         XCTAssertFalse(coordinator.collectionView(grid, shouldBeginMultipleSelectionInteractionAt: path))
-        grid.delegate?.collectionView?(grid, didSelectItemAt: path)
-        try await waitFor {
-            (grid.collectionViewLayout as? SquareGridLayout)?.columns == 3 && !coordinator.zoom.isZooming
-                && (grid.cellForItem(at: path) as? PhotoCell)?.transitionImage != nil
+        for columns in [15, 5] {
+            grid.delegate?.collectionView?(grid, didSelectItemAt: path)
+            try await waitFor {
+                guard (grid.collectionViewLayout as? SquareGridLayout)?.columns == columns,
+                      !coordinator.zoom.isZooming else { return false }
+                if SquareGridLayout.coversHeader(columns: columns) {
+                    return grid.overviewCanvas.mountedBandCount > 0
+                        && !grid.overviewCanvas.hasMissingVisibleThumbnails()
+                }
+                return (grid.cellForItem(at: path) as? PhotoCell)?.transitionImage != nil
+            }
         }
         XCTAssertFalse(grid.isEditing)
         XCTAssertFalse(grid.accessibilityElementsHidden)
@@ -701,7 +716,7 @@ final class PhotoDetailTransitionTests: XCTestCase {
             XCTAssertNil(root.presentedViewController)
             XCTAssertEqual(navigation.viewControllers.count, stackDepth)
             XCTAssertEqual(toolbarSignature(navigation), originalToolbar)
-            XCTAssertEqual((grid.collectionViewLayout as? SquareGridLayout)?.columns, 3)
+            XCTAssertEqual((grid.collectionViewLayout as? SquareGridLayout)?.columns, 5)
             if cycle == 0 {
                 capture("gallery-expanded", window)
                 let viewport = try XCTUnwrap(visiblePhoto(in: root.view))

@@ -4,6 +4,21 @@ import UIKit
 
 @MainActor
 final class PhotoGridLifecycleTests: XCTestCase {
+    func testDenseGridPreheatsSeveralRowsAndTheFlickDestination() {
+        let geometry = PhotoGridGeometry(width: 440, columns: 15, count: 6_000,
+                                         leadingSlots: 4, displayScale: 3)
+        let viewport = CGRect(x: 0, y: 500, width: 440, height: 900)
+        let landing = viewport.offsetBy(dx: 0, dy: 6_000)
+        let batches = PhotoGridPreheatWindow.batches(in: geometry, viewport: viewport, landingY: landing.minY)
+        let size = PhotoGridPreheatWindow.batchSize
+        for item in Array(geometry.items(intersecting: viewport)) + Array(geometry.items(intersecting: landing)) {
+            XCTAssertTrue(batches.contains(item / size))
+        }
+        XCTAssertFalse(batches.contains(geometry.items(intersecting: viewport.offsetBy(dx: 0, dy: 3_000)).lowerBound / size))
+        XCTAssertEqual(PhotoGridPreheatWindow.batches(in: geometry,
+            viewport: viewport.offsetBy(dx: 0, dy: geometry.height), landingY: nil), [])
+    }
+
     private func preparedPhoto() async throws -> Photo {
         let data = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 120, height: 120)).image { ctx in
             UIColor.orange.setFill()

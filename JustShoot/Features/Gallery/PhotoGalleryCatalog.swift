@@ -27,14 +27,16 @@ final class PhotoGalleryCatalog {
     let items: [Item]
     let photos: [Photo]
     let ids: [UUID]
+    let assetIDs: [String?]
     let indexByID: [UUID: Int]
     let revisions: [UUID: PhotoGridItemRevision]
 
     init(_ rows: [Photo], pending: CapturePreview? = nil) {
-        var photos: [Photo] = [], ids: [UUID] = [], items: [Item] = []
+        var photos: [Photo] = [], ids: [UUID] = [], assetIDs: [String?] = [], items: [Item] = []
         var indexByID: [UUID: Int] = [:], revisions: [UUID: PhotoGridItemRevision] = [:]
         photos.reserveCapacity(rows.count)
         ids.reserveCapacity(rows.count)
+        assetIDs.reserveCapacity(rows.count)
         items.reserveCapacity(rows.count)
         indexByID.reserveCapacity(rows.count)
         revisions.reserveCapacity(rows.count)
@@ -44,6 +46,7 @@ final class PhotoGalleryCatalog {
             indexByID[id] = photos.count
             photos.append(photo)
             ids.append(id)
+            assetIDs.append(assetID)
             items.append(.saved(id: id, photo: photo, modelID: photo.persistentModelID))
             revisions[id] = PhotoGridItemRevision(assetID: assetID, isLive: photo.isLivePhoto,
                 editRevision: PhotoEditChanges.shared.revision(for: assetID))
@@ -52,6 +55,7 @@ final class PhotoGalleryCatalog {
             let index = photos.firstIndex { $0.timestamp > pending.captureDate } ?? items.endIndex
             items.insert(.pending(pending), at: index)
             ids.insert(pending.id, at: index)
+            assetIDs.insert(nil, at: index)
             for i in index..<ids.count { indexByID[ids[i]] = i }
             self.pending = pending
         } else {
@@ -59,6 +63,7 @@ final class PhotoGalleryCatalog {
         }
         self.photos = photos
         self.ids = ids
+        self.assetIDs = assetIDs
         self.items = items
         self.indexByID = indexByID
         self.revisions = revisions

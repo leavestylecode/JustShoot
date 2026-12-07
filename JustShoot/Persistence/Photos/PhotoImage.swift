@@ -45,11 +45,12 @@ enum PhotoImage {
 
     @MainActor
     static func thumbnail(for photo: Photo, maxPixel: Int, trace: DiagnosticTrace? = nil,
-                          loader: ImageLoader = .shared) async -> UIImage? {
+                          loader: ImageLoader = .shared,
+                          onDegraded: (@Sendable (UIImage) -> Void)? = nil) async -> UIImage? {
         let context = photo.modelContext
         guard isAvailable(photo, in: context) else { return nil }
         if let aid = photo.assetLocalIdentifier {
-            let image = await AssetImageLoader.shared.thumbnail(id: aid, maxPixel: maxPixel, trace: trace)
+            let image = await AssetImageLoader.shared.thumbnail(id: aid, maxPixel: maxPixel, trace: trace, onDegraded: onDegraded)
             return isAvailable(photo, in: context) ? image : nil
         }
         let id = photo.id
@@ -58,7 +59,7 @@ enum PhotoImage {
         guard isAvailable(photo, in: context) else { return nil }
         // Migration may have completed while the disk request was suspended.
         if let aid = photo.assetLocalIdentifier {
-            let image = await AssetImageLoader.shared.thumbnail(id: aid, maxPixel: maxPixel, trace: trace)
+            let image = await AssetImageLoader.shared.thumbnail(id: aid, maxPixel: maxPixel, trace: trace, onDegraded: onDegraded)
             return isAvailable(photo, in: context) ? image : nil
         }
         if let disk { return disk }

@@ -21,6 +21,7 @@ actor LibraryMaintenance {
 
         if let photos = try? modelContext.fetch(FetchDescriptor<Photo>()) {
             ImageLoader.shared.pruneOrphanDiskCache(keepingIDs: Set(photos.map { $0.id.uuidString }))
+            AssetImageLoader.shared.pruneOverviewDiskCache(keepingAssetIDs: Set(photos.compactMap(\.assetLocalIdentifier)))
         }
 
         if let luts = try? modelContext.fetch(FetchDescriptor<CustomLUT>()) {

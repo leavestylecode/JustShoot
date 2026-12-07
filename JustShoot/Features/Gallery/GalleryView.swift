@@ -73,7 +73,7 @@ private struct GalleryContent: View {
                         transitionSource: transitionSource
                     )
                     // UIKit adjusts for system bars, but only SwiftUI knows the capsule's inset.
-                    .ignoresSafeArea(edges: capsuleTabSelection != nil && !isSelecting ? .top : .all)
+                    .ignoresSafeArea(edges: capsuleTabSelection != nil && !isSelecting ? .top : .vertical)
                 }
                 .pageContentWidth(PageLayout.browseWidth)
             }
@@ -102,9 +102,10 @@ private struct GalleryContent: View {
                 if !isSelecting && !photos.isEmpty {
                     Menu {
                         Button { changeDensity(by: -1) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
-                            .disabled(zoomColumns == SquareGridLayout.columnRange.lowerBound)
+                            .disabled(zoomColumns > 0 && SquareGridLayout.nearestStop(to: zoomColumns) == 1)
                         Button { changeDensity(by: 1) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
-                            .disabled(zoomColumns == SquareGridLayout.columnRange.upperBound)
+                            .disabled(zoomColumns > 0 && SquareGridLayout.nearestStop(to: zoomColumns)
+                                == SquareGridLayout.columnRange.upperBound)
                     } label: {
                         Image(systemName: "line.3.horizontal.decrease")
                             .toolbarControlSurface()
@@ -189,9 +190,8 @@ private struct GalleryContent: View {
     private func changeDensity(by delta: Int) {
         guard let grid = transitionSource.collectionView, let layout = grid.collectionViewLayout as? SquareGridLayout,
               let coordinator = grid.delegate as? PhotoGridView.Coordinator,
-              let anchor = layout.anchor(at: CGPoint(x: grid.bounds.width / 2, y: grid.bounds.height / 2)),
-              let cell = grid.cellForItem(at: anchor.indexPath) else { return }
-        _ = coordinator.zoom.adjust(in: cell, by: delta)
+              let anchor = layout.anchor(at: CGPoint(x: grid.bounds.width / 2, y: grid.bounds.height / 2)) else { return }
+        _ = coordinator.zoom.adjust(around: anchor.indexPath, by: delta)
     }
 
     /// 全选 / 取消全选：已全选则清空，否则选中全部。

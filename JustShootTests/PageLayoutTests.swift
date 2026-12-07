@@ -63,10 +63,10 @@ final class PageLayoutTests: XCTestCase {
 
     @MainActor
     func testPhotoGridDefaultAdaptsToWidth() {
-        for (width, columns) in [(CGFloat(600), 3), (834, 5), (1194, 7)] {
+        for (width, columns) in [(CGFloat(600), 3), (834, 5), (1194, 5)] {
             XCTAssertEqual(SquareGridLayout.defaultColumns(forWidth: width, isRegular: true), columns)
         }
-        XCTAssertEqual(SquareGridLayout.defaultColumns(forWidth: 393, isRegular: false), 4)
+        XCTAssertEqual(SquareGridLayout.defaultColumns(forWidth: 393, isRegular: false), 3)
         XCTAssertEqual(PageLayout.gridColumns(width: 0, minimum: 100, spacing: 10, maximum: 4), 1)
         XCTAssertEqual(PageLayout.gridColumns(width: .nan, minimum: 100, spacing: 10, maximum: 4), 1)
     }

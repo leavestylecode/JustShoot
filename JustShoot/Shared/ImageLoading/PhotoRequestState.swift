@@ -71,6 +71,14 @@ enum PhotoKitImageRequest {
         return queue
     }()
 
+    private static let fastRegistrationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.justshoot.photo-fast-grid-requests"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 8
+        return queue
+    }()
+
     static func display(primary: @escaping @Sendable () async -> UIImage?,
                         recoveryDelay: Duration = .seconds(1),
                         localStill: @escaping @Sendable () async -> UIImage?) async -> UIImage? {
@@ -94,6 +102,8 @@ enum PhotoKitImageRequest {
     }
 
     static func perform<Value: Sendable>(span: DiagnosticSpan?, timeout: TimeInterval = 12,
+        acceptsDegradedResult: Bool = false,
+        fastQueue: Bool = false,
         onDegraded: (@Sendable (Value) -> Void)? = nil,
         cancel: @escaping @Sendable (PHImageRequestID) -> Void,
         start: @escaping @Sendable (@escaping (Value?, [AnyHashable: Any]?) -> Void) -> PHImageRequestID) async -> Value? {
@@ -118,12 +128,14 @@ enum PhotoKitImageRequest {
                 guard state.install(continuation) else { return }
                 // An async PhotoKit request can still block while registering.
                 // Keep registration outside the continuation so a timeout can release the waiter.
-                registrationQueue.addOperation {
+                let targetQueue = fastQueue ? fastRegistrationQueue : registrationQueue
+                targetQueue.addOperation {
                     guard !state.isFinished else { return }
                     let requestID = start { value, info in
                         let cancelled = (info?[PHImageCancelledKey] as? Bool) == true
                         let error = info?[PHImageErrorKey] as? NSError
-                        if !cancelled, error == nil, (info?[PHImageResultIsDegradedKey] as? Bool) == true {
+                        if !acceptsDegradedResult, !cancelled, error == nil,
+                           (info?[PHImageResultIsDegradedKey] as? Bool) == true {
                             if let value, !state.isFinished { onDegraded?(value) }
                             return
                         }

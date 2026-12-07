@@ -12,7 +12,14 @@ struct PhotoGridItemRevision: Equatable {
 }
 
 struct PhotoGridView: UIViewRepresentable {
-    static let thumbnailSizes = [96, 160, 256, 320, 384, 512, 768, 1024, 1536, 2048]
+    static let thumbnailSizes = [48, 96, 160, 256, 320, 384, 512, 768, 1024, 1536, 2048]
+
+    static func thumbnailPixels(for side: CGFloat, displayScale: CGFloat) -> Int {
+        let pixels = side * (displayScale > 0 ? displayScale : 2)
+        // Keep cache keys stable across minor size and orientation changes.
+        return thumbnailSizes.first { CGFloat($0) >= pixels } ?? 2048
+    }
+
     let catalog: PhotoGalleryCatalog
     var defaultColumns = 3
     @Binding var zoomColumns: Int
@@ -26,7 +33,7 @@ struct PhotoGridView: UIViewRepresentable {
     private var loadsThumbnails: Bool { isActive && !isBackgrounded }
 
     private var preferredColumns: Int {
-        SquareGridLayout.columnRange.contains(zoomColumns) ? zoomColumns : defaultColumns
+        SquareGridLayout.nearestStop(to: zoomColumns > 0 ? zoomColumns : defaultColumns)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -84,6 +91,7 @@ struct PhotoGridView: UIViewRepresentable {
         coordinator.finishPendingUpdates()
         coordinator.rangeSelection.setEnabled(false)
         coordinator.zoom.uninstall()
+        coordinator.tearDownOverview(in: cv)
         coordinator.cancelPrefetches()
         for case let cell as PhotoCell in cv.visibleCells { cell.suspendLoading() }
         cv.prefetchDataSource = nil
@@ -91,17 +99,40 @@ struct PhotoGridView: UIViewRepresentable {
     }
 
     // MARK: - Coordinator
-    final class Coordinator: NSObject, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
+    final class Coordinator: NSObject, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching,
+                             UIGestureRecognizerDelegate {
         var parent: PhotoGridView
         let zoom = PhotoGridZoom()
         let rangeSelection = PhotoGridRangeSelection()
+        private weak var collectionView: UICollectionView?
         private var dataSource: UICollectionViewDiffableDataSource<Int, UUID>!
         private var catalog: PhotoGalleryCatalog?
+        private var overviewTap: UITapGestureRecognizer?
+        private var overviewCovered = false
+        private var lastOverviewAccessibilityCount = -1
+        private var memoryWarningObserver: (any NSObjectProtocol)?
         private var prefetches: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+        private enum PreheatBatch {
+            case starting(Task<Void, Never>)
+            case caching(AssetImageLoader.Preheat?)
+
+            func stop() {
+                switch self {
+                case let .starting(task): task.cancel()
+                case let .caching(preheat): preheat?.stop()
+                }
+            }
+        }
+        private var nearbyBatches: [Int: PreheatBatch] = [:]
+        private var plannedBatches: Set<Int> = []
+        private var preheatPixels: Int?
+        private var landingY: CGFloat?
         private var isActive: Bool
         private var defersSharpThumbnails = false
         private var pendingColumns: Int?
         private var idleUpdate: Task<Void, Never>?
+        private var overviewWarmup: Task<Void, Never>?
+        private var lastWarmedSignature: (catalogID: ObjectIdentifier, range: Range<Int>)?
 
         init(_ parent: PhotoGridView) {
             self.parent = parent
@@ -109,18 +140,40 @@ struct PhotoGridView: UIViewRepresentable {
         }
 
         func installZoom(in cv: PhotoGridCollectionView, layout: SquareGridLayout) {
+            collectionView = cv
+            layout.usesOverviewBands = true
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleOverviewTap(_:)))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            cv.addGestureRecognizer(tap)
+            overviewTap = tap
+
+            if memoryWarningObserver == nil {
+                memoryWarningObserver = NotificationCenter.default.addObserver(
+                    forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+                ) { [weak cv] _ in
+                    MainActor.assumeIsolated {
+                        cv?.overviewCanvas.purgeOffscreenCache()
+                    }
+                }
+            }
+
             rangeSelection.install(in: cv)
             rangeSelection.selection = { [weak self] in self?.parent.selectedPhotos ?? [] }
             rangeSelection.onChange = { [weak self] in self?.parent.selectedPhotos = $0 }
             zoom.install(in: cv, layout: layout)
             zoom.setActive(isActive)
-            zoom.onBegin = { [weak self] in
+            zoom.onBegin = { [weak self, weak cv] in
                 self?.deferSharpThumbnails()
-                self?.cancelPrefetches()
+                // Keep PHCachingImageManager preheat warm across back-and-forth pinches.
+                self?.cancelIndividualPrefetches()
+                cv?.overviewCanvas.setFetchingEnabled(false, retainCachedBands: true)
             }
             zoom.onEnd = { [weak self, weak cv] in
                 guard let self, let cv else { return }
+                syncOverviewCanvas(in: cv)
                 refreshThumbnailSizes(in: cv)
+                updatePreheat(in: cv)
                 scheduleIdleUpdate(in: cv)
             }
             zoom.onChooseColumns = { [weak self, weak cv] columns in
@@ -129,24 +182,198 @@ struct PhotoGridView: UIViewRepresentable {
                 scheduleIdleUpdate(in: cv)
             }
             zoom.photoAt = { [weak self, weak cv] index in
-                guard let self, let cv,
-                      let id = dataSource.itemIdentifier(for: IndexPath(item: index, section: 0)),
-                      let photo = catalog?[id] else { return nil }
+                guard let self, let cv, let catalog, catalog.items.indices.contains(index),
+                      let photo = catalog.items[index].photo else { return nil }
                 return PhotoGridZoomOverlay.PhotoContent(photo: photo,
-                    isSelected: cv.isEditing && parent.selectedPhotos.contains(id))
+                    isSelected: cv.isEditing && parent.selectedPhotos.contains(catalog.ids[index]))
+            }
+            zoom.fastLookup = { [weak self, weak cv] in
+                guard let self, let cv, let catalog else { return nil }
+                let selected = cv.isEditing ? parent.selectedPhotos : []
+                return PhotoGridZoomOverlay.FastLookup(
+                    assetIDAt: { index in catalog.assetIDs.indices.contains(index) ? catalog.assetIDs[index] : nil },
+                    photoIDAt: { index in catalog.ids.indices.contains(index) ? catalog.ids[index] : nil },
+                    isSelectedAt: { index in
+                        guard !selected.isEmpty, catalog.ids.indices.contains(index) else { return false }
+                        return selected.contains(catalog.ids[index])
+                    },
+                    hasSelection: !selected.isEmpty
+                )
             }
             zoom.thumbnailPixels = { [weak self, weak cv] in
                 guard let self, let cv else { return 256 }
                 return self.thumbnailPixels(for: cv)
             }
+            zoom.exportOverviewBands = { [weak cv] in
+                guard let cv, let transfer = cv.overviewCanvas.exportTransfer() else { return nil }
+                return (transfer, cv.overviewCanvas.makeBackdropImage(in: cv.bounds))
+            }
+            zoom.importOverviewBands = { [weak self, weak cv] columns, transfer in
+                guard let self, let cv else { return }
+                if SquareGridLayout.coversHeader(columns: columns) {
+                    syncOverviewCanvas(in: cv, transfer: transfer)
+                } else {
+                    cv.overviewCanvas.isHidden = true
+                    cv.overviewCanvas.setFetchingEnabled(false, retainCachedBands: false)
+                }
+            }
+            zoom.setOverviewCovered = { [weak self, weak cv] covered in
+                guard let self, let cv else { return }
+                overviewCovered = covered
+                let rendersBands = (cv.collectionViewLayout as? SquareGridLayout)?.isRenderingOverviewBands == true
+                cv.overviewCanvas.isHidden = covered || !rendersBands
+            }
+            zoom.hasMissingOverviewThumbnails = { [weak cv] in
+                cv?.overviewCanvas.hasMissingVisibleThumbnails() ?? false
+            }
+            cv.onLayoutSubviews = { [weak self, weak cv] in
+                guard let self, let cv else { return }
+                syncOverviewCanvas(in: cv)
+            }
             cv.onViewportWidthChange = { [weak self, weak cv] in
                 guard let self, let cv else { return }
                 if zoom.isZooming { zoom.completeImmediately() }
-                else { refreshThumbnailSizes(in: cv) }
+                else {
+                    syncOverviewCanvas(in: cv)
+                    refreshThumbnailSizes(in: cv)
+                }
+                updatePreheat(in: cv)
             }
         }
 
+        func tearDownOverview(in cv: UICollectionView) {
+            if let observer = memoryWarningObserver {
+                NotificationCenter.default.removeObserver(observer)
+                memoryWarningObserver = nil
+            }
+            if let tap = overviewTap {
+                cv.removeGestureRecognizer(tap)
+                overviewTap = nil
+            }
+            overviewWarmup?.cancel()
+            overviewWarmup = nil
+            (cv as? PhotoGridCollectionView)?.overviewCanvas.cancelWork()
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === overviewTap,
+                  let cv = collectionView,
+                  let layout = cv.collectionViewLayout as? SquareGridLayout else { return true }
+            return layout.isRenderingOverviewBands && !zoom.isZooming
+        }
+
+        @objc private func handleOverviewTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended, !zoom.isZooming,
+                  let cv = collectionView as? PhotoGridCollectionView,
+                  let layout = cv.collectionViewLayout as? SquareGridLayout,
+                  layout.isRenderingOverviewBands else { return }
+            let point = gesture.location(in: cv)
+            guard let indexPath = layout.indexPath(at: point),
+                  let catalog, catalog.ids.indices.contains(indexPath.item) else { return }
+            let id = catalog.ids[indexPath.item]
+            if cv.isEditing {
+                if parent.selectedPhotos.contains(id) {
+                    parent.selectedPhotos.remove(id)
+                    cv.deselectItem(at: indexPath, animated: false)
+                } else {
+                    parent.selectedPhotos.insert(id)
+                    cv.selectItem(at: indexPath, animated: false, scrollPosition: [])
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+                cv.overviewCanvas.updateSource(makeOverviewSource(in: cv), invalidateSelectionOnly: true)
+            } else if let columns = layout.tapZoomColumns() {
+                _ = zoom.zoom(to: columns, around: indexPath)
+            }
+        }
+
+        private func makeOverviewSource(in cv: UICollectionView) -> PhotoGridBandSource {
+            let catalog = self.catalog
+            let editing = cv.isEditing
+            let selected = editing ? parent.selectedPhotos : []
+            return PhotoGridBandSource(
+                assetIDAt: { index in
+                    guard let catalog, catalog.assetIDs.indices.contains(index) else { return nil }
+                    return catalog.assetIDs[index]
+                },
+                photoIDAt: { index in
+                    guard let catalog, catalog.ids.indices.contains(index) else { return nil }
+                    return catalog.ids[index]
+                },
+                photoAt: { index in
+                    guard let catalog, catalog.items.indices.contains(index) else { return nil }
+                    return catalog.items[index].photo
+                },
+                isSelectedAt: { index in
+                    guard editing, !selected.isEmpty, let catalog, catalog.ids.indices.contains(index) else { return false }
+                    return selected.contains(catalog.ids[index])
+                },
+                overrideImageAt: { _ in nil },
+                isEditing: editing,
+                hasSelection: !selected.isEmpty
+            )
+        }
+
+        func syncOverviewCanvas(in cv: PhotoGridCollectionView, transfer: PhotoGridBandTransfer? = nil,
+                                forceReload: Bool = false) {
+            guard let layout = cv.collectionViewLayout as? SquareGridLayout else { return }
+            let overview = cv.overviewCanvas
+            guard layout.isRenderingOverviewBands, catalog != nil else {
+                if !overview.isHidden { overview.isHidden = true }
+                if overview.mountedBandCount > 0 {
+                    overview.setFetchingEnabled(false, retainCachedBands: false)
+                }
+                return
+            }
+            let geometry = layout.geometry
+            if overview.superview is PhotoGridOverviewHostView {
+                let targetBounds = CGRect(x: 0, y: 0, width: geometry.width, height: geometry.height)
+                if overview.frame != targetBounds { overview.frame = targetBounds }
+            }
+            overview.isHidden = overviewCovered || zoom.isPresentingOverlay
+            if lastOverviewAccessibilityCount != geometry.count {
+                lastOverviewAccessibilityCount = geometry.count
+                overview.isAccessibilityElement = true
+                overview.accessibilityLabel = String(localized: "\(geometry.count) photos")
+            }
+            if overview.accessibilityCustomActions == nil {
+                overview.accessibilityCustomActions = [
+                    UIAccessibilityCustomAction(name: String(localized: "Zoom In")) { [weak self, weak cv] _ in
+                        guard let self, let cv, let layout = cv.collectionViewLayout as? SquareGridLayout,
+                              let anchor = layout.anchor(at: CGPoint(x: cv.bounds.width / 2, y: cv.bounds.height / 2)) else { return false }
+                        return zoom.adjust(around: anchor.indexPath, by: -1)
+                    },
+                    UIAccessibilityCustomAction(name: String(localized: "Zoom Out")) { [weak self, weak cv] _ in
+                        guard let self, let cv, let layout = cv.collectionViewLayout as? SquareGridLayout,
+                              let anchor = layout.anchor(at: CGPoint(x: cv.bounds.width / 2, y: cv.bounds.height / 2)) else { return false }
+                        return zoom.adjust(around: anchor.indexPath, by: 1)
+                    }
+                ]
+            }
+            let metricsChanged = overview.metrics != PhotoGridBandMetrics(geometry: geometry)
+            if metricsChanged || forceReload || transfer != nil {
+                overview.configure(geometry: geometry, source: makeOverviewSource(in: cv),
+                                   transfer: transfer, forceReload: forceReload)
+            }
+            if cv.needsShortOverviewBackdrop {
+                if let image = overview.anyLoadedImage() {
+                    cv.seedShortOverviewBackdrop(with: image)
+                    overview.onFirstImageLoaded = nil
+                } else {
+                    overview.onFirstImageLoaded = { [weak cv] image in cv?.seedShortOverviewBackdrop(with: image) }
+                }
+            } else {
+                overview.onFirstImageLoaded = nil
+            }
+            let shouldFetch = isActive && !zoom.isPresentingOverlay
+            overview.setFetchingEnabled(shouldFetch, retainCachedBands: true)
+            overview.updateLayout(viewport: cv.bounds, scale: 1, origin: .zero,
+                                  overscanBands: 2, repositionLayers: metricsChanged || forceReload)
+        }
+
         func makeDataSource(for cv: UICollectionView) {
+            cv.register(PhotoGridOverviewHostView.self,
+                        forSupplementaryViewOfKind: SquareGridLayout.overviewElementKind,
+                        withReuseIdentifier: PhotoGridOverviewHostView.reuseID)
             dataSource = UICollectionViewDiffableDataSource<Int, UUID>(collectionView: cv) {
                 [weak self] cv, indexPath, id in
                 let cell = cv.dequeueReusableCell(withReuseIdentifier: PhotoCell.reuseID, for: indexPath) as! PhotoCell
@@ -159,6 +386,15 @@ struct PhotoGridView: UIViewRepresentable {
                     self?.zoom.adjust(in: cell, by: delta) ?? false
                 }
                 return cell
+            }
+            dataSource.supplementaryViewProvider = { cv, kind, indexPath in
+                let host = cv.dequeueReusableSupplementaryView(
+                    ofKind: kind, withReuseIdentifier: PhotoGridOverviewHostView.reuseID, for: indexPath
+                ) as! PhotoGridOverviewHostView
+                if let grid = cv as? PhotoGridCollectionView {
+                    host.attach(grid.overviewCanvas)
+                }
+                return host
             }
         }
 
@@ -185,17 +421,28 @@ struct PhotoGridView: UIViewRepresentable {
                !grid.isDragging, !grid.isDecelerating, !grid.isEditing {
                 grid.revealNewestOnLayout = true
             }
+            let refreshPreheat: () -> Void = { [weak self] in
+                guard let self, let cv = collectionView else { return }
+                if let grid = cv as? PhotoGridCollectionView {
+                    syncOverviewCanvas(in: grid, forceReload: true)
+                }
+                updatePreheat(in: cv)
+            }
             if previous == nil {
-                dataSource.applySnapshotUsingReloadData(snapshot)
+                dataSource.applySnapshotUsingReloadData(snapshot, completion: refreshPreheat)
             } else {
-                dataSource.apply(snapshot, animatingDifferences: animating && !wasZooming)
+                dataSource.apply(snapshot, animatingDifferences: animating && !wasZooming, completion: refreshPreheat)
             }
         }
 
         /// 把 cv 的选中态调整到与 binding 一致（外部变更驱动）。didSelect/didDeselect 反向已即时更新
         /// binding，此处对那条路径是 no-op，不会循环。
         func syncSelection(_ cv: UICollectionView, to selected: Set<UUID>) {
-            let current = Set((cv.indexPathsForSelectedItems ?? []).compactMap { dataSource.itemIdentifier(for: $0) })
+            let selectedPaths = cv.indexPathsForSelectedItems ?? []
+            if !cv.isEditing && selected.isEmpty && selectedPaths.isEmpty {
+                return
+            }
+            let current = Set(selectedPaths.compactMap { dataSource.itemIdentifier(for: $0) })
             for id in current.subtracting(selected) {
                 if let ip = dataSource.indexPath(for: id) { cv.deselectItem(at: ip, animated: false) }
             }
@@ -208,6 +455,11 @@ struct PhotoGridView: UIViewRepresentable {
 
         /// 编辑模式切换时刷新所有可见 cell 的 isEditingMode（角标显隐）。
         func refreshEditingVisual(_ cv: UICollectionView) {
+            if let grid = cv as? PhotoGridCollectionView,
+               (cv.collectionViewLayout as? SquareGridLayout)?.isRenderingOverviewBands == true {
+                grid.overviewCanvas.updateSource(makeOverviewSource(in: cv), invalidateSelectionOnly: true)
+                return
+            }
             for case let cell as PhotoCell in cv.visibleCells {
                 cell.isEditingMode = cv.isEditing
             }
@@ -219,23 +471,89 @@ struct PhotoGridView: UIViewRepresentable {
 
         private func deferSharpThumbnails() {
             idleUpdate?.cancel()
+            overviewWarmup?.cancel()
+            overviewWarmup = nil
             defersSharpThumbnails = true
         }
 
         private func scheduleIdleUpdate(in cv: UICollectionView) {
-            guard isActive, defersSharpThumbnails || pendingColumns != nil else { return }
-            idleUpdate?.cancel()
-            idleUpdate = Task { @MainActor [weak self, weak cv] in
-                // Avoid resizing visible images and invalidating SwiftUI while the next flick starts.
-                guard (try? await Task.sleep(for: .milliseconds(180))) != nil,
-                      let self, let cv, !zoom.isZooming, !cv.isDragging, !cv.isDecelerating else { return }
-                idleUpdate = nil
-                defersSharpThumbnails = false
-                cancelPrefetches()
-                refreshThumbnailSizes(in: cv)
-                if let columns = pendingColumns {
-                    pendingColumns = nil
-                    if parent.zoomColumns != columns { parent.zoomColumns = columns }
+            guard isActive else { return }
+            if defersSharpThumbnails || pendingColumns != nil {
+                idleUpdate?.cancel()
+                idleUpdate = Task { @MainActor [weak self, weak cv] in
+                    // Avoid resizing visible images and invalidating SwiftUI while the next flick starts.
+                    guard (try? await Task.sleep(for: .milliseconds(180))) != nil,
+                          let self, let cv, !zoom.isZooming, !cv.isDragging, !cv.isDecelerating else { return }
+                    idleUpdate = nil
+                    defersSharpThumbnails = false
+                    cancelIndividualPrefetches()
+                    refreshThumbnailSizes(in: cv)
+                    if let columns = pendingColumns {
+                        pendingColumns = nil
+                        if parent.zoomColumns != columns { parent.zoomColumns = columns }
+                    }
+                    scheduleOverviewWarmup(in: cv)
+                }
+            } else {
+                scheduleOverviewWarmup(in: cv)
+            }
+        }
+
+        /// Bounded low-priority background warmup of 48 px overview micro-thumbnails around the
+        /// viewport so the first cold pinch-out to 15/30 columns populates quickly.
+        private func scheduleOverviewWarmup(in cv: UICollectionView) {
+            overviewWarmup?.cancel()
+            overviewWarmup = nil
+            guard isActive, !zoom.isZooming, !cv.isDragging, !cv.isDecelerating,
+                  cv.window != nil, !cv.bounds.isEmpty,
+                  let catalog, !catalog.assetIDs.isEmpty,
+                  let layout = cv.collectionViewLayout as? SquareGridLayout,
+                  !layout.isRenderingOverviewBands else { return }
+            let visible = layout.geometry.items(intersecting: cv.bounds)
+            let center = visible.isEmpty ? max(0, catalog.assetIDs.count - 1) : (visible.lowerBound + visible.upperBound) / 2
+            let radius = 90
+            let lower = max(0, center - radius)
+            let upper = min(catalog.assetIDs.count, center + radius)
+            guard lower < upper else { return }
+            let range = lower..<upper
+            let catalogID = ObjectIdentifier(catalog)
+            if let last = lastWarmedSignature, last.catalogID == catalogID, last.range == range { return }
+            let assetIDs = catalog.assetIDs[range].compactMap { $0 }
+            guard !assetIDs.isEmpty else { return }
+            lastWarmedSignature = (catalogID, range)
+            overviewWarmup = Task(priority: .background) { [weak self, weak cv] in
+                guard (try? await Task.sleep(for: .milliseconds(500))) != nil, !Task.isCancelled else { return }
+                let canProceed = await MainActor.run { [weak self, weak cv] () -> Bool in
+                    guard let self, let cv else { return false }
+                    return isActive && !zoom.isZooming && !cv.isDragging && !cv.isDecelerating
+                }
+                guard canProceed else { return }
+                let loader = AssetImageLoader.shared
+                let uncached = assetIDs.filter {
+                    loader.cachedOverviewThumbnail(id: $0, preferredPixel: 48) == nil
+                }
+                guard !uncached.isEmpty, !Task.isCancelled else { return }
+                await loader.resolveAssets(ids: uncached, skippingOverviewBucket: 48)
+                guard !Task.isCancelled else { return }
+                await withTaskGroup(of: Void.self) { group in
+                    var iterator = uncached.makeIterator()
+                    for _ in 0..<4 {
+                        guard let id = iterator.next() else { break }
+                        group.addTask(priority: .background) {
+                            _ = await loader.overviewThumbnail(id: id, maxPixel: 48)
+                        }
+                    }
+                    while await group.next() != nil {
+                        guard !Task.isCancelled else {
+                            group.cancelAll()
+                            return
+                        }
+                        if let id = iterator.next() {
+                            group.addTask(priority: .background) {
+                                _ = await loader.overviewThumbnail(id: id, maxPixel: 48)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -243,6 +561,8 @@ struct PhotoGridView: UIViewRepresentable {
         func finishPendingUpdates() {
             idleUpdate?.cancel()
             idleUpdate = nil
+            overviewWarmup?.cancel()
+            overviewWarmup = nil
             defersSharpThumbnails = false
             guard let columns = pendingColumns else { return }
             let density = parent.$zoomColumns
@@ -267,24 +587,40 @@ struct PhotoGridView: UIViewRepresentable {
 
         private func thumbnailPixels(for cv: UICollectionView) -> Int {
             let side = (cv.collectionViewLayout as? SquareGridLayout)?.tileSide ?? 96
-            let scale = cv.traitCollection.displayScale > 0 ? cv.traitCollection.displayScale : 2
-            let pixels = Int(ceil(side * scale))
-            // Keep cache keys stable across minor size and orientation changes.
-            let bucket = PhotoGridView.thumbnailSizes.first { $0 >= pixels } ?? 2048
+            let bucket = PhotoGridView.thumbnailPixels(for: side, displayScale: cv.traitCollection.displayScale)
             return defersSharpThumbnails ? min(bucket, 320) : bucket
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            landingY = nil
             deferSharpThumbnails()
             if scrollView.panGestureRecognizer.numberOfTouches == 1 { zoom.completeImmediately() }
         }
 
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if let cv = scrollView as? UICollectionView { updatePreheat(in: cv) }
+        }
+
+        func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                       targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+            landingY = targetContentOffset.pointee.y
+            if let cv = scrollView as? UICollectionView { updatePreheat(in: cv) }
+        }
+
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            if !decelerate, let cv = scrollView as? UICollectionView { scheduleIdleUpdate(in: cv) }
+            if !decelerate { finishScrolling(scrollView) }
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            if let cv = scrollView as? UICollectionView { scheduleIdleUpdate(in: cv) }
+            finishScrolling(scrollView)
+        }
+
+        private func finishScrolling(_ scrollView: UIScrollView) {
+            landingY = nil
+            if let cv = scrollView as? UICollectionView {
+                updatePreheat(in: cv)
+                scheduleIdleUpdate(in: cv)
+            }
         }
 
         func setActive(_ active: Bool, in cv: UICollectionView) {
@@ -295,18 +631,33 @@ struct PhotoGridView: UIViewRepresentable {
                 cancelPrefetches()
                 finishPendingUpdates()
             }
-            for case let cell as PhotoCell in cv.visibleCells {
-                if active {
-                    cell.setThumbnailSize(thumbnailPixels(for: cv))
-                    cell.resumeLoading()
-                } else {
-                    cell.suspendLoading(retainingImage: retainsVisibleThumbnails)
+            if let grid = cv as? PhotoGridCollectionView,
+               (cv.collectionViewLayout as? SquareGridLayout)?.isRenderingOverviewBands == true {
+                grid.overviewCanvas.setFetchingEnabled(active && !zoom.isPresentingOverlay,
+                                                       retainCachedBands: active || retainsVisibleThumbnails)
+                if active { syncOverviewCanvas(in: grid) }
+            } else {
+                for case let cell as PhotoCell in cv.visibleCells {
+                    if active {
+                        cell.setThumbnailSize(thumbnailPixels(for: cv))
+                        cell.resumeLoading()
+                    } else {
+                        cell.suspendLoading(retainingImage: retainsVisibleThumbnails)
+                    }
                 }
+            }
+            if active {
+                updatePreheat(in: cv)
+                scheduleOverviewWarmup(in: cv)
             }
         }
 
         func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
             guard let cell = cell as? PhotoCell else { return }
+            if let grid = cv as? PhotoGridCollectionView, grid.needsShortOverviewBackdrop {
+                if let image = cell.transitionImage { grid.seedShortOverviewBackdrop(with: image) }
+                cell.onThumbnailLoaded = { [weak grid] image in grid?.seedShortOverviewBackdrop(with: image) }
+            }
             cell.setZoomCovered(zoom.isPresentingOverlay)
             if isActive && !zoom.isPresentingOverlay {
                 cell.setThumbnailSize(thumbnailPixels(for: cv))
@@ -321,7 +672,9 @@ struct PhotoGridView: UIViewRepresentable {
         }
 
         func collectionView(_ cv: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-            (cell as? PhotoCell)?.suspendLoading()
+            guard let cell = cell as? PhotoCell else { return }
+            cell.onThumbnailLoaded = nil
+            cell.suspendLoading()
         }
 
         // MARK: Tap / selection
@@ -341,10 +694,8 @@ struct PhotoGridView: UIViewRepresentable {
             } else {
                 cv.deselectItem(at: indexPath, animated: false)
                 if let layout = cv.collectionViewLayout as? SquareGridLayout,
-                   let columns = layout.tapZoomColumns(browsingColumns: parent.defaultColumns) {
-                    if let cell = cv.cellForItem(at: indexPath) {
-                        _ = zoom.adjust(in: cell, by: columns - layout.columns)
-                    }
+                   let columns = layout.tapZoomColumns() {
+                    _ = zoom.zoom(to: columns, around: indexPath)
                     return
                 }
                 if let photo = catalog?[id] { parent.onOpen(photo) }
@@ -362,12 +713,51 @@ struct PhotoGridView: UIViewRepresentable {
         }
 
         // MARK: Prefetch
+        private func updatePreheat(in cv: UICollectionView) {
+            guard isActive, !zoom.isZooming, cv.window != nil, !cv.bounds.isEmpty,
+                  let layout = cv.collectionViewLayout as? SquareGridLayout,
+                  let catalog, layout.geometry.count == catalog.ids.count else { return }
+            let pixels = thumbnailPixels(for: cv)
+            if preheatPixels != pixels { stopPreheating() }
+            guard pixels <= AssetImageLoader.fastGridMaxPixel else { return }
+            preheatPixels = pixels
+            let batches = PhotoGridPreheatWindow.batches(in: layout.geometry, viewport: cv.bounds, landingY: landingY)
+            guard batches != plannedBatches else { return }
+            for batch in plannedBatches.subtracting(batches) {
+                nearbyBatches.removeValue(forKey: batch)?.stop()
+            }
+            let additions = batches.subtracting(plannedBatches)
+            plannedBatches = batches
+            for batch in additions.sorted() {
+                let start = batch * PhotoGridPreheatWindow.batchSize
+                let end = min(start + PhotoGridPreheatWindow.batchSize, catalog.ids.count)
+                let assets = catalog.ids[start..<end].compactMap { catalog.revisions[$0]?.assetID }
+                guard !assets.isEmpty else {
+                    nearbyBatches[batch] = .caching(nil)
+                    continue
+                }
+                let useAspectFill = layout.isRenderingOverviewBands
+                nearbyBatches[batch] = .starting(Task(priority: .utility) { @MainActor [weak self] in
+                    let preheat = await AssetImageLoader.shared.startCaching(
+                        ids: assets, maxPixel: pixels, fastGrid: true, aspectFill: useAspectFill
+                    )
+                    guard let self, !Task.isCancelled else {
+                        preheat?.stop()
+                        return
+                    }
+                    nearbyBatches[batch] = .caching(preheat)
+                })
+            }
+        }
+
         func collectionView(_ cv: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
             guard isActive, !zoom.isZooming else { return }
             let px = min(thumbnailPixels(for: cv), 320)
             // Bound speculative requests. Visible cells keep their own independent demand.
-            for ip in indexPaths.prefix(max(0, 8 - prefetches.count)) {
+            for ip in indexPaths {
+                guard prefetches.count < 8 else { break }
                 guard let id = dataSource.itemIdentifier(for: ip), let photo = catalog?[id] else { continue }
+                if px <= AssetImageLoader.fastGridMaxPixel, photo.assetLocalIdentifier != nil { continue }
                 guard prefetches[id] == nil else { continue }
                 let token = UUID()
                 let task = Task(priority: .utility) { @MainActor [weak self] in
@@ -387,20 +777,120 @@ struct PhotoGridView: UIViewRepresentable {
         }
 
         func cancelPrefetches() {
+            landingY = nil
+            overviewWarmup?.cancel()
+            overviewWarmup = nil
+            stopPreheating()
+            cancelIndividualPrefetches()
+        }
+
+        private func stopPreheating() {
+            for batch in nearbyBatches.values { batch.stop() }
+            nearbyBatches.removeAll()
+            plannedBatches.removeAll()
+            preheatPixels = nil
+        }
+
+        private func cancelIndividualPrefetches() {
             for request in prefetches.values { request.task.cancel() }
             prefetches.removeAll()
         }
     }
 }
 
+enum PhotoGridPreheatWindow {
+    static let batchSize = 128
+
+    static func batches(in geometry: PhotoGridGeometry, viewport: CGRect, landingY: CGFloat?) -> Set<Int> {
+        let nearby = viewport.insetBy(dx: 0, dy: -viewport.height / 3)
+        var result = Set(batchIndices(in: geometry.items(intersecting: nearby), limit: 16))
+        if let landingY {
+            let landing = viewport.offsetBy(dx: 0, dy: landingY - viewport.minY)
+            result.formUnion(batchIndices(in: geometry.items(intersecting: landing), limit: 8))
+        }
+        return result
+    }
+
+    private static func batchIndices(in items: Range<Int>, limit: Int) -> Range<Int> {
+        guard let last = items.last else { return 0..<0 }
+        let first = items.lowerBound / batchSize
+        let end = last / batchSize + 1
+        let count = min(end - first, limit)
+        let start = first + (end - first - count) / 2
+        return start..<(start + count)
+    }
+}
+
 final class PhotoGridCollectionView: UICollectionView {
+    let overviewCanvas = PhotoGridBandCanvas(fillsMissingPlaceholders: true)
+    var onLayoutSubviews: (() -> Void)?
     var onViewportWidthChange: (() -> Void)?
     private var viewportWidth: CGFloat = 0
+    private var shortOverviewBackdrop: UIImageView?
+    private(set) var layoutPassCount = 0
     var revealNewestOnLayout = true
     private var newestOffset: CGFloat { max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom) }
     var isAtNewestEdge: Bool { newestOffset - contentOffset.y < 2 }
 
+    override func indexPathForItem(at point: CGPoint) -> IndexPath? {
+        if let layout = collectionViewLayout as? SquareGridLayout, layout.isRenderingOverviewBands {
+            return layout.indexPath(at: point)
+        }
+        return super.indexPathForItem(at: point)
+    }
+
+    func galleryInsets(for columns: Int) -> UIEdgeInsets {
+        var insets = adjustedContentInset
+        if contentInsetAdjustmentBehavior == .automatic,
+           let layout = collectionViewLayout as? SquareGridLayout {
+            insets.top = layout.geometry(for: columns).topInset(for: automaticTopInset)
+        }
+        return insets
+    }
+
+    private var automaticTopInset: CGFloat { max(0, adjustedContentInset.top - contentInset.top) }
+
+    func updateGalleryTopInset() {
+        guard contentInsetAdjustmentBehavior == .automatic,
+              let layout = collectionViewLayout as? SquareGridLayout else { return }
+        // Cancel just the automatic top inset in overview, leaving bottom and side insets to UIKit.
+        let top = galleryInsets(for: layout.columns).top - automaticTopInset
+        if abs(contentInset.top - top) >= 0.01 { contentInset.top = top }
+    }
+
+    var needsShortOverviewBackdrop: Bool {
+        guard let layout = collectionViewLayout as? SquareGridLayout,
+              SquareGridLayout.coversHeader(columns: layout.columns) else { return false }
+        return layout.geometry.count > 0 && adjustedContentInset.top > 0
+    }
+
+    func seedShortOverviewBackdrop(with image: UIImage) {
+        guard needsShortOverviewBackdrop, shortOverviewBackdrop == nil else { return }
+        let backdrop = UIImageView(image: image)
+        backdrop.contentMode = .scaleAspectFill
+        backdrop.clipsToBounds = true
+        backdrop.accessibilityElementsHidden = true
+        let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        material.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.addSubview(material)
+        shortOverviewBackdrop = backdrop
+        insertSubview(backdrop, at: 0)
+        layoutShortOverviewBackdrop()
+    }
+
+    private func layoutShortOverviewBackdrop() {
+        if needsShortOverviewBackdrop {
+            shortOverviewBackdrop?.frame = CGRect(x: bounds.minX, y: -adjustedContentInset.top,
+                width: bounds.width, height: adjustedContentInset.top)
+            shortOverviewBackdrop?.subviews.first?.frame = shortOverviewBackdrop?.bounds ?? .zero
+        } else {
+            shortOverviewBackdrop?.removeFromSuperview()
+            shortOverviewBackdrop = nil
+        }
+    }
+
     override func layoutSubviews() {
+        updateGalleryTopInset()
         // Set the first viewport before UIKit asks for cells. Jumping after layout
         // would format and load both ends of a cold library on the same frame.
         if revealNewestOnLayout, window != nil, !bounds.isEmpty, numberOfSections > 0,
@@ -410,6 +900,9 @@ final class PhotoGridCollectionView: UICollectionView {
             bounds.origin.y = max(-adjustedContentInset.top, height - bounds.height + adjustedContentInset.bottom)
         }
         super.layoutSubviews()
+        layoutPassCount += 1
+        onLayoutSubviews?()
+        layoutShortOverviewBackdrop()
         let width = bounds.width - adjustedContentInset.left - adjustedContentInset.right
         guard viewportWidth != width else { return }
         viewportWidth = width
@@ -423,11 +916,41 @@ final class PhotoGridCollectionView: UICollectionView {
     }
 }
 
+/// Hosts the single `PhotoGridBandCanvas` as a native supplementary view so `UICollectionView`
+/// orders it in the exact same slot as cells (between UIKit's iOS 26 scroll edge effect containers).
+private final class PhotoGridOverviewHostView: UICollectionReusableView {
+    static let reuseID = "PhotoGridOverviewHostView"
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func attach(_ canvas: PhotoGridBandCanvas) {
+        if canvas.superview !== self {
+            canvas.removeFromSuperview()
+            addSubview(canvas)
+        }
+        if canvas.frame != bounds { canvas.frame = bounds }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for subview in subviews where subview.frame != bounds {
+            subview.frame = bounds
+        }
+    }
+}
+
 // MARK: - 缩略图 cell
 final class PhotoCell: UICollectionViewCell {
     static let reuseID = "PhotoCell"
     private let thumbnail = PhotoGridThumbnailView()
     var transitionImage: UIImage? { thumbnail.image }
+    var thumbnailCornerRadius: CGFloat { thumbnail.layer.cornerRadius }
     private(set) var photoID: UUID?
     private var loadToken = UUID()
     private var loadTask: Task<Void, Never>?
@@ -437,6 +960,10 @@ final class PhotoCell: UICollectionViewCell {
     private var isSuspended = true
 
     var onZoom: ((PhotoCell, Int) -> Bool)?
+    var onThumbnailLoaded: ((UIImage) -> Void)? {
+        get { thumbnail.onImageLoaded }
+        set { thumbnail.onImageLoaded = newValue }
+    }
     var isEditingMode = false {
         didSet {
             if oldValue != isEditingMode { updateSelectionVisual() }
@@ -450,7 +977,6 @@ final class PhotoCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.layer.cornerCurve = .continuous
         thumbnail.frame = contentView.bounds
         thumbnail.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(thumbnail)
@@ -482,9 +1008,11 @@ final class PhotoCell: UICollectionViewCell {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        contentView.layer.cornerRadius = PhotoGridThumbnailView.cornerRadius(for: contentView.bounds.width)
+    override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
+        super.apply(layoutAttributes)
+        if let attributes = layoutAttributes as? PhotoGridLayoutAttributes {
+            thumbnail.layer.cornerRadius = attributes.thumbnailCornerRadius
+        }
     }
 
     override func prepareForReuse() {
@@ -494,6 +1022,7 @@ final class PhotoCell: UICollectionViewCell {
         photoID = nil
         setTransitionCovered(false)
         onZoom = nil
+        onThumbnailLoaded = nil
         setZoomCovered(false)
         isSuspended = true
         thumbnail.image = nil
@@ -530,7 +1059,13 @@ final class PhotoCell: UICollectionViewCell {
     }
 
     func seedZoomThumbnail(_ image: UIImage?) {
-        if thumbnail.image == nil { thumbnail.image = image }
+        guard thumbnail.image == nil, let image else { return }
+        thumbnail.image = image
+        if let cg = image.cgImage {
+            loadedThumbnailPixels = max(cg.width, cg.height)
+        } else {
+            loadedThumbnailPixels = Int(max(image.size.width, image.size.height) * image.scale)
+        }
     }
 
     func seedCachedTransitionImage() {
@@ -538,6 +1073,7 @@ final class PhotoCell: UICollectionViewCell {
         if let assetID = photo.assetLocalIdentifier {
             thumbnail.image = AssetImageLoader.shared.cachedThumbnail(id: assetID, maxPixel: maxPixel)
                 ?? AssetImageLoader.shared.cachedThumbnail(id: assetID, maxPixel: PhotoDetailView.placeholderMaxPixel)
+                ?? AssetImageLoader.shared.cachedGridThumbnail(id: assetID, maxPixel: maxPixel)
         } else {
             thumbnail.image = ImageLoader.shared.anyCachedThumbnail(for: photo.id)
         }
@@ -587,7 +1123,14 @@ final class PhotoCell: UICollectionViewCell {
 
         if let aid = photo.assetLocalIdentifier {
             let loader = AssetImageLoader.shared
-            for size in PhotoGridView.thumbnailSizes where size >= maxPixel {
+            let usesFastGrid = maxPixel <= AssetImageLoader.fastGridMaxPixel
+            if let image = loader.cachedThumbnail(id: aid, maxPixel: maxPixel)
+                ?? (usesFastGrid ? loader.cachedGridThumbnail(id: aid, maxPixel: maxPixel) : nil) {
+                loadedThumbnailPixels = maxPixel
+                thumbnail.image = image
+                return
+            }
+            for size in PhotoGridView.thumbnailSizes where size > maxPixel {
                 if let image = loader.cachedThumbnail(id: aid, maxPixel: size) {
                     loadedThumbnailPixels = size
                     thumbnail.image = image
@@ -603,6 +1146,13 @@ final class PhotoCell: UICollectionViewCell {
                 }
             }
             loadTask = Task { @MainActor [weak self] in
+                if usesFastGrid, let image = await loader.gridThumbnail(id: aid, maxPixel: maxPixel) {
+                    guard !Task.isCancelled, let self, self.loadToken == token else { return }
+                    self.loadedThumbnailPixels = maxPixel
+                    self.thumbnail.image = image
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 let image = await loader.thumbnail(id: aid, maxPixel: maxPixel, onDegraded: { [weak self] preview in
                     Task { @MainActor in
                         guard let self, self.loadToken == token, self.thumbnail.image == nil else { return }
@@ -648,16 +1198,15 @@ final class PhotoGridThumbnailView: UIView {
         withConfiguration: configuration.applying(UIImage.SymbolConfiguration(paletteColors: [.white, .systemBlue])))
 
     private let imageView = UIImageView()
-    private let dimOverlay = UIView()
-    private let badge = UIImageView()
+    private var selectionViews: (dim: UIView, badge: UIImageView)?
+    var onImageLoaded: ((UIImage) -> Void)?
 
     var image: UIImage? {
         get { imageView.image }
-        set { imageView.image = newValue }
-    }
-
-    static func cornerRadius(for side: CGFloat) -> CGFloat {
-        min(SquareGridLayout.cornerRadius, side * 0.12)
+        set {
+            imageView.image = newValue
+            if let newValue { onImageLoaded?(newValue) }
+        }
     }
 
     override init(frame: CGRect) {
@@ -668,14 +1217,6 @@ final class PhotoGridThumbnailView: UIView {
 
         imageView.contentMode = .scaleAspectFill
         addSubview(imageView)
-
-        dimOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.4)
-        dimOverlay.isHidden = true
-        addSubview(dimOverlay)
-
-        badge.contentMode = .scaleAspectFit
-        badge.isHidden = true
-        addSubview(badge)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -684,9 +1225,8 @@ final class PhotoGridThumbnailView: UIView {
         super.layoutSubviews()
         let side = bounds.width
         imageView.frame = bounds
-        layer.cornerRadius = Self.cornerRadius(for: side)
-        guard !badge.isHidden else { return }
-        dimOverlay.frame = bounds
+        guard let (dim, badge) = selectionViews, !badge.isHidden else { return }
+        dim.frame = bounds
         let size = badge.image?.size ?? .zero
         let scale = min(1, side / 52)
         let width = size.width * scale
@@ -698,11 +1238,18 @@ final class PhotoGridThumbnailView: UIView {
     }
 
     func setSelection(editing: Bool, selected: Bool) {
-        badge.isHidden = !(editing && selected)
-        dimOverlay.isHidden = !(editing && selected)
-        if editing && selected {
-            badge.image = Self.selectedSymbol
-            setNeedsLayout()
+        let showsSelection = editing && selected
+        if showsSelection, selectionViews == nil {
+            let dim = UIView()
+            dim.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+            let badge = UIImageView(image: Self.selectedSymbol)
+            badge.contentMode = .scaleAspectFit
+            addSubview(dim)
+            addSubview(badge)
+            selectionViews = (dim, badge)
         }
+        selectionViews?.dim.isHidden = !showsSelection
+        selectionViews?.badge.isHidden = !showsSelection
+        if showsSelection { setNeedsLayout() }
     }
 }

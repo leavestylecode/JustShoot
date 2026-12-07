@@ -4,6 +4,16 @@ import UIKit
 @testable import JustShoot
 
 final class PhotoImageRequestStateTests: XCTestCase {
+    func testFastThumbnailCanFinishWithPhotoKitsOnlyImage() async {
+        let image = UIImage()
+        let result = await PhotoKitImageRequest.perform(span: nil, acceptsDegradedResult: true, cancel: { _ in }) {
+            handler in
+            handler(image, [PHImageResultIsDegradedKey: true])
+            return 42
+        }
+        XCTAssertTrue(result === image)
+    }
+
     func testStalledDerivativeRecoversFromCurrentFileAndCancelsPhotoKit() async {
         let started = expectation(description: "Derivative request registered")
         let cancelled = expectation(description: "Stalled request cancelled")
