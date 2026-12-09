@@ -8,6 +8,7 @@ struct FilmHomeView: View {
     @StateObject private var settings: FilmPageSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.usesAdaptivePhoneToolbar) private var usesSystemToolbar
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .body) private var gridScale = 1.0
@@ -99,12 +100,12 @@ struct FilmHomeView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .softScrollEdges()
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: usesSystemToolbar ? .automatic : .topBarLeading) {
                         appearanceMenu
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .primaryAction) {
                         Button { showsManagement = true } label: {
-                            Image(systemName: "arrow.up.arrow.down")
+                            Label("Manage Films", systemImage: "arrow.up.arrow.down")
                                 .toolbarControlSurface()
                         }
                         .accessibilityLabel("Manage Films")
@@ -171,7 +172,7 @@ struct FilmHomeView: View {
             }
             .pickerStyle(.menu)
         } label: {
-            Image(systemName: "slider.horizontal.3")
+            Label("View Options", systemImage: "slider.horizontal.3")
                 .toolbarControlSurface()
         }
         .menuActionDismissBehavior(.disabled)

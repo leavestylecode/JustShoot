@@ -28,6 +28,8 @@ final class PhotoEditorState {
     struct Insets: Equatable {
         var top: CGFloat = 0
         var bottom: CGFloat = 0
+        var leading: CGFloat = 0
+        var trailing: CGFloat = 0
     }
     var insets = Insets()
     let assetID: String
@@ -238,9 +240,48 @@ struct PhotoEditorActions: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .frame(height: 44)
-        .confirmationDialog("Discard photo edits?", isPresented: $editor.confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive, action: onCancel)
-            Button("Cancel", role: .cancel) {}
+    }
+
+    @ToolbarContentBuilder var toolbarItems: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", systemImage: "xmark") { editor.cancel(or: onCancel) }
+                .accessibilityIdentifier("editor.cancel")
+                .disabled(editor.saving)
+        }
+        ToolbarItemGroup(placement: .automatic) {
+            if editor.hasPendingEdits {
+                Button("Reset", systemImage: "arrow.counterclockwise", action: editor.resetEdits)
+                    .accessibilityIdentifier("editor.reset")
+                    .disabled(editor.saving)
+            }
+            if editor.tool == .crop {
+                Group {
+                    Button("Flip horizontally", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                        editor.recipe.crop.flipHorizontally()
+                    }
+                    Button("Rotate left", systemImage: "rotate.left") { editor.recipe.crop.rotateLeft() }
+                    Button("Aspect ratio", systemImage: editor.showsCropRatios ? "aspectratio.fill" : "aspectratio") {
+                        editor.showsCropRatios.toggle()
+                    }
+                    .accessibilityValue(editor.recipe.crop.displayAspect)
+                    .accessibilityAddTraits(editor.showsCropRatios ? .isSelected : [])
+                    .accessibilityIdentifier("editor.crop.ratios")
+                    if editor.hasCropEdits {
+                        Button("Reset crop", systemImage: "crop", action: editor.resetCrop)
+                            .accessibilityIdentifier("editor.crop.reset")
+                    }
+                }
+                .disabled(editor.saving)
+            }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button(action: save) {
+                Label { Text("Save") } icon: {
+                    if editor.saving { ProgressView() } else { Image(systemName: "checkmark") }
+                }
+            }
+            .accessibilityIdentifier("editor.done")
+            .disabled(!editor.hasPendingEdits || editor.saving)
         }
     }
 

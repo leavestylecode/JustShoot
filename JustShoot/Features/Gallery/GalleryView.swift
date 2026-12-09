@@ -26,6 +26,7 @@ private struct GalleryContent: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.usesAdaptivePhoneToolbar) private var usesSystemToolbar
     @Environment(\.capsuleTabSelection) private var capsuleTabSelection
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
@@ -84,22 +85,22 @@ private struct GalleryContent: View {
         // 选择模式隐藏底部 tab 栏，让位给 Download / Delete 操作栏（Photos.app 一致）。
         .mainTabRoot(.photos, isHidden: isSelecting)
         .toolbar {
-            // 全选放左上、xmark 放右上——两端分置，不挤在一起。
-            ToolbarItem(placement: .topBarLeading) {
-                if isSelecting {
+            if isSelecting {
+                ToolbarItem(placement: usesSystemToolbar ? .automatic : .topBarLeading) {
                     Button(action: toggleSelectAll) {
-                        Image(systemName: selectedPhotos.count == photos.count ? "checkmark.circle.fill" : "checkmark.circle")
+                        Label("Select All", systemImage: selectedPhotos.count == photos.count ? "checkmark.circle.fill" : "checkmark.circle")
                             .toolbarControlSurface()
                     }
-                    .accessibilityLabel("Select All")
                     .accessibilityValue(Text("\(selectedPhotos.count) selected"))
-                } else {
+                }
+            } else {
+                ToolbarItem(placement: usesSystemToolbar ? .principal : .topBarLeading) {
                     GalleryGridHeading(count: photos.count)
                 }
+                .sharedBackgroundVisibilityIfAvailable(hidden: true)
             }
-            .sharedBackgroundVisibilityIfAvailable(hidden: !isSelecting)
-            ToolbarItem(placement: .topBarTrailing) {
-                if !isSelecting && !photos.isEmpty {
+            if !isSelecting && !photos.isEmpty {
+                ToolbarItem(placement: .automatic) {
                     Menu {
                         Button { changeDensity(by: -1) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
                             .disabled(zoomColumns > 0 && SquareGridLayout.nearestStop(to: zoomColumns) == 1)
@@ -107,28 +108,34 @@ private struct GalleryContent: View {
                             .disabled(zoomColumns > 0 && SquareGridLayout.nearestStop(to: zoomColumns)
                                 == SquareGridLayout.columnRange.upperBound)
                     } label: {
-                        Image(systemName: "line.3.horizontal.decrease")
+                        Label("View Options", systemImage: "line.3.horizontal.decrease")
                             .toolbarControlSurface()
                     }
                     .accessibilityLabel("View Options")
                 }
             }
-            if #available(iOS 26.0, *), !isSelecting, !photos.isEmpty {
+            if #available(iOS 26.0, *), !usesSystemToolbar, !isSelecting, !photos.isEmpty {
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                if isSelecting {
+            if isSelecting {
+                ToolbarItem(placement: .confirmationAction) {
                     Button { exitSelection() } label: {
-                        Image(systemName: "xmark")
+                        Label("Done selecting", systemImage: "xmark")
                             .toolbarControlSurface()
                     }
                     .accessibilityLabel("Done selecting")
                     .accessibilityIdentifier("gallery.selection.done")
-                } else if !photos.isEmpty {
+                }
+            } else if !photos.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.25)) { isSelecting = true }
                     } label: {
-                        Text("Select").toolbarControlSurface(text: true)
+                        if usesSystemToolbar {
+                            Label("Select", systemImage: "checkmark.circle")
+                        } else {
+                            Text("Select").toolbarControlSurface(text: true)
+                        }
                     }
                     .accessibilityLabel("Select")
                     .accessibilityIdentifier("gallery.select")
@@ -146,7 +153,7 @@ private struct GalleryContent: View {
                     // 一键分享选中照片到其他 app：导出全分辨率原图临时文件 → 系统分享面板。
                     // 导出期间显示 spinner 并禁用，防连点。
                     Button(action: shareSelectedPhotos) {
-                        Group {
+                        Label { Text("Share") } icon: {
                             if isPreparingShare {
                                 ProgressView()
                             } else {
@@ -160,14 +167,12 @@ private struct GalleryContent: View {
                     .disabled(selectedPhotos.isEmpty || isPreparingShare)
                     .accessibilityLabel("Share")
 
-                    Spacer()
+                    if !usesSystemToolbar { Spacer() }
 
                     // 照片真相源已在系统相册（JustShoot 相簿），无需再「导出」。删除走 PhotoKit，
                     // 系统会弹原生删除确认，可在「最近删除」恢复。
                     Button(role: .destructive, action: deleteSelectedPhotos) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 18))
-                            .foregroundStyle(selectedPhotos.isEmpty ? Color.gray : .red)
+                        Label("Delete", systemImage: "trash")
                             .toolbarControlSurface()
                     }
                     .disabled(selectedPhotos.isEmpty)

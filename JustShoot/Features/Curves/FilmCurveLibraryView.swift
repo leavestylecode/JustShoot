@@ -128,7 +128,7 @@ struct FilmCurveLibraryView: View {
                     Button {
                         destination = .editor(nil)
                     } label: {
-                        Image(systemName: "plus")
+                        Label("Add Curve", systemImage: "plus")
                             .toolbarControlSurface()
                     }
                     .accessibilityLabel("Add Curve")
@@ -383,7 +383,7 @@ struct FilmCurveEditorView: View {
                             Label("Delete", systemImage: "trash")
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
+                        Label("More Curve Actions", systemImage: "ellipsis")
                             .toolbarControlSurface()
                     }
                     .accessibilityLabel("More Curve Actions")

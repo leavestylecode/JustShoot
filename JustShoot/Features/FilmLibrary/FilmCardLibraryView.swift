@@ -232,7 +232,7 @@ private struct FilmCardLibraryContent: View {
             if let onImportLUT {
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: onImportLUT) {
-                        Image(systemName: "plus")
+                        Label("Import LUT", systemImage: "plus")
                             .toolbarControlSurface()
                     }
                     .accessibilityLabel("Import LUT")

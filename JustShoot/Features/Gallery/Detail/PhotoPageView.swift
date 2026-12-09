@@ -116,6 +116,8 @@ struct PagerImage: View {
         }
         .padding(.top, editor?.insets.top ?? 0)
         .padding(.bottom, editor?.insets.bottom ?? 0)
+        .padding(.leading, editor?.insets.leading ?? 0)
+        .padding(.trailing, editor?.insets.trailing ?? 0)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: editor?.insets ?? .init())
         .onDisappear { preview = nil; asyncThumb = nil }
         .onChange(of: scenePhase) { _, phase in
@@ -124,7 +126,8 @@ struct PagerImage: View {
         .onChange(of: isCurrent && (image != nil || loadFailed) ? photoID : nil, initial: true) { _, readyID in
             if let readyID { dismisser.informationScroll?.revealReplacementPhoto(readyID, reduceMotion: reduceMotion) }
         }
-        .task(id: LoadRequest(photoID: photoID, assetID: deleted ? nil : photo?.assetLocalIdentifier,
+        // A pending poster keeps its viewport ID when the saved image becomes available.
+        .task(id: LoadRequest(photoID: deleted ? nil : photo?.id, assetID: deleted ? nil : photo?.assetLocalIdentifier,
             attempt: loadAttempt, loadsPreview: loadsPreview, isBackgrounded: isBackgrounded)) {
             // Keep the outgoing frame until its cell leaves the screen.
             guard !isBackgrounded, let photo, !photo.isDeleted else { return }

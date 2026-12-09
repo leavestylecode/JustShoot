@@ -129,14 +129,13 @@ struct FilmCardDetailView: View {
         return Button {
             pendingVisibility = PendingFilmVisibility(item: .official(preset), makeVisible: !shown)
         } label: {
-            Image(systemName: shown ? "eye.slash" : "plus")
+            Label {
+                shown ? Text("Hide \(preset.displayName) from Films") : Text("Add \(preset.displayName) to Films")
+            } icon: { Image(systemName: shown ? "eye.slash" : "plus") }
                 .toolbarControlSurface()
                 .contentTransition(.symbolEffect(.replace))
         }
         .sensoryFeedback(.selection, trigger: shown)
-        .accessibilityLabel(
-            shown ? Text("Hide \(preset.displayName) from Films") : Text("Add \(preset.displayName) to Films")
-        )
         .accessibilityIdentifier(shown ? "filmLibrary.hide.\(preset.id)" : "filmLibrary.add.\(preset.id)")
     }
 }
@@ -217,13 +216,12 @@ struct CustomLUTDetailView: View {
                 Button {
                     pendingVisibility = PendingFilmVisibility(item: .custom(lut), makeVisible: !shown)
                 } label: {
-                    Image(systemName: shown ? "eye.slash" : "plus")
+                    Label {
+                        shown ? Text("Hide \(lut.displayName) from Films") : Text("Add \(lut.displayName) to Films")
+                    } icon: { Image(systemName: shown ? "eye.slash" : "plus") }
                         .toolbarControlSurface()
                         .contentTransition(.symbolEffect(.replace))
                 }
-                .accessibilityLabel(
-                    shown ? Text("Hide \(lut.displayName) from Films") : Text("Add \(lut.displayName) to Films")
-                )
                 .accessibilityIdentifier(
                     shown ? "filmLibrary.hide.\(lut.id.uuidString)" : "filmLibrary.add.\(lut.id.uuidString)"
                 )
@@ -236,7 +234,7 @@ struct CustomLUTDetailView: View {
                         Label("Delete", systemImage: "trash")
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
+                    Label("More", systemImage: "ellipsis")
                         .toolbarControlSurface()
                 }
                 .accessibilityLabel("More")

@@ -26,7 +26,7 @@ struct PhotoFavoriteButton: View {
                 }
             }
         } label: {
-            Image(systemName: favorite == true ? "heart.fill" : "heart")
+            Label("Favorite", systemImage: favorite == true ? "heart.fill" : "heart")
         }
         .disabled(favorite == nil || saving)
         .accessibilityLabel("Favorite")

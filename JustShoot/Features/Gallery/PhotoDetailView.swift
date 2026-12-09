@@ -93,6 +93,7 @@ import os
 }
 
 struct PhotoDetailView: View {
+    @Environment(\.usesAdaptivePhoneToolbar) private var usesSystemToolbar
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
@@ -290,11 +291,52 @@ struct PhotoDetailView: View {
     }
 
     @ViewBuilder private var presentation: some View {
-        if galleryExpansion != nil { viewer }
+        if usesSystemToolbar, #available(iOS 27.1, *) {
+            if galleryExpansion != nil {
+                // The gallery stays mounted underneath the transition with its own bars intact.
+                NavigationStack { systemViewer.containerBackground(.clear, for: .navigation) }
+            } else {
+                systemViewer
+            }
+        } else if galleryExpansion != nil { viewer }
         else {
             viewer.navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .navigationBar, .bottomBar, .tabBar)
         }
+    }
+
+    private var systemViewer: some View {
+        let viewing = (galleryExpansion?.phase ?? .viewing) == .viewing
+        let showsBars = editor != nil || (viewing && !dismisser.dragging && (!dismisser.chromeHidden || dismisser.showingInfo))
+        return viewer
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(showsBars ? .visible : .hidden, for: .navigationBar)
+            .toolbar(showsBars && editor == nil ? .visible : .hidden, for: .bottomBar)
+            .toolbar {
+                if let editor {
+                    photoEditorActions(editor).toolbarItems
+                } else if viewing {
+                    ToolbarItem(placement: .cancellationAction) {
+                        let modal = galleryExpansion == nil
+                        Button(action: escape) {
+                            Label {
+                                modal ? Text("Close") : Text("Back")
+                            } icon: { Image(systemName: modal ? "xmark" : "chevron.backward") }
+                        }
+                        .accessibilityIdentifier("gallery.back")
+                    }
+                    ToolbarItem(placement: .principal) { photoDate }
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu("More", systemImage: "ellipsis") { moreActions }
+                            .accessibilityIdentifier("gallery.more")
+                    }
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        shareButton
+                        photoActions.disabled(dismisser.replacingPhoto)
+                        deleteButton
+                    }
+                }
+            }
     }
 
     private var viewer: some View {
@@ -341,34 +383,21 @@ struct PhotoDetailView: View {
 
     /// The full-screen pager stays fixed. Only its selected image fits the space between the controls.
     private func editorControls(_ editor: PhotoEditorState) -> some View {
-        GeometryReader { geometry in
-            let top = geometry.safeAreaInsets.top
-            let bottom = geometry.safeAreaInsets.bottom + geometry.size.height
+        @Bindable var editor = editor
+        return GeometryReader { geometry in
+            let safeArea = geometry.safeAreaInsets
+            let top = safeArea.top
+            let bottom = safeArea.bottom + geometry.size.height
             VStack(spacing: 0) {
-                PhotoEditorActions(editor: editor, onCancel: { self.editor = nil }) { poster in
-                    PhotoEditChanges.shared.didSave(assetID: editor.assetID)
-                    guard self.editor === editor else { return }
-                    if let currentPhotoID, let poster { savedPoster = (currentPhotoID, poster) }
-                    self.editor = nil
-                }
-                if editor.tool == .crop {
-                    Button("Reset crop", action: editor.resetCrop)
-                    .textCase(.uppercase)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color(uiColor: PhotoAdjustmentSlider.Track.accent))
-                    .frame(height: geometry.size.height < 450 ? 24 : 44)
-                    .offset(y: geometry.size.height < 450 ? 0 : 7)
-                    .opacity(editor.hasCropEdits ? 1 : 0)
-                    .disabled(!editor.hasCropEdits)
-                    .accessibilityHidden(!editor.hasCropEdits)
-                    .accessibilityLabel("Reset crop")
-                    .accessibilityIdentifier("editor.crop.reset")
+                if !usesSystemToolbar {
+                    editorActions(editor, compact: geometry.size.height < 450)
                 }
                 Color.clear
                     .allowsHitTesting(false)
                     .onGeometryChange(for: PhotoEditorState.Insets.self) { proxy in
                         let frame = proxy.frame(in: .named("photoEditorControls"))
-                        return .init(top: top + frame.minY, bottom: bottom - frame.maxY)
+                        return .init(top: top + frame.minY, bottom: bottom - frame.maxY,
+                            leading: safeArea.leading, trailing: safeArea.trailing)
                     } action: { editor.insets = $0 }
                 PhotoEditorView(editor: editor, onCancel: { self.editor = nil },
                                 wallpaperRatio: min(geometry.size.width, top + bottom) / max(1, geometry.size.width, top + bottom))
@@ -376,12 +405,43 @@ struct PhotoDetailView: View {
             .coordinateSpace(name: "photoEditorControls")
             .disabled(editor.saving)
         }
+        .confirmationDialog("Discard photo edits?", isPresented: $editor.confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive) { self.editor = nil }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func photoEditorActions(_ editor: PhotoEditorState) -> PhotoEditorActions {
+        PhotoEditorActions(editor: editor, onCancel: { self.editor = nil }) { poster in
+            PhotoEditChanges.shared.didSave(assetID: editor.assetID)
+            guard self.editor === editor else { return }
+            if let currentPhotoID, let poster { savedPoster = (currentPhotoID, poster) }
+            self.editor = nil
+        }
+    }
+
+    private func editorActions(_ editor: PhotoEditorState, compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            photoEditorActions(editor)
+            if editor.tool == .crop {
+                Button("Reset crop", action: editor.resetCrop)
+                    .textCase(.uppercase)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: PhotoAdjustmentSlider.Track.accent))
+                    .frame(height: compact ? 24 : 44)
+                    .offset(y: compact ? 0 : 7)
+                    .opacity(editor.hasCropEdits ? 1 : 0)
+                    .disabled(!editor.hasCropEdits)
+                    .accessibilityHidden(!editor.hasCropEdits)
+                    .accessibilityIdentifier("editor.crop.reset")
+            }
+        }
     }
 
     private var detailControls: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 24) {
-                detailHeader
+                if !usesSystemToolbar { detailHeader }
                 if currentPhoto?.isLivePhoto ?? currentPending?.isLivePhoto ?? false {
                     LiveBadge()
                         .allowsHitTesting(false)
@@ -391,13 +451,16 @@ struct PhotoDetailView: View {
             .modifier(PhotoInformationChrome(controller: dismisser, travel: -8))
             Spacer()
             strip.modifier(PhotoInformationChrome(controller: dismisser, travel: 16))
-            HStack { bottomActions }
-                .modifier(GalleryButtonStyle())
-                .frame(minHeight: 44)
-                .padding(.horizontal, 26)
-                .pageContentWidth(PageLayout.cameraControlsWidth)
+            if !usesSystemToolbar {
+                HStack { bottomActions }
+                    .labelStyle(.iconOnly)
+                    .modifier(GalleryButtonStyle())
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 26)
+                    .pageContentWidth(PageLayout.cameraControlsWidth)
+            }
         }
-        .padding(.bottom, -6)
+        .padding(.bottom, usesSystemToolbar ? 0 : -6)
         .background(alignment: .bottom) { controlGradient }
         .modifier(GalleryControlsVisibility(controller: dismisser,
             viewing: (galleryExpansion?.phase ?? .viewing) == .viewing))
@@ -409,19 +472,7 @@ struct PhotoDetailView: View {
             HStack {
                 detailBackButton
                 Spacer()
-                Menu {
-                    if let retryCapture, currentPending != nil {
-                        Section("Saving paused") {
-                            Button("Retry", systemImage: "arrow.clockwise", action: retryCapture)
-                        }
-                    }
-                    Button(action: { shareCurrentPhoto(copying: true) }) { Label("Copy", systemImage: "doc.on.doc") }
-                        .disabled(isPreparingShare || deletionInProgress || currentPhoto == nil)
-                    Button(action: { dismisser.setInformationVisible(true) }) { Label("Photo information", systemImage: "info.circle") }
-                        .disabled(dismisser.replacingPhoto || currentPhoto == nil)
-                    Button(role: .destructive, action: requestDeletion) { Label("Delete", systemImage: "trash") }
-                        .disabled(deletionInProgress || currentPhoto == nil)
-                } label: {
+                Menu { moreActions } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 17, weight: .semibold))
                         .frame(width: 36, height: 36)
@@ -436,6 +487,20 @@ struct PhotoDetailView: View {
         }
         .buttonStyle(.plain)
         .frame(minHeight: 44)
+    }
+
+    @ViewBuilder private var moreActions: some View {
+        if let retryCapture, currentPending != nil {
+            Section("Saving paused") {
+                Button("Retry", systemImage: "arrow.clockwise", action: retryCapture)
+            }
+        }
+        Button(action: { shareCurrentPhoto(copying: true) }) { Label("Copy", systemImage: "doc.on.doc") }
+            .disabled(isPreparingShare || deletionInProgress || currentPhoto == nil)
+        Button(action: { dismisser.setInformationVisible(true) }) { Label("Photo information", systemImage: "info.circle") }
+            .disabled(dismisser.replacingPhoto || currentPhoto == nil)
+        Button(role: .destructive, action: requestDeletion) { Label("Delete", systemImage: "trash") }
+            .disabled(deletionInProgress || currentPhoto == nil)
     }
 
     private var detailBackButton: some View {
@@ -619,43 +684,51 @@ struct PhotoDetailView: View {
         }
     }
 
-    @ViewBuilder private var bottomActions: some View {
+    private var shareButton: some View {
         Button(action: { shareCurrentPhoto() }) {
-            ToolbarActionLabel(systemImage: "square.and.arrow.up", isWorking: isPreparingShare)
-                .toolbarControlSurface(inToolbar: false)
+            Label { Text("Share this photo") } icon: {
+                ToolbarActionLabel(systemImage: "square.and.arrow.up", isWorking: isPreparingShare)
+            }
         }
         .disabled(isPreparingShare || deletionInProgress || currentPhoto == nil)
-        .accessibilityLabel("Share this photo")
-        Spacer()
-        HStack(spacing: 0) {
-            let id = motion.scrubbing || galleryExpansion?.phase == .opening ? nil : currentPhoto?.assetLocalIdentifier
-            PhotoFavoriteButton(assetID: id) { actionError = $0 }
-                .id(id)
-            Button {
-                let visible = dismisser.informationScroll?.revealDestination ?? dismisser.showingInfo
-                dismisser.setInformationVisible(!visible)
-            } label: {
-                Image(systemName: dismisser.showingInfo ? "info.circle.fill" : "info.circle")
-            }
-                .disabled(currentPhoto == nil)
-                .accessibilityLabel("Photo information")
-                .accessibilityAddTraits(dismisser.showingInfo ? .isSelected : [])
-            Button(action: openEditor) {
-                if preparingEditor { ProgressView() } else { Image(systemName: "slider.horizontal.3") }
-            }
-            .disabled(isDeleting || preparingEditor || currentPhoto == nil)
-            .accessibilityLabel("Edit photo")
+    }
+
+    @ViewBuilder private var photoActions: some View {
+        let id = motion.scrubbing || galleryExpansion?.phase == .opening ? nil : currentPhoto?.assetLocalIdentifier
+        PhotoFavoriteButton(assetID: id) { actionError = $0 }
+            .id(id)
+        Button("Photo information", systemImage: dismisser.showingInfo ? "info.circle.fill" : "info.circle") {
+            let visible = dismisser.informationScroll?.revealDestination ?? dismisser.showingInfo
+            dismisser.setInformationVisible(!visible)
         }
-        .buttonStyle(GalleryGroupedButtonStyle())
-        .cameraControlSurface()
-        .disabled(dismisser.replacingPhoto)
-        Spacer()
+        .disabled(currentPhoto == nil)
+        .accessibilityAddTraits(dismisser.showingInfo ? .isSelected : [])
+        Button(action: openEditor) {
+            Label { Text("Edit photo") } icon: {
+                ToolbarActionLabel(systemImage: "slider.horizontal.3", isWorking: preparingEditor)
+            }
+        }
+        .disabled(isDeleting || preparingEditor || currentPhoto == nil)
+    }
+
+    private var deleteButton: some View {
         Button(role: .destructive, action: requestDeletion) {
-            ToolbarActionLabel(systemImage: "trash", isWorking: deletionInProgress)
-                .toolbarControlSurface(inToolbar: false)
+            Label { Text("Delete this photo") } icon: {
+                ToolbarActionLabel(systemImage: "trash", isWorking: deletionInProgress)
+            }
         }
         .disabled(deletionInProgress || isPreparingShare || currentPhoto == nil)
-        .accessibilityLabel("Delete this photo")
+    }
+
+    @ViewBuilder private var bottomActions: some View {
+        shareButton
+        Spacer()
+        HStack(spacing: 0) { photoActions }
+            .buttonStyle(GalleryGroupedButtonStyle())
+            .cameraControlSurface()
+            .disabled(dismisser.replacingPhoto)
+        Spacer()
+        deleteButton
     }
 
     private func requestDeletion() {

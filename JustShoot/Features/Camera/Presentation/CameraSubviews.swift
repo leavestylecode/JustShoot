@@ -264,6 +264,7 @@ struct CameraCaptureToggle: View {
     let offSymbol: String
     let compact: Bool
     let rotation: Angle
+    var toolbarTitle: LocalizedStringKey? = nil
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -271,6 +272,15 @@ struct CameraCaptureToggle: View {
 
     var body: some View {
         let tint: Color = isOn ? .yellow : CameraPalette.foreground(for: colorScheme)
+        if let toolbarTitle {
+            Button(toolbarTitle, systemImage: isOn ? onSymbol : offSymbol, action: action)
+                .tint(tint)
+        } else {
+            overlayButton(tint: tint)
+        }
+    }
+
+    private func overlayButton(tint: Color) -> some View {
         Button(action: action) {
             Image(systemName: isOn ? onSymbol : offSymbol)
                 .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))

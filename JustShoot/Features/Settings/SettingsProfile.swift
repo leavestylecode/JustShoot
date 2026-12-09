@@ -95,17 +95,17 @@ private struct ProfileEditor: View {
             .navigationTitle("Edit Profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button {
                         UISelectionFeedbackGenerator().selectionChanged()
                         dismiss()
                     } label: {
-                        Image(systemName: "xmark")
+                        Label("Cancel", systemImage: "xmark")
                             .toolbarControlSurface()
                     }
                     .accessibilityLabel("Cancel")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button {
                         save(SettingsProfile(nickname: nickname.trimmingCharacters(in: .whitespacesAndNewlines),
                                              motto: motto.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -113,7 +113,7 @@ private struct ProfileEditor: View {
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         dismiss()
                     } label: {
-                        Image(systemName: "checkmark")
+                        Label("Done", systemImage: "checkmark")
                             .toolbarControlSurface()
                     }
                     .accessibilityLabel("Done")

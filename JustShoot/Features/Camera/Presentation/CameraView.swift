@@ -11,6 +11,7 @@ import os
 // CameraManager owns native hardware, and MetalPreview owns renderer/view integration.
 
 struct CameraView: View {
+    @Environment(\.usesAdaptivePhoneToolbar) private var usesSystemToolbar
     let source: FilmSource
     var filmSettings: FilmPageSettings? = nil
     @Environment(\.colorScheme) private var appColorScheme
@@ -19,7 +20,7 @@ struct CameraView: View {
 
     var body: some View {
         ActiveCameraView(source: source, filmSettings: filmSettings, manager: cameraManager)
-            .cameraButtonOnlyNavigation(onInterfaceOrientation: cameraManager.updatePreviewInterfaceOrientation)
+            .cameraButtonOnlyNavigation(showsToolbar: usesSystemToolbar, onInterfaceOrientation: cameraManager.updatePreviewInterfaceOrientation)
             .cameraDestinationSafeArea()
             .modifier(CameraColorScheme(scheme: cameraAppearance.scheme ?? appColorScheme))
             .statusBarHidden()
@@ -28,6 +29,7 @@ struct CameraView: View {
 }
 
 private struct ActiveCameraView: View {
+    @Environment(\.usesAdaptivePhoneToolbar) private var usesSystemToolbar
     /// 当前胶片源；预览 LUT 与胶片封面随选择更新，最近照片独立于胶片选择。
     @State private var source: FilmSource
     @ObservedObject private var filmSettings: FilmPageSettings
@@ -96,7 +98,9 @@ private struct ActiveCameraView: View {
         let preparationID = previewLUTPreparationID(baseKey: baseKey)
         let presentationKey = preparedLUT?.key == lookKey ? lookKey : nil
         Group {
-            if isIPad {
+            if usesSystemToolbar {
+                cameraContent
+            } else if isIPad {
                 cameraContent.overlay { iPadBackButton }
             } else {
                 IPhoneCameraPage(showsPicker: showFilmPicker, reduceMotion: reduceMotion) {
@@ -112,6 +116,18 @@ private struct ActiveCameraView: View {
                     .animation(.easeOut(duration: 0.18), value: permissionControlCount)
                 } content: {
                     cameraContent
+                }
+            }
+        }
+        .toolbar {
+            if usesSystemToolbar {
+                ToolbarItem(placement: .cancellationAction) { CameraBackButton(inToolbar: true) }
+                if cameraManager.entryPreparation.failure == nil {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        permissionButtons.disabled(!isCaptureInterfaceReady)
+                        if LivePhotoEncoderConfiguration.isSupported { livePhotoControl(compact: true) }
+                        flashControl(compact: true)
+                    }
                 }
             }
         }
@@ -582,14 +598,15 @@ private struct ActiveCameraView: View {
     }
 
     private func flashControl(compact: Bool) -> some View {
-        CameraCaptureToggle(isOn: cameraManager.flashMode == .on, onSymbol: "bolt.fill", offSymbol: "bolt.slash.fill",
-            compact: compact, rotation: controlRotationAngle) {
+        let title: LocalizedStringKey = cameraManager.flashMode == .on ? "Flash on" : "Flash off"
+        return CameraCaptureToggle(isOn: cameraManager.flashMode == .on, onSymbol: "bolt.fill", offSymbol: "bolt.slash.fill",
+            compact: compact, rotation: controlRotationAngle, toolbarTitle: usesSystemToolbar ? title : nil) {
             cameraManager.toggleFlashMode()
         }
-        .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
+        .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
         .opacity(isCaptureInterfaceReady ? 1 : 0.45)
         .animation(.easeOut(duration: 0.18), value: isCaptureInterfaceReady)
-        .accessibilityLabel(cameraManager.flashMode == .on ? Text("Flash on") : Text("Flash off"))
+        .accessibilityLabel(Text(title))
         .accessibilityHint("Toggle flash")
     }
 
@@ -628,8 +645,9 @@ private struct ActiveCameraView: View {
     }
 
     private func livePhotoControl(compact: Bool) -> some View {
-        CameraCaptureToggle(isOn: wantsLiveCapture, onSymbol: "livephoto", offSymbol: "livephoto.slash",
-            compact: compact, rotation: controlRotationAngle) {
+        let title: LocalizedStringKey = wantsLiveCapture ? "Live Photo on" : "Live Photo off"
+        return CameraCaptureToggle(isOn: wantsLiveCapture, onSymbol: "livephoto", offSymbol: "livephoto.slash",
+            compact: compact, rotation: controlRotationAngle, toolbarTitle: usesSystemToolbar ? title : nil) {
             cameraManager.hapticSoft.impactOccurred()
             let live = !wantsLiveCapture
             // Close capture admission synchronously before publishing the preference.
@@ -637,11 +655,11 @@ private struct ActiveCameraView: View {
             cameraManager.setPhotoCaptureMode(.preferred(livePhoto: live, hdrEnabled: hdrEnabled))
             savedCaptureMode = live ? .livePhoto : .quality
         }
-        .disabled(cameraManager.readiness != .ready || coordinator.isShutterBusy)
+        .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
         .opacity(isCaptureInterfaceReady ? 1 : 0.45)
         .animation(.easeOut(duration: 0.18), value: isCaptureInterfaceReady)
         .accessibilityIdentifier("camera.live_photo")
-        .accessibilityLabel(wantsLiveCapture ? Text("Live Photo on") : Text("Live Photo off"))
+        .accessibilityLabel(Text(title))
         .accessibilityHint("Toggle Live Photo")
     }
 
@@ -658,32 +676,38 @@ private struct ActiveCameraView: View {
     }
 
     private var permissionControls: some View {
-        HStack(spacing: 4) {
-            if cameraManager.locationPermissionDenied {
-                permissionButton(icon: "location.slash.fill", label: "Location off",
-                    hint: "Open Settings and allow Location Services to geo-tag photos")
-            }
-            if livePhotoSoundUnavailable {
-                permissionButton(icon: "mic.slash.fill", label: "Live Photo sound off",
-                    hint: "Microphone access is off. Turn it on in Settings to record sound.")
-                    .accessibilityIdentifier("camera.microphone_settings")
-            }
+        HStack(spacing: 4) { permissionButtons }
+    }
+
+    @ViewBuilder private var permissionButtons: some View {
+        if cameraManager.locationPermissionDenied {
+            permissionButton(icon: "location.slash.fill", label: "Location off",
+                hint: "Open Settings and allow Location Services to geo-tag photos")
+        }
+        if livePhotoSoundUnavailable {
+            permissionButton(icon: "mic.slash.fill", label: "Live Photo sound off",
+                hint: "Microphone access is off. Turn it on in Settings to record sound.")
+                .accessibilityIdentifier("camera.microphone_settings")
         }
     }
 
-    private func permissionButton(icon: String, label: LocalizedStringKey, hint: LocalizedStringKey) -> some View {
-        let button = Button(action: openAppSettings) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.orange)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+    @ViewBuilder private func permissionButton(icon: String, label: LocalizedStringKey, hint: LocalizedStringKey) -> some View {
+        if usesSystemToolbar {
+            Button(label, systemImage: icon, action: openAppSettings)
+                .accessibilityHint(Text(hint))
+        } else {
+            Button(action: openAppSettings) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(label))
+            .accessibilityHint(Text(hint))
+            .cameraControlSurface(interactive: true)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
-        .accessibilityHint(Text(hint))
-
-        return button.cameraControlSurface(interactive: true)
     }
 
     private var selectedCurve: FilmCurve { curveLibrary.selectedCurve }

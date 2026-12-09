@@ -29,7 +29,7 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
         func camera(disabled: Bool) -> some View {
             Color.black
                 .fullScreenCover(isPresented: .constant(true)) {
-                    PhotoReviewNavigation(onClose: {}) {
+                    PhotoReviewNavigation {
                         PhotoDetailView(photo: photos[2], allPhotos: photos)
                             .background {
                                 EnabledProbe { reviewEnabledByCameraState[disabled] = $0 }.id(disabled)
@@ -144,7 +144,7 @@ final class RecentPhotoReviewFlowTests: XCTestCase {
         let window = UIWindow(windowScene: try await TestWindowScene.foreground())
         window.overrideUserInterfaceStyle = .light
         let root = UIHostingController(rootView: Color.black.fullScreenCover(isPresented: .constant(true)) {
-            PhotoReviewNavigation(onClose: {}) {
+            PhotoReviewNavigation {
                 CapturePreviewReview(preview: preview, catalog: PhotoGalleryCatalog([], pending: preview), pipeline: CapturePipeline(), onClose: {})
             }
         }

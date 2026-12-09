@@ -1,6 +1,15 @@
 import SwiftUI
 import UIKit
 
+extension EnvironmentValues {
+    /// The outer display and Split View can request a vertical bar at compact widths.
+    /// The regular-width, regular-height phone canvas also covers the inner display in portrait.
+    @MainActor var usesAdaptivePhoneToolbar: Bool {
+        guard #available(iOS 27.1, *), UIDevice.current.userInterfaceIdiom == .phone else { return false }
+        return toolbarVerticalEdge != nil || (horizontalSizeClass == .regular && verticalSizeClass == .regular)
+    }
+}
+
 extension View {
     /// Apply to an action's label. The toolbar supplies the surface on iOS 26 and later.
     @ViewBuilder

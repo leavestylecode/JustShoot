@@ -5,10 +5,10 @@ extension View {
     /// Zoom transitions install their own interactive dismissal gestures, beyond
     /// UINavigationController's edge/content pans. Use the standard transition
     /// and block those pans together so only the camera's Back button exits.
-    func cameraButtonOnlyNavigation(onInterfaceOrientation: ((UIInterfaceOrientation) -> Void)? = nil) -> some View {
+    func cameraButtonOnlyNavigation(showsToolbar: Bool = false, onInterfaceOrientation: ((UIInterfaceOrientation) -> Void)? = nil) -> some View {
         standardCameraTransition()
             .navigationBarBackButtonHidden(true)
-            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(showsToolbar ? .visible : .hidden, for: .navigationBar)
             .background(CameraNavigationGestureBlocker(onInterfaceOrientation: onInterfaceOrientation))
     }
 }
@@ -23,11 +23,23 @@ struct CameraBackButton: View {
     @Environment(\.dismiss) private var dismiss
 
     var hitSize: CGFloat = 44
+    var inToolbar = false
+
+    private func goBack() {
+        if let cameraPresentation { cameraPresentation.wrappedValue = false } else { dismiss() }
+    }
 
     var body: some View {
-        Button {
-            if let cameraPresentation { cameraPresentation.wrappedValue = false } else { dismiss() }
-        } label: {
+        if inToolbar {
+            Button("Back", systemImage: "chevron.backward", action: goBack)
+                .accessibilityIdentifier("camera.back")
+        } else {
+            overlayButton
+        }
+    }
+
+    private var overlayButton: some View {
+        Button(action: goBack) {
             NavigationBackLabel(interactive: true)
                 .frame(width: hitSize, height: hitSize)
                 .contentShape(Circle())

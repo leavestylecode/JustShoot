@@ -162,7 +162,7 @@ struct RecentPhotosBadge: View {
             onPresentationChanged(false)
             thumbnailRevision += 1
         }) { review in
-            PhotoReviewNavigation(onClose: { selectedReview = nil }) {
+            PhotoReviewNavigation {
                 switch review {
                 case let .saved(payload, image):
                     PhotoDetailView(photo: payload.startPhoto, allPhotos: payload.photos,
@@ -332,20 +332,10 @@ struct PhotoReviewNavigation<Content: View>: View {
     @Environment(\.photoReviewColorScheme) private var appScheme
     @Environment(\.colorScheme) private var inheritedScheme
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.automatic
-    let onClose: () -> Void
     @ViewBuilder var content: Content
 
     var body: some View {
-        NavigationStack {
-            content.toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark").fontWeight(.semibold).toolbarControlSurface()
-                    }
-                    .accessibilityLabel("Close")
-                }
-            }
-        }
+        NavigationStack { content }
         .tint(.primary)
         // The camera controls can be disabled while Photos dismisses its confirmation
         // and the covered viewfinder waits for a frame. The review owns its controls.

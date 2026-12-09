@@ -132,20 +132,20 @@ struct AvatarCropView: View {
                 .navigationTitle("profile_adjust_photo")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .cancellationAction) {
                         Button {
                             onCancel()
                         } label: {
-                            Image(systemName: "xmark")
+                            Label("Cancel", systemImage: "xmark")
                                 .toolbarControlSurface()
                         }
                         .accessibilityLabel(Text("Cancel"))
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .confirmationAction) {
                         Button {
                             confirm(side: side, imageSize: image.size)
                         } label: {
-                            Image(systemName: "checkmark")
+                            Label("Done", systemImage: "checkmark")
                                 .toolbarControlSurface()
                         }
                         .accessibilityLabel(Text("Done"))

@@ -56,10 +56,8 @@ struct SettingsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: Destination.membership) {
                         Label("Lifetime Membership", systemImage: membership.isLifetimeMember ? "crown.fill" : "crown")
-                            .labelStyle(.iconOnly)
                             .toolbarControlSurface()
                     }
-                    .buttonBorderShape(.circle)
                     .accessibilityValue(membership.isLifetimeMember ? Text("Membership Active") : Text(verbatim: ""))
                     .accessibilityIdentifier("settings.membership")
                 }
