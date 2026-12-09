@@ -17,17 +17,23 @@ struct FilmTileStyle: Equatable, Sendable {
 
 /// Membership and ordering use stable IDs, independently of packaging-card variants.
 struct FilmPagePreferences: Codable, Equatable, Sendable {
-    // Keep the original preset IDs and LUTs readable for photos and frozen capture recipes.
-    private static let replacements: [String: FilmPreset] = [
-        FilmPreset.fujiVelvia50.id: .fujiRawVelvia,
-        FilmPreset.fujiSlideProvia100F.id: .fujiProvia100F
+    // Index is the saved selectionVersion. Unversioned membership used the first lineup.
+    private static let previousSelections: [[FilmPreset]] = [
+        [.kodakPortra400, .kodakGold200, .fujiPro400H, .fujiC200, .kodakEktar100,
+         .fujiRawVelvia, .ilfordHP5Plus400, .kodakTriX400, .fujiRawClassicChrome],
+        [.kodakPortra400, .fujiRawVelvia, .fujiRawACROS, .fujiPro400H,
+         .fujiRawClassicChrome, .fujiRawClassicNeg, .kodakKodachrome64, .kodakTriX400],
+        [.kodakPortra400, .fujiRawVelvia, .fujiRawACROS, .fujiPro400H,
+         .fujiRawClassicChrome, .fujiRawClassicNeg, .kodakKodachrome64, .kodakTriX400,
+         .fujiProvia100F, .kodakGold200, .kodakEktar100]
     ]
     static let defaultPresets: [FilmPreset] = [
-        .kodakPortra400, .kodakGold200, .fujiPro400H, .fujiC200, .kodakEktar100,
-        .fujiRawVelvia, .ilfordHP5Plus400, .kodakTriX400, .fujiRawClassicChrome
+        .kodakPortra400, .fujiC200, .fujiRawACROS, .fujiPro400H,
+        .fujiRawClassicChrome, .fujiRawClassicNeg, .kodakKodachrome64, .kodakTriX400,
+        .fujiProvia100F, .kodakGold200, .kodakEktar100
     ]
     static let catalogPresets = defaultPresets + FilmPreset.allCases.filter {
-        replacements[$0.id] == nil && !defaultPresets.contains($0)
+        $0.selectablePreset == $0 && !defaultPresets.contains($0)
     }
     private static let legacyPresets: [FilmPreset] = [
         .fujiRawVelvia, .fujiRawASTIA, .fujiRawClassicChrome, .fujiRawClassicNeg,
@@ -43,7 +49,7 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case showsTitle, showsSubtitle, tileSize, roundedCorners
-        case addedPresetIDs, hiddenPresetIDs, hiddenCustomLUTIDs, orderedFilmIDs
+        case addedPresetIDs, hiddenPresetIDs, hiddenCustomLUTIDs, orderedFilmIDs, selectionVersion
     }
 
     init(from decoder: any Decoder) throws {
@@ -56,9 +62,19 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
         hiddenCustomLUTIDs = try values.decodeIfPresent(Set<String>.self, forKey: .hiddenCustomLUTIDs) ?? []
         if let added = try values.decodeIfPresent(Set<String>.self, forKey: .addedPresetIDs) {
             addedPresetIDs = added
+            let version = try values.decodeIfPresent(Int.self, forKey: .selectionVersion) ?? 0
+            if Self.previousSelections.indices.contains(version) {
+                let previousDefaults = Self.previousSelections[version].map(\.id)
+                if orderedFilmIDs.isEmpty && added == Set(previousDefaults) {
+                    addedPresetIDs = Set(Self.defaultPresets.map(\.id))
+                } else {
+                    // Preserve the old implicit order of selected films after any saved positions.
+                    // The normalization below also removes IDs that already have a position.
+                    orderedFilmIDs += (previousDefaults + FilmPreset.allCases.map(\.id)).filter(added.contains)
+                }
+            }
         } else {
-            // Existing installations keep their individually visible films, including an
-            // intentionally empty library. The nine-film default only seeds a new library.
+            // The earliest format stored exclusions against its own nine-film catalog.
             let hidden = try values.decodeIfPresent(Set<String>.self, forKey: .hiddenPresetIDs) ?? []
             addedPresetIDs = Set(Self.legacyPresets.map(\.rawValue)).subtracting(hidden)
             let savedOrder = Set(orderedFilmIDs)
@@ -66,18 +82,21 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
         }
         // A hidden variant can still have a saved position. Prefer the first visible
         // variant's position so merging the pair preserves the order the user saw.
-        let orderedSelections = Set(orderedFilmIDs.filter(addedPresetIDs.contains).map(Self.catalogID))
+        let orderedSelections = Set(orderedFilmIDs.filter(addedPresetIDs.contains).compactMap(Self.catalogID))
         var seen = Set<String>()
         orderedFilmIDs = orderedFilmIDs.compactMap { id in
-            let retained = Self.catalogID(id)
-            guard addedPresetIDs.contains(id) || !orderedSelections.contains(retained),
+            guard let retained = Self.catalogID(id),
+                  addedPresetIDs.contains(id) || !orderedSelections.contains(retained),
                   seen.insert(retained).inserted else { return nil }
             return retained
         }
-        addedPresetIDs = Set(addedPresetIDs.map(Self.catalogID))
+        addedPresetIDs = Set(addedPresetIDs.compactMap(Self.catalogID))
     }
 
-    fileprivate static func catalogID(_ id: String) -> String { replacements[id]?.id ?? id }
+    private static func catalogID(_ id: String) -> String? {
+        guard let preset = FilmPreset(rawValue: id) else { return id }
+        return preset.selectablePreset?.id
+    }
 
     func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -86,6 +105,7 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
         try values.encode(tileStyle.size, forKey: .tileSize)
         try values.encode(tileStyle.roundedCorners, forKey: .roundedCorners)
         try values.encode(addedPresetIDs, forKey: .addedPresetIDs)
+        try values.encode(Self.previousSelections.count, forKey: .selectionVersion)
         if !hiddenCustomLUTIDs.isEmpty {
             try values.encode(hiddenCustomLUTIDs, forKey: .hiddenCustomLUTIDs)
         }
@@ -106,7 +126,7 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
     func isVisible(_ source: FilmSource) -> Bool {
         switch source {
         case .preset(let preset):
-            return addedPresetIDs.contains(preset.rawValue)
+            return preset.selectablePreset == preset && addedPresetIDs.contains(preset.id)
         case .custom(let id, _, _, _):
             return !hiddenCustomLUTIDs.contains(id.uuidString)
         }
@@ -119,7 +139,7 @@ struct FilmPagePreferences: Codable, Equatable, Sendable {
     func cameraSources(_ sources: [FilmSource], current: FilmSource) -> [FilmSource] {
         let visible = ordered(sources).filter(isVisible)
         // A film opened directly from the catalog remains selectable for this camera visit.
-        let selection = Self.replacements[current.id].map(FilmSource.preset) ?? current
+        guard let selection = current.selectableSource else { return visible }
         return visible.contains(where: { $0.id == selection.id }) ? visible : visible + [selection]
     }
 }
@@ -147,7 +167,7 @@ final class FilmPageSettings: ObservableObject {
     }
 
     func setVisible(_ preset: FilmPreset, _ visible: Bool) {
-        let id = FilmPagePreferences.catalogID(preset.id)
+        guard let id = preset.selectablePreset?.id else { return }
         if visible { preferences.addedPresetIDs.insert(id) }
         else { preferences.addedPresetIDs.remove(id) }
     }
@@ -179,6 +199,11 @@ final class FilmPageSettings: ObservableObject {
 }
 
 extension FilmSource {
+    var selectableSource: FilmSource? {
+        if case .preset(let preset) = self { return preset.selectablePreset.map(FilmSource.preset) }
+        return self
+    }
+
     var filmPageTitle: String {
         if case .preset(let preset) = self { return preset.rawSimulation?.displayName ?? preset.displayName }
         return displayName

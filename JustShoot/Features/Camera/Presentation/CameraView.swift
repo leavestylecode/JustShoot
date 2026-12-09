@@ -83,7 +83,7 @@ private struct ActiveCameraView: View {
     @GestureState private var previewGestureActive = false
 
     init(source: FilmSource, filmSettings: FilmPageSettings?, manager: CameraManager) {
-        _source = State(initialValue: source)
+        _source = State(initialValue: source.selectableSource ?? .preset(.kodakPortra400))
         _filmSettings = ObservedObject(wrappedValue: filmSettings ?? .shared)
         _cameraManager = ObservedObject(wrappedValue: manager)
         _coordinator = StateObject(wrappedValue: CameraCoordinator(camera: manager, pipeline: CapturePipeline.shared) { date in
@@ -1025,7 +1025,7 @@ private struct ActiveCameraView: View {
 
     private var allFilmSources: [FilmSource] {
         filmSettings.preferences.cameraSources(
-            FilmPreset.allCases.map(FilmSource.preset) + customLUTs.filter { !$0.isDeleted }.map(FilmSource.from),
+            FilmPagePreferences.catalogPresets.map(FilmSource.preset) + customLUTs.filter { !$0.isDeleted }.map(FilmSource.from),
             current: source)
     }
 

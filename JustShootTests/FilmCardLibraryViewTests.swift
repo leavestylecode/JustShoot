@@ -91,7 +91,7 @@ final class FilmCardLibraryViewTests: XCTestCase {
         let settings = FilmPageSettings(defaults: defaults)
         let library = FilmCardLibrary { FilmPagePreferences.catalogPresets }
         await library.loadIfNeeded()
-        XCTAssertEqual(library.presets.count, 17)
+        XCTAssertEqual(library.presets.count, 12)
 
         for preset in library.presets {
             if let filename = preset.libraryCardImage {
@@ -215,7 +215,8 @@ final class FilmCardLibraryViewTests: XCTestCase {
         }
 
         // Mixed official + custom LUTs unified inside Shown & Hidden
-        settings.preferences.addedPresetIDs = Set(FilmPagePreferences.defaultPresets.prefix(5).map(\.rawValue))
+        let exampleStocks: [FilmPreset] = [.kodakPortra400, .kodakGold200, .fujiPro400H, .fujiC200, .kodakEktar100]
+        settings.preferences.addedPresetIDs = Set(exampleStocks.map(\.id))
         settings.preferences.hiddenCustomLUTIDs = [tokyoNight.id.uuidString]
         settings.preferences.orderedFilmIDs = [
             FilmPreset.kodakPortra400.rawValue,
@@ -236,7 +237,7 @@ final class FilmCardLibraryViewTests: XCTestCase {
             FilmCardLibraryView(settings: settings, library: library, customLUTs: sampleCustom, onImportLUT: {})
         }
 
-        // Default 9 official films shown, 8 hidden (no custom LUTs, no import button yet)
+        // Fresh library with the curated defaults and no custom LUTs.
         settings.preferences = FilmPagePreferences()
         try await capture(name: "stocks-v2-default", scheme: .dark) {
             FilmCardLibraryView(settings: settings, library: library, customLUTs: [])

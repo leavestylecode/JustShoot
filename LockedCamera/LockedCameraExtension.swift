@@ -16,7 +16,7 @@ struct LockedCameraExtension: LockedCameraCaptureExtension {
 private struct LockedCameraView: View {
     let session: LockedCameraCaptureSession
     @Environment(\.dismiss) private var dismiss
-    @State private var presetID: String?
+    @State private var preset: FilmPreset?
     @State private var pickerID = UUID()
     @State private var pending: LockedStill?
     @State private var saveError: String?
@@ -27,7 +27,7 @@ private struct LockedCameraView: View {
         VStack(spacing: 0) {
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 LockedViewfinder { info in
-                    let photo = LockedCameraPhoto(presetID: presetID, capturedAt: Date())
+                    let photo = LockedCameraPhoto(presetID: preset?.id, capturedAt: Date())
                     pending = LockedStill(info: info, destination: photo.url(in: session.sessionContentURL))
                     save()
                 } onCancel: { dismiss() }
@@ -50,7 +50,11 @@ private struct LockedCameraView: View {
             .padding(8)
         }
         .preferredColorScheme(.dark)
-        .task { presetID = try? await OpenCameraIntent.appContext }
+        .task {
+            if let id = try? await OpenCameraIntent.appContext {
+                preset = FilmPreset(rawValue: id)?.selectablePreset
+            }
+        }
         .alert(Text("Save failed", tableName: "CameraControl"), isPresented: errorBinding($saveError)) {
             Button { save() } label: { Text("Retry", tableName: "CameraControl") }
         } message: { Text(verbatim: saveError ?? "") }

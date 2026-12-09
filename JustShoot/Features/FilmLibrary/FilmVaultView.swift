@@ -12,7 +12,7 @@ struct FilmVaultView: View {
     }
 
     nonisolated static let fallbackPresets: [FilmPreset] = [
-        .kodakPortra400, .fujiRawVelvia, .fujiRawACROS
+        .kodakPortra400, .fujiC200, .fujiRawACROS
     ]
     private nonisolated static let maxContentWidth: CGFloat = 820
     private nonisolated static let gridSpacing: CGFloat = 16

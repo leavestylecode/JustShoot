@@ -32,9 +32,9 @@ final class FilmPresetCoverPreparationTests: XCTestCase {
 
     func testPickerPreparationReturnsItsActualDisplayImages() async throws {
         let covers = try await FilmPresetCoverPreparation.preparePicker(displayScale: 3)
-        XCTAssertEqual(Set(covers.keys), Set(FilmPreset.allCases))
+        XCTAssertEqual(Set(covers.keys), Set(FilmPagePreferences.catalogPresets))
         let maximum = FilmCardImageCache.pixelSize(for: FilmPresetCoverPreparation.pickerPixel(displayScale: 3))
-        for preset in FilmPreset.allCases {
+        for preset in FilmPagePreferences.catalogPresets {
             guard let imageName = preset.libraryCardImage else { continue }
             let image = try XCTUnwrap(covers[preset])
             XCTAssertTrue(FilmCardImageCache.shared.cachedImage(imageName: imageName, maxPixel: maximum) === image)

@@ -55,7 +55,7 @@ private struct LaunchedCameraView: View {
         .onAppear {
             guard source == nil else { return }
             let preferences = FilmPageSettings.shared.preferences
-            let sources = FilmPreset.allCases.map(FilmSource.preset) + customLUTs.filter { !$0.isDeleted }.map(FilmSource.from)
+            let sources = FilmPagePreferences.catalogPresets.map(FilmSource.preset) + customLUTs.filter { !$0.isDeleted }.map(FilmSource.from)
             let lastID = UserDefaults.standard.string(forKey: CameraLaunchRequest.lastFilmKey)
             source = CameraLaunchRequest.film(lastID: lastID, visible: preferences.ordered(sources).filter(preferences.isVisible))
         }

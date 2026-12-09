@@ -119,7 +119,7 @@ private struct CameraAppearanceSample: View {
     }
 
     private func filmCover(size: CGFloat) -> some View {
-        FilmSourceCoverThumbnail(source: .preset(.fujiRawVelvia)).frame(width: size, height: size)
+        FilmSourceCoverThumbnail(source: .preset(.fujiC200)).frame(width: size, height: size)
     }
 
     private func zoom(_ axis: Axis) -> some View {

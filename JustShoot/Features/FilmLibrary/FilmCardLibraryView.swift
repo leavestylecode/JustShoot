@@ -159,7 +159,7 @@ private struct FilmCardLibraryContent: View {
             customLUTs: customLUTs,
             preferences: settings.preferences
         )
-        let allSources = FilmPreset.allCases.map(FilmSource.preset) + customLUTs.map(\.source)
+        let allSources = FilmPagePreferences.catalogPresets.map(FilmSource.preset) + customLUTs.map(\.source)
 
         GeometryReader { geometry in
             let isRegular = sizeClass == .regular

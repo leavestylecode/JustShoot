@@ -24,6 +24,21 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertNil(option.source)
     }
 
+    @MainActor func testRetiredFilmRemainsAvailableForThePhotoThatUsedIt() throws {
+        let visible = FilmPagePreferences.catalogPresets.map(FilmSource.preset)
+        let retired: [FilmPreset] = [.fujiRawASTIA, .fujiSuperiaXTRA400, .kodakPortra800,
+                                     .kodakTMax100, .fujiRawVelvia, .fujiVelvia50]
+        let processor = FilmProcessor()
+        for preset in retired {
+            let source = FilmSource.preset(preset)
+            XCTAssertFalse(visible.contains(source))
+            let saved = PhotoEditRecipe(filmID: preset.id)
+            let option = try XCTUnwrap(PhotoEditFilmStrip.PhotoFilm(saved: saved, name: nil, catalog: visible, visible: visible))
+            XCTAssertEqual(option.source, source)
+            XCTAssertFalse(try processor.loadLUT(source: source).data.isEmpty)
+        }
+    }
+
     @MainActor func testFilmPickerOnlyOffersBaseCardsForTwoDistinctSourceImages() {
         typealias Base = PhotoEditFilmStrip.BaseOption
         XCTAssertTrue(Base.available(hasCameraOriginal: false, hasCaptureRecipe: false).isEmpty)

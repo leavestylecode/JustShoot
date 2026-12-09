@@ -40,7 +40,7 @@ struct FilmHomeView: View {
     }
 
     var body: some View {
-        let sources = FilmPreset.allCases.map(FilmSource.preset) + visibleCustomFilters.map(\.source)
+        let sources = FilmPagePreferences.catalogPresets.map(FilmSource.preset) + visibleCustomFilters.map(\.source)
         let visibleFilms = settings.preferences.ordered(sources).filter(settings.preferences.isVisible)
         let hasOfficialFilms = visibleFilms.contains { if case .preset = $0 { return true }; return false }
         var style = settings.preferences.tileStyle

@@ -18,7 +18,7 @@ enum FilmPresetCoverPreparation {
         max(Int(72 * scale(displayScale) * 1.5), 100)
     }
 
-    static func preparePicker(presets: [FilmPreset] = FilmPreset.allCases, displayScale: CGFloat) async throws -> [FilmPreset: UIImage] {
+    static func preparePicker(presets: [FilmPreset] = FilmPagePreferences.catalogPresets, displayScale: CGFloat) async throws -> [FilmPreset: UIImage] {
         try await prepare(presets: presets, maxPixel: pickerPixel(displayScale: displayScale))
     }
 

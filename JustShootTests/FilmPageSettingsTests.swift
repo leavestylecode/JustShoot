@@ -20,25 +20,27 @@ final class FilmPageSettingsTests: XCTestCase {
         return settings
     }
 
-    func testFreshSettingsShowNineRecommendedFilmsAndBothTextLines() throws {
+    func testFreshSettingsShowCuratedFilmsAndBothTextLines() throws {
         try withDefaults { defaults in
             let settings = FilmPageSettings(defaults: defaults)
             let sources = FilmPreset.allCases.map(FilmSource.preset) + [custom()]
             XCTAssertEqual(settings.preferences.tileStyle, FilmTileStyle())
             let visible = settings.preferences.ordered(sources).filter(settings.preferences.isVisible)
-            XCTAssertEqual(visible, FilmPagePreferences.defaultPresets.map(FilmSource.preset) + [sources.last!])
-            XCTAssertEqual(FilmPagePreferences.defaultPresets.count, 9)
-            XCTAssertEqual(Set(FilmPagePreferences.defaultPresets).count, 9)
+            let curated: [FilmPreset] = [.kodakPortra400, .fujiC200, .fujiRawACROS, .fujiPro400H,
+                                         .fujiRawClassicChrome, .fujiRawClassicNeg, .kodakKodachrome64, .kodakTriX400,
+                                         .fujiProvia100F, .kodakGold200, .kodakEktar100]
+            XCTAssertEqual(visible, curated.map(FilmSource.preset) + [sources.last!])
+            XCTAssertEqual(settings.preferences.cameraSources(sources, current: .preset(.fujiProvia100F)), visible)
         }
     }
 
     func testPreferencesAndMixedFilmOrderSurviveRelaunch() throws {
         try withDefaults { defaults in
             let settings = settingsShowingAllPresets(defaults)
-            let sources: [FilmSource] = [.preset(.fujiRawVelvia), .preset(.fujiRawASTIA), custom()]
+            let sources: [FilmSource] = [.preset(.fujiC200), .preset(.ilfordHP5Plus400), custom()]
             settings.preferences.tileStyle.showsTitle = false
             settings.preferences.tileStyle.showsSubtitle = false
-            settings.setVisible(.fujiRawASTIA, false)
+            settings.setVisible(.ilfordHP5Plus400, false)
             settings.move(from: [2], to: 0, in: sources)
 
             let restored = FilmPageSettings(defaults: defaults)
@@ -52,15 +54,15 @@ final class FilmPageSettingsTests: XCTestCase {
     func testHidingAndRestoringOfficialFilmsPreservesOrderAndIndividualChoices() throws {
         try withDefaults { defaults in
             let settings = settingsShowingAllPresets(defaults)
-            let sources: [FilmSource] = [.preset(.fujiRawVelvia), custom(), .preset(.fujiRawASTIA)]
+            let sources: [FilmSource] = [.preset(.fujiC200), custom(), .preset(.ilfordHP5Plus400)]
             settings.move(from: [2], to: 0, in: sources)
-            settings.setVisible(.fujiRawVelvia, false)
+            settings.setVisible(.fujiC200, false)
             XCTAssertEqual(settings.preferences.ordered(sources).filter(settings.preferences.isVisible), [sources[2], sources[1]])
-            settings.setVisible(.fujiRawASTIA, false)
+            settings.setVisible(.ilfordHP5Plus400, false)
             XCTAssertEqual(settings.preferences.ordered(sources).filter(settings.preferences.isVisible), [sources[1]])
-            settings.setVisible(.fujiRawASTIA, true)
+            settings.setVisible(.ilfordHP5Plus400, true)
             XCTAssertEqual(settings.preferences.ordered(sources).filter(settings.preferences.isVisible), [sources[2], sources[1]])
-            settings.setVisible(.fujiRawVelvia, true)
+            settings.setVisible(.fujiC200, true)
             XCTAssertEqual(settings.preferences.ordered(sources), [sources[2], sources[0], sources[1]])
         }
     }
@@ -68,8 +70,8 @@ final class FilmPageSettingsTests: XCTestCase {
     func testStaleAndDuplicateIDsDoNotLoseNewFilmsOrTheirIdentity() {
         let existing = custom(), added = custom()
         var preferences = FilmPagePreferences()
-        preferences.orderedFilmIDs = [existing.id, "removed-film", existing.id, FilmPreset.fujiRawASTIA.id]
-        let sources: [FilmSource] = [.preset(.fujiRawVelvia), .preset(.fujiRawASTIA), existing, added]
+        preferences.orderedFilmIDs = [existing.id, "removed-film", existing.id, FilmPreset.ilfordHP5Plus400.id]
+        let sources: [FilmSource] = [.preset(.fujiC200), .preset(.ilfordHP5Plus400), existing, added]
         XCTAssertEqual(preferences.ordered(sources), [existing, sources[1], sources[0], added])
         let renamed = custom(UUID(uuidString: existing.id)!, name: "Renamed")
         XCTAssertEqual(preferences.ordered([sources[0], renamed]).first?.displayName, "Renamed")
@@ -79,7 +81,7 @@ final class FilmPageSettingsTests: XCTestCase {
         try withDefaults { defaults in
             let settings = settingsShowingAllPresets(defaults)
             let id = UUID()
-            let sources: [FilmSource] = [.preset(.fujiRawVelvia), custom(id), .preset(.fujiRawASTIA), custom()]
+            let sources: [FilmSource] = [.preset(.fujiC200), custom(id), .preset(.ilfordHP5Plus400), custom()]
             settings.move(from: [0, 1], to: 4, in: sources)
             XCTAssertEqual(settings.preferences.ordered(sources), [sources[2], sources[3], sources[0], sources[1]])
             settings.removeCustomFilm(id: id)
@@ -91,14 +93,14 @@ final class FilmPageSettingsTests: XCTestCase {
     }
 
     func testOlderPayloadUsesDefaultsForNewFieldsAndInvalidDataDoesNotCrash() throws {
-        let oldData = Data(#"{"showsTitle":false,"orderedFilmIDs":["fujiRawASTIA"]}"#.utf8)
+        let oldData = Data(#"{"showsTitle":false,"orderedFilmIDs":["fujiRawClassicChrome"]}"#.utf8)
         let preferences = try JSONDecoder().decode(FilmPagePreferences.self, from: oldData)
         XCTAssertFalse(preferences.tileStyle.showsTitle)
         XCTAssertTrue(preferences.tileStyle.showsSubtitle)
         XCTAssertEqual(preferences.tileStyle.size, .medium)
         XCTAssertTrue(preferences.tileStyle.roundedCorners)
-        XCTAssertEqual(preferences.orderedFilmIDs.first, "fujiRawASTIA")
-        XCTAssertEqual(preferences.addedPresetIDs.count, 9)
+        XCTAssertEqual(preferences.orderedFilmIDs.first, "fujiRawClassicChrome")
+        XCTAssertEqual(preferences.addedPresetIDs.count, 7)
         try withDefaults { defaults in
             defaults.set(Data("invalid".utf8), forKey: FilmPageSettings.storageKey)
             XCTAssertEqual(FilmPageSettings(defaults: defaults).preferences, FilmPagePreferences())
@@ -117,10 +119,10 @@ final class FilmPageSettingsTests: XCTestCase {
     func testResetOrderPersistsDefaultOrderAndKeepsAppearanceAndHiddenFilms() throws {
         try withDefaults { defaults in
             let settings = settingsShowingAllPresets(defaults)
-            let sources: [FilmSource] = [.preset(.fujiRawVelvia), .preset(.fujiRawASTIA), custom(), custom()]
+            let sources: [FilmSource] = [.preset(.fujiC200), .preset(.fujiRawClassicChrome), custom(), custom()]
             let style = FilmTileStyle(showsTitle: false, showsSubtitle: true, size: .large, roundedCorners: false)
             settings.preferences.tileStyle = style
-            settings.setVisible(.fujiRawASTIA, false)
+            settings.setVisible(.fujiRawClassicChrome, false)
             settings.move(from: [2, 3], to: 0, in: sources)
             XCTAssertNotEqual(settings.preferences.ordered(sources), sources)
 
@@ -136,10 +138,10 @@ final class FilmPageSettingsTests: XCTestCase {
 
     func testRemovedOfficialFilmsSwitchDoesNotOverrideIndividualVisibility() throws {
         try withDefaults { defaults in
-            let oldData = Data(#"{"showsOfficialFilms":false,"hiddenPresetIDs":["fujiRawASTIA"],"orderedFilmIDs":["fujiRawASTIA","fujiRawVelvia"]}"#.utf8)
+            let oldData = Data(#"{"showsOfficialFilms":false,"hiddenPresetIDs":["fujiRawClassicChrome"],"orderedFilmIDs":["fujiRawClassicChrome","fujiC200"]}"#.utf8)
             defaults.set(oldData, forKey: FilmPageSettings.storageKey)
             let settings = FilmPageSettings(defaults: defaults)
-            let sources: [FilmSource] = [.preset(.fujiRawVelvia), .preset(.fujiRawASTIA)]
+            let sources: [FilmSource] = [.preset(.fujiC200), .preset(.fujiRawClassicChrome)]
             XCTAssertEqual(settings.preferences.ordered(sources), [sources[1], sources[0]])
             XCTAssertEqual(settings.preferences.ordered(sources).filter(settings.preferences.isVisible), [sources[0]])
         }
@@ -148,14 +150,14 @@ final class FilmPageSettingsTests: XCTestCase {
     func testAddingAFilmIsImmediateIdempotentAndSurvivesRelaunch() throws {
         try withDefaults { defaults in
             let settings = FilmPageSettings(defaults: defaults)
-            let source = FilmSource.preset(.kodakPortra800)
+            let source = FilmSource.preset(.ilfordHP5Plus400)
             XCTAssertFalse(settings.preferences.isVisible(source))
-            settings.setVisible(.kodakPortra800, true)
-            settings.setVisible(.kodakPortra800, true)
+            settings.setVisible(.ilfordHP5Plus400, true)
+            settings.setVisible(.ilfordHP5Plus400, true)
             XCTAssertTrue(settings.preferences.isVisible(source))
-            XCTAssertEqual(settings.preferences.addedPresetIDs.count, 10)
+            XCTAssertEqual(settings.preferences.addedPresetIDs.count, FilmPagePreferences.defaultPresets.count + 1)
             XCTAssertEqual(FilmPageSettings(defaults: defaults).preferences, settings.preferences)
-            settings.setVisible(.kodakPortra800, false)
+            settings.setVisible(.ilfordHP5Plus400, false)
             XCTAssertFalse(FilmPageSettings(defaults: defaults).preferences.isVisible(source))
         }
     }
@@ -168,6 +170,57 @@ final class FilmPageSettingsTests: XCTestCase {
         }
     }
 
+    func testPreviousDefaultSelectionsUpgradeOnceAndAllowManualChanges() throws {
+        let versions: [(Int?, [String])] = [
+            (nil, ["kodakPortra400", "kodakGold200", "fujiPro400H", "fujiC200", "kodakEktar100",
+                   "fujiRawVelvia", "ilfordHP5Plus400", "kodakTriX400", "fujiRawClassicChrome"]),
+            (1, ["kodakPortra400", "fujiRawVelvia", "fujiRawACROS", "fujiPro400H",
+                 "fujiRawClassicChrome", "fujiRawClassicNeg", "kodakKodachrome64", "kodakTriX400"]),
+            (2, ["kodakPortra400", "fujiRawVelvia", "fujiRawACROS", "fujiPro400H",
+                 "fujiRawClassicChrome", "fujiRawClassicNeg", "kodakKodachrome64", "kodakTriX400",
+                 "fujiProvia100F", "kodakGold200", "kodakEktar100"])
+        ]
+        for (version, oldIDs) in versions {
+            try withDefaults { defaults in
+                var payload: [String: Any] = ["addedPresetIDs": oldIDs, "showsSubtitle": false]
+                if let version { payload["selectionVersion"] = version }
+                defaults.set(try JSONSerialization.data(withJSONObject: payload), forKey: FilmPageSettings.storageKey)
+                let settings = FilmPageSettings(defaults: defaults)
+                XCTAssertEqual(settings.preferences.addedPresetIDs, Set(FilmPagePreferences.defaultPresets.map(\.id)))
+                XCTAssertTrue(settings.preferences.orderedFilmIDs.isEmpty)
+                XCTAssertFalse(settings.preferences.tileStyle.showsSubtitle)
+
+                settings.setVisible(.fujiC200, false)
+                XCTAssertFalse(settings.preferences.isVisible(.preset(.fujiC200)))
+                XCTAssertEqual(FilmPageSettings(defaults: defaults).preferences, settings.preferences)
+            }
+        }
+    }
+
+    func testVersionOneCustomSelectionKeepsItsMembershipAndImplicitOrder() throws {
+        let saved = Data(#"{"selectionVersion":1,"addedPresetIDs":["kodakGold200","fujiRawClassicChrome","fujiRawASTIA"]}"#.utf8)
+        let preferences = try JSONDecoder().decode(FilmPagePreferences.self, from: saved)
+        let sources = FilmPreset.allCases.map(FilmSource.preset)
+        let expected: [FilmSource] = [.preset(.fujiRawClassicChrome), .preset(.kodakGold200)]
+        XCTAssertEqual(preferences.cameraSources(sources, current: .preset(.kodakGold200)), expected)
+    }
+
+    func testCustomSelectionKeepsPreviousImplicitOrderAfterAnImportedFilm() throws {
+        let imported = custom()
+        let selected: [FilmPreset] = [.fujiC200, .kodakEktar100, .kodakTriX400, .fujiRawClassicChrome]
+        let hiddenImport = UUID().uuidString
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "addedPresetIDs": selected.map(\.id), "orderedFilmIDs": [imported.id],
+            "hiddenCustomLUTIDs": [hiddenImport]
+        ])
+        let preferences = try JSONDecoder().decode(FilmPagePreferences.self, from: payload)
+        let sources = FilmPreset.allCases.map(FilmSource.preset) + [imported]
+        XCTAssertEqual(preferences.ordered(sources).filter(preferences.isVisible),
+                       [imported] + selected.map(FilmSource.preset))
+        XCTAssertEqual(preferences.hiddenCustomLUTIDs, [hiddenImport])
+        XCTAssertEqual(try JSONDecoder().decode(FilmPagePreferences.self, from: JSONEncoder().encode(preferences)), preferences)
+    }
+
     func testSlideSelectionMigratesToOneLookPerFamilyAndKeepsMixedOrder() throws {
         try withDefaults { defaults in
             let imported = custom()
@@ -178,9 +231,9 @@ final class FilmPageSettingsTests: XCTestCase {
             defaults.set(payload, forKey: FilmPageSettings.storageKey)
             let settings = FilmPageSettings(defaults: defaults)
             let sources = FilmPreset.allCases.map(FilmSource.preset) + [imported]
-            let expected: [FilmSource] = [.preset(.fujiProvia100F), imported, .preset(.fujiRawVelvia)]
+            let expected: [FilmSource] = [.preset(.fujiProvia100F), imported]
             XCTAssertEqual(settings.preferences.orderedFilmIDs, expected.map(\.id))
-            XCTAssertEqual(settings.preferences.addedPresetIDs, ["fujiRawVelvia", "fujiProvia100F"])
+            XCTAssertEqual(settings.preferences.addedPresetIDs, ["fujiProvia100F"])
             XCTAssertEqual(settings.preferences.ordered(sources).filter(settings.preferences.isVisible), expected)
             XCTAssertEqual(settings.preferences.cameraSources(sources, current: .preset(.fujiVelvia50)), expected)
             XCTAssertEqual(FilmPageSettings(defaults: defaults).preferences, settings.preferences)
@@ -191,7 +244,7 @@ final class FilmPageSettingsTests: XCTestCase {
         let payload = Data(#"{"addedPresetIDs":[],"orderedFilmIDs":["fujiVelvia50","fujiSlideProvia100F"]}"#.utf8)
         let preferences = try JSONDecoder().decode(FilmPagePreferences.self, from: payload)
         XCTAssertTrue(preferences.addedPresets.isEmpty)
-        XCTAssertEqual(preferences.orderedFilmIDs, ["fujiRawVelvia", "fujiProvia100F"])
+        XCTAssertEqual(preferences.orderedFilmIDs, ["fujiProvia100F"])
     }
 
     func testHiddenVariantsDoNotMoveTheVisibleFilmAheadOfAnImport() throws {
@@ -201,7 +254,7 @@ final class FilmPageSettingsTests: XCTestCase {
             "orderedFilmIDs": ["fujiVelvia50", "fujiProvia100F", imported.id, "fujiSlideProvia100F", "fujiRawVelvia"]
         ])
         let preferences = try JSONDecoder().decode(FilmPagePreferences.self, from: payload)
-        XCTAssertEqual(preferences.orderedFilmIDs, [imported.id, "fujiProvia100F", "fujiRawVelvia"])
+        XCTAssertEqual(preferences.orderedFilmIDs, [imported.id, "fujiProvia100F"])
     }
 
     func testLegacySelectionAndOrderAreMigratedWithoutReseedingNineFilms() throws {
@@ -209,11 +262,11 @@ final class FilmPageSettingsTests: XCTestCase {
             let payload = Data(#"{"hiddenPresetIDs":["fujiC200"],"orderedFilmIDs":["kodakPortra400","fujiRawASTIA"]}"#.utf8)
             defaults.set(payload, forKey: FilmPageSettings.storageKey)
             let settings = FilmPageSettings(defaults: defaults)
-            XCTAssertEqual(settings.preferences.addedPresetIDs.count, 8)
+            XCTAssertEqual(settings.preferences.addedPresetIDs.count, 6)
             XCTAssertFalse(settings.preferences.isVisible(.preset(.fujiC200)))
             XCTAssertFalse(settings.preferences.isVisible(.preset(.kodakPortra800)))
             let ordered = settings.preferences.ordered(FilmPreset.allCases.map(FilmSource.preset))
-            XCTAssertEqual(Array(ordered.prefix(2)), [.preset(.kodakPortra400), .preset(.fujiRawASTIA)])
+            XCTAssertEqual(Array(ordered.prefix(2)), [.preset(.kodakPortra400), .preset(.fujiRawClassicChrome)])
             let data = try XCTUnwrap(defaults.data(forKey: FilmPageSettings.storageKey))
             let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             XCTAssertNotNil(stored["addedPresetIDs"])
@@ -241,7 +294,7 @@ final class FilmPageSettingsTests: XCTestCase {
     func testLegacyDefaultOrderAndMembershipSurviveCatalogExpansion() throws {
         let payload = Data(#"{"hiddenPresetIDs":[],"orderedFilmIDs":[]}"#.utf8)
         let preferences = try JSONDecoder().decode(FilmPagePreferences.self, from: payload)
-        let expected: [FilmPreset] = [.fujiRawVelvia, .fujiRawASTIA, .fujiRawClassicChrome, .fujiRawClassicNeg,
+        let expected: [FilmPreset] = [.fujiRawClassicChrome, .fujiRawClassicNeg,
             .fujiRawACROS, .fujiC200, .fujiPro400H, .fujiProvia100F, .kodakPortra400]
         let visible = preferences.ordered(FilmPreset.allCases.map(FilmSource.preset)).filter(preferences.isVisible)
         XCTAssertEqual(visible, expected.map(FilmSource.preset))
@@ -251,12 +304,35 @@ final class FilmPageSettingsTests: XCTestCase {
     func testCameraUsesLibraryOrderAndIncludesAnUnaddedCurrentFilmOnce() {
         var preferences = FilmPagePreferences()
         let customFilm = custom()
-        let current = FilmSource.preset(.kodakPortra800)
+        let current = FilmSource.preset(.ilfordHP5Plus400)
         let sources = FilmPreset.allCases.map(FilmSource.preset) + [customFilm]
         preferences.orderedFilmIDs = [customFilm.id, FilmPreset.fujiC200.rawValue]
         let visible = preferences.ordered(sources).filter(preferences.isVisible)
         XCTAssertEqual(preferences.cameraSources(sources, current: current), visible + [current])
         XCTAssertEqual(preferences.cameraSources(sources, current: customFilm), visible)
-        XCTAssertFalse(preferences.addedPresetIDs.contains(FilmPreset.kodakPortra800.rawValue))
+        XCTAssertFalse(preferences.addedPresetIDs.contains(FilmPreset.ilfordHP5Plus400.rawValue))
+    }
+
+    func testRetiredSelectionsAreRemovedFromSavedOrderAndCannotBeAddedAgain() throws {
+        let retired: [FilmPreset] = [.fujiRawVelvia, .fujiVelvia50, .fujiRawASTIA,
+                                     .fujiSuperiaXTRA400, .kodakPortra800, .kodakTMax100]
+        let imported = custom()
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "selectionVersion": 2,
+            "addedPresetIDs": retired.map(\.id) + [FilmPreset.fujiC200.id],
+            "orderedFilmIDs": [imported.id] + retired.map(\.id) + [FilmPreset.fujiC200.id]
+        ])
+        try withDefaults { defaults in
+            defaults.set(payload, forKey: FilmPageSettings.storageKey)
+            let settings = FilmPageSettings(defaults: defaults)
+            let sources = FilmPreset.allCases.map(FilmSource.preset) + [imported]
+            for preset in retired {
+                settings.setVisible(preset, true)
+                XCTAssertEqual(settings.preferences.cameraSources(sources, current: .preset(preset)), [imported, .preset(.fujiC200)])
+                XCTAssertFalse(settings.preferences.isVisible(.preset(preset)))
+            }
+            XCTAssertEqual(settings.preferences.orderedFilmIDs, [imported.id, FilmPreset.fujiC200.id])
+            XCTAssertEqual(settings.preferences.addedPresetIDs, [FilmPreset.fujiC200.id])
+        }
     }
 }

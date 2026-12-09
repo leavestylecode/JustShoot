@@ -41,9 +41,9 @@ final class FilmVaultViewTests: XCTestCase {
         )
 
         // Fewer than three visible stocks backfills without duplicates, keeping the user's #1 in center.
-        preferences.addedPresetIDs = [FilmPreset.fujiRawVelvia.rawValue]
+        preferences.addedPresetIDs = [FilmPreset.fujiC200.rawValue]
         let single = FilmVaultView.showcasedPresets(for: preferences)
-        XCTAssertEqual(single.center, .fujiRawVelvia)
+        XCTAssertEqual(single.center, .fujiC200)
         XCTAssertEqual(Set([single.leading, single.center, single.trailing]).count, 3)
 
         // Empty selection falls back to the three curated defaults with fallback[0] centered.

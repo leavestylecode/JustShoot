@@ -49,7 +49,8 @@ final class FilmPresetCatalogTests: XCTestCase {
             let photo = Photo(assetLocalIdentifier: nil, imageData: nil, filmPresetName: preset.id)
             XCTAssertEqual(photo.filmDisplayName, name)
             XCTAssertEqual(preset.lutResourceName, resource)
-            XCTAssertEqual(catalog.filter { $0.tileTitle == name }, [preset])
+            let expected = preset.selectablePreset == nil ? [] : [preset]
+            XCTAssertEqual(catalog.filter { $0.tileTitle == name }, expected)
         }
         XCTAssertEqual(FilmPreset.fujiVelvia50.displayName, FilmPreset.fujiRawVelvia.displayName)
         XCTAssertEqual(FilmPreset.fujiSlideProvia100F.displayName, FilmPreset.fujiProvia100F.displayName)

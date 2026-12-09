@@ -49,14 +49,13 @@ New LUTs are precompiled 33-point sRGB tables loaded on demand through the exist
 Sources, redistribution licenses, reproduction commands and the 53-test simulator result are in
 [the catalog integration review](research/mainstream-films-2026-11-04/REVIEW.txt).
 
-The Film Vault lists 17 selectable looks, including the Fujifilm camera simulations displayed as
-Velvia 50, ASTIA 100F, ACROS 100II and PROVIA 100F. Add a look from its detail page to use it
-on the Films page and in the camera picker.
-A new library starts with Portra 400, Gold 200, Pro 400H, C200, Ektar 100, Velvia 50, HP5 Plus 400,
-Tri-X 400 and Classic Chrome. Saved Velvia 50 and Provia 100F selections carry over to the
-corresponding camera simulations in their saved order. Previously captured photos retain their
-original preset identifiers.
-Removing a built-in look only removes it from the selection, so it can be added again.
+The Film Vault lists 12 selectable looks. The default selection includes Portra 400, Fuji C200,
+ACROS 100II, Pro 400H, Classic Chrome, Classic Neg., Kodachrome 64, Tri-X 400, PROVIA 100F,
+Gold 200 and Ektar 100. HP5 Plus 400 can be added from the Film Vault.
+Upgrades update previous default lineups and preserve custom selections and ordering among the
+remaining films. ASTIA 100F, Superia X-TRA 400, Portra 800, T-Max 100 and both Velvia 50 variants
+are retired from new selections. Their identifiers and LUTs remain available for existing photos
+and queued captures. The older Provia selection still maps to the current PROVIA 100F for new shots.
 Home and camera-picker covers prepare only the selected looks and load newly added covers on demand.
 Release bundles exclude textual `.cube` sources and retain their compiled `.jslut` resources.
 Debug bundles keep the sources for reference and hash tests. Previously imported custom films remain available in Films and the camera picker.

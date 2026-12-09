@@ -64,7 +64,7 @@ struct FilmSourcePickerStrip: View {
 
     /// Completion means the bounded worker finished preparing the covers for display.
     /// A caller that needs eviction-proof first paint can retain the returned snapshot.
-    static func preloadCovers(presets: [FilmPreset] = FilmPreset.allCases, displayScale: CGFloat) async throws -> [FilmPreset: UIImage] {
+    static func preloadCovers(presets: [FilmPreset] = FilmPagePreferences.catalogPresets, displayScale: CGFloat) async throws -> [FilmPreset: UIImage] {
         try await FilmPresetCoverPreparation.preparePicker(presets: presets, displayScale: displayScale)
     }
 
