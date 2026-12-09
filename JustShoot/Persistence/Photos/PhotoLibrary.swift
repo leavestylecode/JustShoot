@@ -82,6 +82,22 @@ enum PhotoLibrary {
         return asset.isFavorite
     }
 
+    @concurrent static func favoriteIdentifiers(in ids: [String]) async throws -> Set<String> {
+        guard !ids.isEmpty else { return [] }
+        guard isAuthorized else { throw PhotoLibraryError.notAuthorized }
+        var favorites = Set<String>()
+        let batchSize = 500
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            try Task.checkCancellation()
+            let batch = ids[start..<min(start + batchSize, ids.count)]
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: Array(batch), options: nil)
+            assets.enumerateObjects { asset, _, _ in
+                if asset.isFavorite { favorites.insert(asset.localIdentifier) }
+            }
+        }
+        return favorites
+    }
+
     @concurrent static func setFavorite(_ favorite: Bool, id: String) async throws {
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
               asset.canPerform(.properties) else { throw PhotoEditError.unavailable }

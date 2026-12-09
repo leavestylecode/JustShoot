@@ -354,16 +354,6 @@ struct PhotoGridView: UIViewRepresentable {
                 overview.configure(geometry: geometry, source: makeOverviewSource(in: cv),
                                    transfer: transfer, forceReload: forceReload)
             }
-            if cv.needsShortOverviewBackdrop {
-                if let image = overview.anyLoadedImage() {
-                    cv.seedShortOverviewBackdrop(with: image)
-                    overview.onFirstImageLoaded = nil
-                } else {
-                    overview.onFirstImageLoaded = { [weak cv] image in cv?.seedShortOverviewBackdrop(with: image) }
-                }
-            } else {
-                overview.onFirstImageLoaded = nil
-            }
             let shouldFetch = isActive && !zoom.isPresentingOverlay
             overview.setFetchingEnabled(shouldFetch, retainCachedBands: true)
             overview.updateLayout(viewport: cv.bounds, scale: 1, origin: .zero,
@@ -654,10 +644,6 @@ struct PhotoGridView: UIViewRepresentable {
 
         func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
             guard let cell = cell as? PhotoCell else { return }
-            if let grid = cv as? PhotoGridCollectionView, grid.needsShortOverviewBackdrop {
-                if let image = cell.transitionImage { grid.seedShortOverviewBackdrop(with: image) }
-                cell.onThumbnailLoaded = { [weak grid] image in grid?.seedShortOverviewBackdrop(with: image) }
-            }
             cell.setZoomCovered(zoom.isPresentingOverlay)
             if isActive && !zoom.isPresentingOverlay {
                 cell.setThumbnailSize(thumbnailPixels(for: cv))
@@ -673,7 +659,6 @@ struct PhotoGridView: UIViewRepresentable {
 
         func collectionView(_ cv: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
             guard let cell = cell as? PhotoCell else { return }
-            cell.onThumbnailLoaded = nil
             cell.suspendLoading()
         }
 
@@ -826,7 +811,6 @@ final class PhotoGridCollectionView: UICollectionView {
     var onLayoutSubviews: (() -> Void)?
     var onViewportWidthChange: (() -> Void)?
     private var viewportWidth: CGFloat = 0
-    private var shortOverviewBackdrop: UIImageView?
     private(set) var layoutPassCount = 0
     var revealNewestOnLayout = true
     private var newestOffset: CGFloat { max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom) }
@@ -858,37 +842,6 @@ final class PhotoGridCollectionView: UICollectionView {
         if abs(contentInset.top - top) >= 0.01 { contentInset.top = top }
     }
 
-    var needsShortOverviewBackdrop: Bool {
-        guard let layout = collectionViewLayout as? SquareGridLayout,
-              SquareGridLayout.coversHeader(columns: layout.columns) else { return false }
-        return layout.geometry.count > 0 && adjustedContentInset.top > 0
-    }
-
-    func seedShortOverviewBackdrop(with image: UIImage) {
-        guard needsShortOverviewBackdrop, shortOverviewBackdrop == nil else { return }
-        let backdrop = UIImageView(image: image)
-        backdrop.contentMode = .scaleAspectFill
-        backdrop.clipsToBounds = true
-        backdrop.accessibilityElementsHidden = true
-        let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        material.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        backdrop.addSubview(material)
-        shortOverviewBackdrop = backdrop
-        insertSubview(backdrop, at: 0)
-        layoutShortOverviewBackdrop()
-    }
-
-    private func layoutShortOverviewBackdrop() {
-        if needsShortOverviewBackdrop {
-            shortOverviewBackdrop?.frame = CGRect(x: bounds.minX, y: -adjustedContentInset.top,
-                width: bounds.width, height: adjustedContentInset.top)
-            shortOverviewBackdrop?.subviews.first?.frame = shortOverviewBackdrop?.bounds ?? .zero
-        } else {
-            shortOverviewBackdrop?.removeFromSuperview()
-            shortOverviewBackdrop = nil
-        }
-    }
-
     override func layoutSubviews() {
         updateGalleryTopInset()
         // Set the first viewport before UIKit asks for cells. Jumping after layout
@@ -902,7 +855,6 @@ final class PhotoGridCollectionView: UICollectionView {
         super.layoutSubviews()
         layoutPassCount += 1
         onLayoutSubviews?()
-        layoutShortOverviewBackdrop()
         let width = bounds.width - adjustedContentInset.left - adjustedContentInset.right
         guard viewportWidth != width else { return }
         viewportWidth = width
@@ -960,10 +912,6 @@ final class PhotoCell: UICollectionViewCell {
     private var isSuspended = true
 
     var onZoom: ((PhotoCell, Int) -> Bool)?
-    var onThumbnailLoaded: ((UIImage) -> Void)? {
-        get { thumbnail.onImageLoaded }
-        set { thumbnail.onImageLoaded = newValue }
-    }
     var isEditingMode = false {
         didSet {
             if oldValue != isEditingMode { updateSelectionVisual() }
@@ -1022,7 +970,6 @@ final class PhotoCell: UICollectionViewCell {
         photoID = nil
         setTransitionCovered(false)
         onZoom = nil
-        onThumbnailLoaded = nil
         setZoomCovered(false)
         isSuspended = true
         thumbnail.image = nil
@@ -1199,14 +1146,10 @@ final class PhotoGridThumbnailView: UIView {
 
     private let imageView = UIImageView()
     private var selectionViews: (dim: UIView, badge: UIImageView)?
-    var onImageLoaded: ((UIImage) -> Void)?
 
     var image: UIImage? {
         get { imageView.image }
-        set {
-            imageView.image = newValue
-            if let newValue { onImageLoaded?(newValue) }
-        }
+        set { imageView.image = newValue }
     }
 
     override init(frame: CGRect) {

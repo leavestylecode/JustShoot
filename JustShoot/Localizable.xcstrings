@@ -678,6 +678,16 @@
         }
       }
     },
+    "Allow Photos access to view favorites" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问系统照片以查看收藏"
+          }
+        }
+      }
+    },
     "Altitude %@m" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1764,6 +1774,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "经典"
+          }
+        }
+      }
+    },
+    "Clear Filters" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除筛选"
           }
         }
       }
@@ -2935,6 +2955,16 @@
         }
       }
     },
+    "Favorites" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "喜欢"
+          }
+        }
+      }
+    },
     "Feedback for %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4083,6 +4113,16 @@
         }
       }
     },
+    "Loading favorites…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取收藏…"
+          }
+        }
+      }
+    },
     "Loading films" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5057,6 +5097,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有匹配"
+          }
+        }
+      }
+    },
+    "No matching photos" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有符合条件的照片"
           }
         }
       }

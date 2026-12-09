@@ -13,15 +13,62 @@ struct GalleryView: View {
     var isRevealed = true
 
     @Query(sort: \Photo.timestamp) private var photos: [Photo]
+    @State private var filter = GalleryPhotoFilter.all
+    @State private var favorites = GalleryFavorites.loading
 
     var body: some View {
-        GalleryContent(isRevealed: isRevealed, catalog: PhotoGalleryCatalog(photos))
+        let results = GalleryFilterResults(photos, filter: filter, favorites: favorites)
+        GalleryContent(isRevealed: isRevealed, results: results, filter: $filter, favorites: favorites)
+            .modifier(GalleryFavoriteLoading(assetIDs: filter == .favorites ? results.favoriteCandidates : nil,
+                                            favorites: $favorites))
+    }
+}
+
+private struct GalleryFavoriteLoading: ViewModifier {
+    let assetIDs: [String]?
+    @Binding var favorites: GalleryFavorites
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var revision = 0
+
+    private struct Request: Equatable {
+        let ids: [String]
+        let revision: Int
+    }
+
+    func body(content: Content) -> some View {
+        let request = scenePhase == .active ? assetIDs.map { Request(ids: $0, revision: revision) } : nil
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .photoLibraryDidReconcile)) { _ in
+                if assetIDs != nil { revision += 1 }
+            }
+            .task(id: request, priority: .userInitiated) {
+                guard let request else {
+                    if assetIDs == nil { favorites = .loading }
+                    return
+                }
+                do {
+                    if !request.ids.isEmpty {
+                        try await PhotoLibrary.ensureAuthorized()
+                        try Task.checkCancellation()
+                        // Access may have been granted here, after the app's initial registration attempt.
+                        await PhotoLibrarySync.shared.start(container: modelContext.container)
+                    }
+                    let ids = try await PhotoLibrary.favoriteIdentifiers(in: request.ids)
+                    if !Task.isCancelled { favorites = .loaded(ids) }
+                } catch {
+                    if !Task.isCancelled { favorites = .accessDenied }
+                }
+            }
     }
 }
 
 private struct GalleryContent: View {
     let isRevealed: Bool
-    let catalog: PhotoGalleryCatalog
+    let results: GalleryFilterResults
+    @Binding var filter: GalleryPhotoFilter
+    let favorites: GalleryFavorites
+    private var catalog: PhotoGalleryCatalog { results.catalog }
     private var photos: [Photo] { catalog.photos }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,6 +77,7 @@ private struct GalleryContent: View {
     @Environment(\.capsuleTabSelection) private var capsuleTabSelection
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     @Environment(GalleryViewer.self) private var viewer
     private var transitionSource: PhotoGridTransitionSource { viewer.source }
@@ -39,12 +87,19 @@ private struct GalleryContent: View {
     @State private var isVisible = false
     @State private var isBackgrounded = false
 
+    @State private var showsFilters = false
+    @State private var filteredColumns: Int?
     @AppStorage("gallery.density") private var zoomColumns = 0
 
     var body: some View {
         gridPage
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
+            .onChange(of: ObjectIdentifier(catalog)) { _, _ in
+                guard isSelecting else { return }
+                selectedPhotos = selectedPhotos.filter { catalog.indexByID[$0] != nil }
+                if photos.isEmpty { exitSelection() }
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .inactive { isBackgrounded = phase == .background }
             }
@@ -54,14 +109,18 @@ private struct GalleryContent: View {
         ZStack {
             AppPageBackground(lightBase: photos.isEmpty ? AppBrand.paper : Color(uiColor: .systemBackground))
             if photos.isEmpty {
-                GalleryEmptyState()
+                if filter != .all {
+                    filteredEmptyState
+                } else {
+                    GalleryEmptyState()
+                }
             } else {
                 GeometryReader { geometry in
+                    let columns = SquareGridLayout.defaultColumns(forWidth: geometry.size.width, isRegular: sizeClass == .regular)
                     PhotoGridView(
                         catalog: catalog,
-                        defaultColumns: SquareGridLayout.defaultColumns(forWidth: geometry.size.width,
-                            isRegular: sizeClass == .regular),
-                        zoomColumns: $zoomColumns,
+                        defaultColumns: columns,
+                        zoomColumns: density(defaultColumns: columns),
                         isSelecting: $isSelecting,
                         selectedPhotos: $selectedPhotos,
                         onOpen: { photo in
@@ -73,10 +132,10 @@ private struct GalleryContent: View {
                         isBackgrounded: isBackgrounded,
                         transitionSource: transitionSource
                     )
-                    // UIKit adjusts for system bars, but only SwiftUI knows the capsule's inset.
-                    .ignoresSafeArea(edges: capsuleTabSelection != nil && !isSelecting ? .top : .vertical)
                 }
                 .pageContentWidth(PageLayout.browseWidth)
+                // Extend the grid viewport to the bars. UIKit applies their inset once.
+                .ignoresSafeArea(edges: capsuleTabSelection != nil && !isSelecting ? .top : .vertical)
             }
         }
         .navigationTitle(isSelecting ? Text("\(selectedPhotos.count) selected") : Text(verbatim: ""))
@@ -99,19 +158,19 @@ private struct GalleryContent: View {
                 }
                 .sharedBackgroundVisibilityIfAvailable(hidden: true)
             }
-            if !isSelecting && !photos.isEmpty {
+            if !isSelecting && (!photos.isEmpty || filter != .all) {
                 ToolbarItem(placement: .automatic) {
-                    Menu {
-                        Button { changeDensity(by: -1) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
-                            .disabled(zoomColumns > 0 && SquareGridLayout.nearestStop(to: zoomColumns) == 1)
-                        Button { changeDensity(by: 1) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
-                            .disabled(zoomColumns > 0 && SquareGridLayout.nearestStop(to: zoomColumns)
-                                == SquareGridLayout.columnRange.upperBound)
-                    } label: {
-                        Label("View Options", systemImage: "line.3.horizontal.decrease")
+                    Button { showsFilters = true } label: {
+                        Label("Filter", systemImage: filter.symbol)
                             .toolbarControlSurface()
                     }
-                    .accessibilityLabel("View Options")
+                    .accessibilityLabel("Filter")
+                    .accessibilityValue(Text(verbatim: results.title(for: filter)))
+                    .accessibilityIdentifier("gallery.filter")
+                    .popover(isPresented: $showsFilters) {
+                        GalleryFilterPicker(selection: filter, films: results.films, onSelect: selectFilter)
+                            .presentationCompactAdaptation(.popover)
+                    }
                 }
             }
             if #available(iOS 26.0, *), !usesSystemToolbar, !isSelecting, !photos.isEmpty {
@@ -192,11 +251,41 @@ private struct GalleryContent: View {
 
     // MARK: - Actions
 
-    private func changeDensity(by delta: Int) {
-        guard let grid = transitionSource.collectionView, let layout = grid.collectionViewLayout as? SquareGridLayout,
-              let coordinator = grid.delegate as? PhotoGridView.Coordinator,
-              let anchor = layout.anchor(at: CGPoint(x: grid.bounds.width / 2, y: grid.bounds.height / 2)) else { return }
-        _ = coordinator.zoom.adjust(around: anchor.indexPath, by: delta)
+    @ViewBuilder private var filteredEmptyState: some View {
+        if filter == .favorites, favorites == .loading {
+            ProgressView("Loading favorites…")
+        } else if filter == .favorites, favorites == .accessDenied {
+            ContentUnavailableView {
+                Label("Allow Photos access to view favorites", systemImage: "heart")
+            } actions: {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+                Button("Clear Filters") { selectFilter(.all) }
+            }
+        } else {
+            ContentUnavailableView {
+                Label("No matching photos", systemImage: "photo.on.rectangle")
+            } actions: {
+                Button("Clear Filters") { selectFilter(.all) }
+            }
+        }
+    }
+
+    private func selectFilter(_ selection: GalleryPhotoFilter) {
+        if selection != filter {
+            filteredColumns = nil
+            filter = selection
+        }
+        showsFilters = false
+    }
+
+    private func density(defaultColumns: Int) -> Binding<Int> {
+        guard filter != .all else { return $zoomColumns }
+        return Binding {
+            filteredColumns ?? SquareGridLayout.initialFilteredColumns(preferred: zoomColumns,
+                defaultColumns: defaultColumns, count: photos.count)
+        } set: { filteredColumns = $0 }
     }
 
     /// 全选 / 取消全选：已全选则清空，否则选中全部。

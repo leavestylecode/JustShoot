@@ -1056,7 +1056,7 @@ final class PhotoGridZoomTests: XCTestCase {
                            "Header must not flash brighter/darker when entering or leaving zoom overlay")
         }
 
-        // 2. Short library warm pinch 5 -> 30 must still seed shortOverviewBackdrop from transferred bands.
+        // A short library leaves the area above its first row clear, even after a warm pinch.
         let shortContainer = try ModelContainer(for: Photo.self, CustomLUT.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
         let shortSuite = "gallery-blur-short-\(UUID())"
@@ -1093,8 +1093,9 @@ final class PhotoGridZoomTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         pinch.phase = .ended; shortCoord.zoom.pinchChanged(pinch)
         try await waitUntil { !shortCoord.zoom.isZooming && shortLayout.columns == 30 }
-        XCTAssertTrue(shortGrid.needsShortOverviewBackdrop)
-        try await waitUntil { shortGrid.subviews.contains { $0 is UIImageView } }
+        XCTAssertGreaterThan(shortGrid.adjustedContentInset.top, 0)
+        XCTAssertFalse(shortGrid.subviews.contains { $0 is UIImageView })
+        capture("short-gallery-after-pinch", in: shortRoot.view)
     }
 
     func testZoomBackdropHidesEmptyLeadingAndTrailingSlotsOnPartialRows() throws {

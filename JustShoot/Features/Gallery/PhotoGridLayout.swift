@@ -14,6 +14,11 @@ final class SquareGridLayout: UICollectionViewLayout {
         return nearestStop(to: columns)
     }
 
+    static func initialFilteredColumns(preferred: Int, defaultColumns: Int, count: Int) -> Int {
+        let columns = preferred > 0 ? nearestStop(to: preferred) : defaultColumns
+        return coversHeader(columns: columns) && count <= columns ? defaultColumns : columns
+    }
+
     static func nearestStop(to columns: Int) -> Int {
         let bounded = columns.clamped(to: columnRange)
         return zoomStops.min { abs($0 - bounded) < abs($1 - bounded) } ?? 3

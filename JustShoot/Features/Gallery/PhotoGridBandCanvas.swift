@@ -145,7 +145,6 @@ private enum PhotoGridBandRenderer {
         let missingAssetIDs: [String]
         let upgradeItems: [Int]
         let upgradeAssetIDs: [String]
-        let firstImage: UIImage?
     }
 
     static let queue: OperationQueue = {
@@ -174,14 +173,14 @@ private enum PhotoGridBandRenderer {
         let rows = metrics.rowRange(forBand: job.band)
         guard !rows.isEmpty else {
             return Output(entry: nil, missingItems: [], missingAssetIDs: [],
-                          upgradeItems: [], upgradeAssetIDs: [], firstImage: nil)
+                          upgradeItems: [], upgradeAssetIDs: [])
         }
         let (topPx, bottomPx) = metrics.pixelBounds(forBand: job.band)
         let widthPx = metrics.pixelWidth
         let heightPx = bottomPx - topPx
         guard widthPx > 0, heightPx > 0 else {
             return Output(entry: nil, missingItems: [], missingAssetIDs: [],
-                          upgradeItems: [], upgradeAssetIDs: [], firstImage: nil)
+                          upgradeItems: [], upgradeAssetIDs: [])
         }
 
         let columns = metrics.columns
@@ -200,7 +199,6 @@ private enum PhotoGridBandRenderer {
         var missingAssetIDs: [String] = []
         var upgradeItems: [Int] = []
         var upgradeAssetIDs: [String] = []
-        var firstImage: UIImage?
 
         for row in rows {
             let localRowOffset = (row - rows.lowerBound) * columns
@@ -208,9 +206,8 @@ private enum PhotoGridBandRenderer {
                 let item = row * columns + col - leading
                 guard item >= 0, item < count else { continue }
                 let slot = localRowOffset + col
-                if let local = resolvedImages[slot] {
+                if resolvedImages[slot] != nil {
                     loadedCount += 1
-                    if firstImage == nil { firstImage = local }
                     if job.hasLocalExact?[slot] ?? true {
                         exactCount += 1
                     } else {
@@ -220,7 +217,6 @@ private enum PhotoGridBandRenderer {
                     if let hit = assetLoader.cachedOverviewThumbnail(id: aid, preferredPixel: bucket) {
                         resolvedImages[slot] = hit.image
                         loadedCount += 1
-                        if firstImage == nil { firstImage = hit.image }
                         if hit.isExactOrLarger {
                             exactCount += 1
                         } else {
@@ -240,7 +236,7 @@ private enum PhotoGridBandRenderer {
         // Avoid allocating a backing buffer for a completely empty transparent zoom band.
         if loadedCount == 0 && job.placeholder == nil && job.selected == nil {
             return Output(entry: nil, missingItems: missingItems, missingAssetIDs: missingAssetIDs,
-                          upgradeItems: upgradeItems, upgradeAssetIDs: upgradeAssetIDs, firstImage: nil)
+                          upgradeItems: upgradeItems, upgradeAssetIDs: upgradeAssetIDs)
         }
 
         let hasEmptySlots = job.validCount < totalSlots
@@ -252,7 +248,7 @@ private enum PhotoGridBandRenderer {
                                   bytesPerRow: widthPx * 4, space: AssetImageLoader.overviewColorSpace,
                                   bitmapInfo: bitmapInfo) else {
             return Output(entry: nil, missingItems: missingItems, missingAssetIDs: missingAssetIDs,
-                          upgradeItems: upgradeItems, upgradeAssetIDs: upgradeAssetIDs, firstImage: firstImage)
+                          upgradeItems: upgradeItems, upgradeAssetIDs: upgradeAssetIDs)
         }
 
         let scale = metrics.effectiveScale
@@ -324,7 +320,7 @@ private enum PhotoGridBandRenderer {
             )
         }
         return Output(entry: entry, missingItems: missingItems, missingAssetIDs: missingAssetIDs,
-                      upgradeItems: upgradeItems, upgradeAssetIDs: upgradeAssetIDs, firstImage: firstImage)
+                      upgradeItems: upgradeItems, upgradeAssetIDs: upgradeAssetIDs)
     }
 
     private static func drawTile(_ image: UIImage, in dest: CGRect, widthPx: Int, heightPx: Int,
@@ -437,7 +433,6 @@ final class PhotoGridBandCanvas: UIView {
     private var queuedOrAttempted: Set<Int> = []
     private var upgradedOrAttempted: Set<Int> = []
 
-    var onFirstImageLoaded: ((UIImage) -> Void)?
     var mountedBandCount: Int { mountedLayers.count }
 
     init(fillsMissingPlaceholders: Bool) {
@@ -642,21 +637,6 @@ final class PhotoGridBandCanvas: UIView {
         return PhotoGridBandTransfer(metrics: metrics, entries: entries)
     }
 
-    func anyLoadedImage() -> UIImage? {
-        for band in visibleBands {
-            if let entry = entries[band], entry.loadedCount > 0 {
-                for item in metrics.itemRange(forBand: band) {
-                    if let tile = thumbnail(at: item) { return tile }
-                }
-                return UIImage(cgImage: entry.image)
-            }
-        }
-        if let entry = entries.values.first(where: { $0.loadedCount > 0 }) {
-            return UIImage(cgImage: entry.image)
-        }
-        return fetchedLegacyImages.values.first
-    }
-
     func thumbnail(at item: Int) -> UIImage? {
         if let legacy = fetchedLegacyImages[item] { return legacy }
         guard let source else { return nil }
@@ -855,10 +835,6 @@ final class PhotoGridBandCanvas: UIView {
         if let existing = entries[band], !needsRefresh(existing, forBand: band) { return existing }
         guard let job = makeRenderJob(forBand: band) else { return nil }
         let output = PhotoGridBandRenderer.render(job)
-        if let first = output.firstImage, let callback = onFirstImageLoaded {
-            onFirstImageLoaded = nil
-            callback(first)
-        }
         if let entry = output.entry { entries[band] = entry }
         return output.entry
     }
@@ -879,10 +855,6 @@ final class PhotoGridBandCanvas: UIView {
                 guard let self, self.inFlightRenders[band]?.generation == generation,
                       self.metrics == job.metrics else { return }
                 self.inFlightRenders[band] = nil
-                if let first = output.firstImage, let callback = self.onFirstImageLoaded {
-                    self.onFirstImageLoaded = nil
-                    callback(first)
-                }
                 if let entry = output.entry {
                     self.entries[band] = entry
                     if let tile = self.mountedLayers[band] {
@@ -1027,11 +999,7 @@ final class PhotoGridBandCanvas: UIView {
                     let image = await AssetImageLoader.shared.overviewThumbnail(id: aid, maxPixel: bucket)
                     guard let self, !Task.isCancelled, self.metrics == activeMetrics else { return }
                     self.inFlightFetches[item] = nil
-                    if let image {
-                        if let callback = self.onFirstImageLoaded {
-                            self.onFirstImageLoaded = nil
-                            callback(image)
-                        }
+                    if image != nil {
                         if self.mountedBands.contains(band) {
                             self.dirtyBands.insert(band)
                             self.scheduleDirtyFlush()
@@ -1048,10 +1016,6 @@ final class PhotoGridBandCanvas: UIView {
                     self.inFlightFetches[item] = nil
                     if let image {
                         self.fetchedLegacyImages[item] = image
-                        if let callback = self.onFirstImageLoaded {
-                            self.onFirstImageLoaded = nil
-                            callback(image)
-                        }
                         if self.mountedBands.contains(band) {
                             self.dirtyBands.insert(band)
                             self.scheduleDirtyFlush()
