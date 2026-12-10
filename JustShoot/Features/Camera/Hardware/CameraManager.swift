@@ -388,12 +388,6 @@ final class CameraManager: NSObject, ObservableObject {
 
     nonisolated private static func probeHDRCaptureSupport() -> Bool? {
         guard let device = discoverBestCaptureDevice() else { return nil }
-        // The native 24 MP size is delivered only through the deferred-photo pipeline.
-        // Look across formats; the camera may currently be configured for Live Photo.
-        if device.formats.contains(where: {
-            $0.supportedMaxPhotoDimensions.contains(where: CameraCapturePolicy.requiresDeferredDelivery)
-        }) { return true }
-
         // ProRAW is reported by a connected photo output. Creating an input before
         // authorization would show a permission prompt just for visiting Settings.
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
@@ -410,8 +404,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     nonisolated private static func supportsHDRCapture(on device: AVCaptureDevice, output: AVCapturePhotoOutput) -> Bool {
         CameraCapturePolicy.supportsHDRCapture(dimensions: device.activeFormat.supportedMaxPhotoDimensions,
-            deferredDeliverySupported: output.isAutoDeferredPhotoDeliverySupported,
-            proRAWSupported: output.isAppleProRAWSupported)
+            deferredDeliverySupported: false, proRAWSupported: output.isAppleProRAWSupported)
     }
 
     deinit {
@@ -937,8 +930,8 @@ final class CameraManager: NSObject, ObservableObject {
         updateLivePhotoBuffer()
     }
 
-    /// Deferred delivery is an output-wide option. Apply changes between captures
-    /// so the output can serve 24 MP stills, direct ProRAW HDR, and Live Photo.
+    /// Reconcile still settings between captures. Native sources must arrive
+    /// directly so the first asset visible in Photos already has the film applied.
     private func reconcilePhotoDelivery() {
         guard isCameraVisible, sessionConfigured, let device = videoCaptureDevice, let graph,
               sessionIntent.withLock({ $0.wantsRunning }) else { return }
@@ -948,18 +941,13 @@ final class CameraManager: NSObject, ObservableObject {
         }
         photoDeliveryReconciliationPending = false
         let mode = photoCaptureModeDesired
-        let authorized = PhotoLibrary.isAuthorized
         let dimensions = device.activeFormat.supportedMaxPhotoDimensions
         let photoOutput = graph.photo
-        let deferredSupported = photoOutput.isAutoDeferredPhotoDeliverySupported
-        let (selected, enabled) = CameraCapturePolicy.photoDelivery(from: dimensions,
-            deferredDeliverySupported: deferredSupported,
-            photosAuthorized: authorized, mode: mode)
+        let selected = CameraCapturePolicy.automaticPhotoDimensions(from: dimensions, allowsDeferredDelivery: false)
         let configured = photoOutput.maxPhotoDimensions
         let dimensionsChanged = selected.map { $0.width != configured.width || $0.height != configured.height } ?? false
-        // Quality and HDR can use the same processed 24 MP output.
-        guard dimensionsChanged || enabled != photoOutput.isAutoDeferredPhotoDeliveryEnabled else {
-            if usesDeferredPhotoDelivery != enabled { usesDeferredPhotoDelivery = enabled }
+        guard dimensionsChanged || photoOutput.isAutoDeferredPhotoDeliveryEnabled else {
+            if usesDeferredPhotoDelivery { usesDeferredPhotoDelivery = false }
             return
         }
         photoDeliveryConfigurationPending = true
@@ -978,9 +966,9 @@ final class CameraManager: NSObject, ObservableObject {
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if self.sessionIntent.withLock({ $0.permitsStart(generation) }) {
-                let switching = trace.span("photo_delivery_apply", "mode=\(mode.rawValue) deferred=\(enabled)")
+                let switching = trace.span("photo_delivery_apply", "mode=\(mode.rawValue) deferred=false")
                 captureSession.beginConfiguration()
-                self.configurePhotoDelivery(output: output, device: device, mode: mode, photosAuthorized: authorized)
+                self.configurePhotoDelivery(output: output, device: device, mode: mode)
                 captureSession.commitConfiguration()
                 switching.end("configured", "live_supported=\(output.isLivePhotoCaptureSupported) live_enabled=\(output.isLivePhotoCaptureEnabled) preview_proxy=\(videoOutput.deliversPreviewSizedOutputBuffers)")
             }
@@ -1169,19 +1157,6 @@ final class CameraManager: NSObject, ObservableObject {
             setReadiness(.failed)
             return
         }
-        // Native 24 MP processing must round-trip through Photos. Request the same
-        // read/write permission already used by saving, before configuring this output.
-        if fillConfiguration == nil, !PhotoLibrary.isAuthorized {
-            let supports24MP = await withCheckedContinuation { continuation in
-                sessionQueue.async {
-                    continuation.resume(returning: device.formats.contains {
-                        $0.supportedMaxPhotoDimensions.contains(where: CameraCapturePolicy.requiresDeferredDelivery)
-                    })
-                }
-            }
-            if supports24MP { try? await PhotoLibrary.ensureAuthorized(trace: trace) }
-        }
-        guard !Task.isCancelled, sessionIntent.withLock({ $0.permitsStart(token) }) else { return }
         let intent = sessionIntent
         // A cold start after cancelling configuration needs a new graph. A fully
         // configured session is retained by the separate background-resume path.
@@ -1228,7 +1203,6 @@ final class CameraManager: NSObject, ObservableObject {
         guard !Task.isCancelled, intent.withLock({ $0.permitsStart(token) }) else { return }
         let audioDesired = livePhotoAudio == .microphone
         let modeDesired = photoCaptureModeDesired
-        let photosAuthorized = PhotoLibrary.isAuthorized
         let queuedAt = Log.now()
         let hardwareCompletedAt = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
 
@@ -1264,8 +1238,7 @@ final class CameraManager: NSObject, ObservableObject {
                     }
 
                     trace.measure("session_format") {
-                        self.applyBestFormatAndModes(on: device, allowsDeferredDelivery: photosAuthorized && modeDesired != .livePhoto,
-                            preferredFormat: fillConfiguration?.video)
+                        self.applyBestFormatAndModes(on: device, preferredFormat: fillConfiguration?.video)
                     }
                     let info = trace.measure("session_focal_info") {
                         DeviceFocalInfo.from(virtualDevice: device, nativeMainOnly: fillConfiguration != nil)
@@ -1298,7 +1271,7 @@ final class CameraManager: NSObject, ObservableObject {
                         }
 
                         // Still-photo dimensions remain independent of preview proxy size.
-                        self.configurePhotoDelivery(output: output, device: device, mode: modeDesired, photosAuthorized: photosAuthorized)
+                        self.configurePhotoDelivery(output: output, device: device, mode: modeDesired)
                     }
 
                     photoSetup.end()
@@ -1327,7 +1300,7 @@ final class CameraManager: NSObject, ObservableObject {
                     }
                     previewSetup.end()
                     if output.isAppleProRAWSupported { output.isAppleProRAWEnabled = true }
-                    self.configurePhotoDelivery(output: output, device: device, mode: modeDesired, photosAuthorized: photosAuthorized)
+                    self.configurePhotoDelivery(output: output, device: device, mode: modeDesired)
                     // Register optional controls with a stopped graph. Adding the
                     // first control to a running session can interrupt frame delivery.
                     if let info, captureSession.inputs.contains(where: { $0 === videoInput }),
@@ -1650,9 +1623,8 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// Rank compatible formats by the still size available in the starting mode.
-    /// Look at the other mode next to keep both modes on the same format when possible.
-    nonisolated private func applyBestFormatAndModes(on device: AVCaptureDevice, allowsDeferredDelivery: Bool,
+    /// Rank compatible formats by the largest still size available for direct delivery.
+    nonisolated private func applyBestFormatAndModes(on device: AVCaptureDevice,
                                                      preferredFormat: AVCaptureDevice.Format? = nil) {
         let candidates = preferredFormat.map { [$0] } ?? device.formats.filter { fmt in
             let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
@@ -1662,10 +1634,9 @@ final class CameraManager: NSObject, ObservableObject {
             return abs(aspect - 4.0 / 3.0) < 0.02 && supports30
         }
 
-        func score(_ format: AVCaptureDevice.Format) -> (Int64, Int64) {
-            let dimensions = format.supportedMaxPhotoDimensions
-            return (CameraCapturePolicy.automaticPhotoFormatScore(from: dimensions, allowsDeferredDelivery: allowsDeferredDelivery),
-                CameraCapturePolicy.automaticPhotoFormatScore(from: dimensions, allowsDeferredDelivery: !allowsDeferredDelivery))
+        func score(_ format: AVCaptureDevice.Format) -> Int64 {
+            CameraCapturePolicy.automaticPhotoFormatScore(from: format.supportedMaxPhotoDimensions,
+                allowsDeferredDelivery: false)
         }
         let bestFormat = candidates.max { lhs, rhs in
             let lp = score(lhs), rp = score(rhs)
@@ -1735,12 +1706,10 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     nonisolated private func configurePhotoDelivery(output: AVCapturePhotoOutput, device: AVCaptureDevice,
-                                                   mode: PhotoCaptureMode, photosAuthorized: Bool) {
+                                                   mode: PhotoCaptureMode) {
         let supported = device.activeFormat.supportedMaxPhotoDimensions
-        let (selected, deferred) = CameraCapturePolicy.photoDelivery(from: supported,
-            deferredDeliverySupported: output.isAutoDeferredPhotoDeliverySupported,
-            photosAuthorized: photosAuthorized, mode: mode)
-        if output.isAutoDeferredPhotoDeliveryEnabled != deferred { output.isAutoDeferredPhotoDeliveryEnabled = deferred }
+        let selected = CameraCapturePolicy.automaticPhotoDimensions(from: supported, allowsDeferredDelivery: false)
+        if output.isAutoDeferredPhotoDeliveryEnabled { output.isAutoDeferredPhotoDeliveryEnabled = false }
         if let selected, selected.width != output.maxPhotoDimensions.width
             || selected.height != output.maxPhotoDimensions.height {
             output.maxPhotoDimensions = selected
@@ -1748,7 +1717,7 @@ final class CameraManager: NSObject, ObservableObject {
         let supportedText = supported.map { "\($0.width)x\($0.height)" }.joined(separator: ",")
         let selectedText = selected.map { "\($0.width)x\($0.height)" } ?? "none"
         let reason = selected == nil ? "no_supported_4_3_dimensions" : "largest_supported"
-        diagnostics.event("photo_dimensions_selected", "supported=[\(supportedText)] selected=\(selectedText) deferred=\(deferred) mode=\(mode.rawValue) reason=\(reason)")
+        diagnostics.event("photo_dimensions_selected", "supported=[\(supportedText)] selected=\(selectedText) deferred=false mode=\(mode.rawValue) reason=\(reason)")
     }
 
     /// A preview-only stabilization transform can move/crop the viewfinder without

@@ -25,6 +25,7 @@ final class PhotoCapturePlanTests: XCTestCase {
             XCTAssertEqual(plan.inputSpace, source.inputSpace)
             XCTAssertFalse(plan.capturesRAW)
             XCTAssertTrue(plan.accepts(rawRecipe: nil))
+            XCTAssertTrue(plan.savesRenderedOriginal)
             XCTAssertEqual(source.captureRenderProfile.effectiveChromatic.responseGain(sceneCCT: 3_200), .one)
         }
     }
@@ -34,6 +35,7 @@ final class PhotoCapturePlanTests: XCTestCase {
         XCTAssertTrue(plan.capturesLivePhoto)
         XCTAssertFalse(plan.capturesRAW)
         XCTAssertEqual(plan.inputSpace, .displaySRGB)
+        XCTAssertTrue(plan.savesRenderedOriginal)
         XCTAssertEqual(try JSONDecoder().decode(PhotoCapturePlan.self, from: JSONEncoder().encode(plan)), plan)
     }
 
@@ -42,6 +44,7 @@ final class PhotoCapturePlanTests: XCTestCase {
         let raw = RawCaptureRecipe(unifiedLUT: cube)
         let previous = PhotoCapturePlan(version: 2, format: .appleProRAW, inputSpace: .displaySRGB, approximateLook: false)
         XCTAssertTrue(previous.accepts(rawRecipe: raw))
+        XCTAssertFalse(previous.savesRenderedOriginal)
         XCTAssertFalse(PhotoCapturePlan.resolve(mode: .quality).accepts(rawRecipe: raw))
         XCTAssertTrue(PhotoCapturePlan(version: 1, format: .appleProRAW,
             inputSpace: .sceneLinearRec2020, approximateLook: false).isValid)

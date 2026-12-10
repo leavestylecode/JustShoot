@@ -14,6 +14,47 @@ import SwiftData
 final class PhotoDisplayRoundTripTests: XCTestCase {
 
     @MainActor
+    func testFirstPhotosOriginalAlreadyContainsTheCapturedFilm() async throws {
+        try ensurePhotoLibraryAuthorized()
+        let context = CIContext()
+        let image = CIImage(color: CIColor(red: 0.85, green: 0.2, blue: 0.12))
+            .cropped(to: CGRect(x: 0, y: 0, width: 96, height: 72))
+        let source = try XCTUnwrap(context.jpegRepresentation(of: image, colorSpace: FilmImagePipeline.colorSpace))
+        let film = FilmSource.preset(.kodakTriX400)
+        let lut = try FilmProcessor.shared.loadLUT(source: film)
+        let recipe = CaptureRecipe(id: UUID(), captureDate: Date(), filterName: film.id, displayLabel: nil,
+            focalLength: 24, outputQuality: nil, profile: film.captureRenderProfile, grainSeed: 1, location: nil,
+            lutDimension: lut.dimension, chromaticSceneCCT: nil, photoDisplayTime: nil,
+            plan: .resolve(mode: .quality), filmResource: try await PhotoFilmResources.shared.retain(film))
+        let journal = CaptureJournal(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: journal.root) }
+        let container = try ModelContainer(for: Photo.self, CustomLUT.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let pipeline = CapturePipeline(journal: journal)
+        await pipeline.configure(container: container)
+        let reserved = await pipeline.reserve(lutBytes: lut.data.count, id: recipe.id)
+        XCTAssertEqual(reserved, recipe.id)
+        pipeline.enqueue(CaptureResult(imageData: source, livePhotoMovieURL: nil,
+            photoDisplayTime: .invalid, requestedLive: false), recipe: recipe, lut: lut)
+
+        let deadline = ContinuousClock.now + .seconds(10)
+        while pipeline.lastCompletion == nil && pipeline.lastError == nil && .now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let photo = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<Photo>()).first, pipeline.lastError ?? "")
+        let assetID = try XCTUnwrap(photo.assetLocalIdentifier)
+        deletePhotoFixtureAfterTest(assetID)
+        let asset = try XCTUnwrap(AssetImageLoader.shared.asset(id: assetID))
+        XCTAssertFalse(PHAssetResource.assetResources(for: asset).contains { $0.type == .adjustmentData })
+        let original = await AssetImageLoader.shared.imageData(id: assetID, original: true)
+        let saved = try XCTUnwrap(CIImage(data: XCTUnwrap(original)))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        context.render(saved, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 48, y: 36, width: 1, height: 1),
+            format: .RGBA8, colorSpace: FilmImagePipeline.colorSpace)
+        XCTAssertLessThan(abs(Int(pixel[0]) - Int(pixel[1])), 10, "The original Photos resource must already be monochrome")
+    }
+
+    @MainActor
     func testNumberedCapturesWithTheSameFilenameRetryByAssetIdentifier() async throws {
         try ensurePhotoLibraryAuthorized()
         let data = try Self.syntheticCapture(width: 64, height: 48)

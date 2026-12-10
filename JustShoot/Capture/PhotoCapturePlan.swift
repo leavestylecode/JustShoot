@@ -38,8 +38,9 @@ struct PhotoCapturePlan: Codable, Equatable, Sendable {
     var capturesRAW: Bool { format == .appleProRAW || format == .hdrProRAW }
     var capturesLivePhoto: Bool { format == .livePhoto }
     var capturesHDR: Bool { format == .hdrProRAW || format == .processedHDR }
+    var savesRenderedOriginal: Bool { version == 3 }
     var isValid: Bool {
-        (version == 2 && inputSpace == .displaySRGB && !approximateLook)
+        ((version == 2 || version == 3) && inputSpace == .displaySRGB && !approximateLook)
             || (version == 1 && !capturesHDR && (capturesRAW || inputSpace == .displaySRGB)
                 && (!approximateLook || inputSpace == .displaySRGB))
     }
@@ -59,7 +60,7 @@ struct PhotoCapturePlan: Codable, Equatable, Sendable {
         case .hdr: .processed
         }
         // HDR also grades an SDR base with the same display-referred look.
-        return Self(version: 2, format: format, inputSpace: .displaySRGB, approximateLook: false)
+        return Self(version: deferredDelivery ? 2 : 3, format: format, inputSpace: .displaySRGB, approximateLook: false)
     }
 }
 

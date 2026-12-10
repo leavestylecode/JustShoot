@@ -64,13 +64,15 @@ final class CaptureLivePhotoRoundTripTests: XCTestCase {
         let pipeline = CapturePipeline(journal: journal)
         await pipeline.configure(container: container)
         let lut = try CubeLUT.parse("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1")
+        let film = FilmSource.preset(.fujiC200)
+        let resource = try await PhotoFilmResources.shared.retain(film)
         let captureID = UUID()
         let date = Date()
         let displayTime = CMTime(value: 3, timescale: 30)
         let recipe = CaptureRecipe(id: captureID, captureDate: date, filterName: "live-round-trip", displayLabel: nil,
             focalLength: 24, outputQuality: nil, profile: FilmSource.preset(.fujiC200).captureRenderProfile,
             grainSeed: 1, location: nil, lutDimension: lut.dimension, chromaticSceneCCT: nil,
-            photoDisplayTime: displayTime.seconds, plan: .resolve(mode: .livePhoto))
+            photoDisplayTime: displayTime.seconds, plan: .resolve(mode: .livePhoto), filmResource: resource)
         let sourceMovie = FileManager.default.temporaryDirectory.appendingPathComponent("\(captureID).mov")
         defer { try? FileManager.default.removeItem(at: sourceMovie) }
         try await CapturePipelineTests.makeVideo(at: sourceMovie)
@@ -99,6 +101,8 @@ final class CaptureLivePhotoRoundTripTests: XCTestCase {
         let resources = PHAssetResource.assetResources(for: asset)
         XCTAssertEqual(resources.filter { $0.type == .photo }.count, 1)
         XCTAssertEqual(resources.filter { $0.type == .pairedVideo }.count, 1)
+        XCTAssertFalse(resources.contains { [.adjustmentData, .fullSizePhoto, .fullSizePairedVideo].contains($0.type) },
+            "The first Photos resources must already contain the film on both parts of the pair")
         let live = await AssetImageLoader.shared.livePhoto(id: assetID, targetSize: CGSize(width: 320, height: 240))
         XCTAssertNotNil(live, "The saved pair must load through the detail view's playback path")
         XCTAssertEqual(PhotoLibrary.stillFilename(id: assetID), "OOO_0001.HEIC")

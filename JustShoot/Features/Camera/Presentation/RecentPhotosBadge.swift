@@ -123,8 +123,6 @@ struct RecentPhotosBadge: View {
                         .frame(width: badgeSize, height: badgeSize)
                         .clipped()
                         .contentTransition(.opacity)
-                        .saturation(isDeveloping ? 0.82 : 1)
-                        .contrast(isDeveloping ? 0.92 : 1)
                         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: isDeveloping)
                         .id(thumbnailID)
@@ -143,6 +141,17 @@ struct RecentPhotosBadge: View {
             .rotationEffect(controlRotationAngle)
             .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: orientation)
             .frame(width: badgeSize, height: badgeSize)
+            .overlay(alignment: .bottomTrailing) {
+                if isDeveloping {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white)
+                        .padding(3)
+                        .background(.black.opacity(0.65), in: .circle)
+                        .padding(3)
+                        .accessibilityHidden(true)
+                }
+            }
             .anchorPreference(key: ShutterAnchors.self, value: .bounds) { [.recentPhoto: $0] }
         }
         .buttonStyle(ThumbnailButtonStyle())

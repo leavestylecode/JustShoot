@@ -97,7 +97,8 @@ struct CaptureJob: Codable, Sendable {
     var assetIdentifier: String?
     var deferredPhoto: DeferredPhotoState?
 
-    var hasEditableMovie: Bool { recipe.filmResource != nil && hasSourceMovie && recoveredIncompleteCapture != true }
+    var keepsCameraOriginalInPhotos: Bool { recipe.filmResource != nil && recipe.plan?.savesRenderedOriginal != true }
+    var hasEditableMovie: Bool { keepsCameraOriginalInPhotos && hasSourceMovie && recoveredIncompleteCapture != true }
     var id: UUID { recipe.id }
 }
 
@@ -261,7 +262,7 @@ struct CaptureJournal: Sendable {
                 : ["original.image", "lut.bin"] + (job.recipe.requiresRawLUT ? ["raw-lut.bin"] : [])
                     + (job.recipe.materialSHA256 != nil ? ["material.bin"] : [])
                     + (job.hasSourceMovie ? ["source.mov"] : [])
-            let originals = job.rendered && job.assetIdentifier == nil && job.recipe.filmResource != nil
+            let originals = job.rendered && job.assetIdentifier == nil && job.keepsCameraOriginalInPhotos
                 ? ["original.image"] + (job.hasEditableMovie ? ["source.mov", "lut.bin"] + (job.recipe.materialSHA256 == nil ? [] : ["material.bin"]) : [])
                 : []
             guard (required + originals).allSatisfy({ fm.fileExists(atPath: directory.appendingPathComponent($0).path) }) else {

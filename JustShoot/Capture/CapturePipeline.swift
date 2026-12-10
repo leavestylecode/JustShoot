@@ -874,7 +874,7 @@ private actor CaptureWorker {
             let saving = trace.span("photos_save")
             do {
                 try checkPending(job.id)
-                let keepsOriginal = recipe.filmResource != nil
+                let keepsOriginal = job.keepsCameraOriginalInPhotos
                 let source = keepsOriginal ? try Data(contentsOf: journal.file("original.image", for: job.id), options: .mappedIfSafe) : image
                 let pairedVideo = job.hasEditableMovie ? journal.file("source.mov", for: job.id)
                     : (job.hasRenderedMovie ? journal.file("rendered.mov", for: job.id) : nil)
@@ -967,7 +967,7 @@ private actor CaptureWorker {
         }
         var contentID: String?
         var stillSeed = recipe.grainSeed
-        if job.hasSourceMovie && recipe.filmResource != nil {
+        if job.hasSourceMovie && job.keepsCameraOriginalInPhotos {
             if job.recoveredIncompleteCapture == true,
                try await LivePhotoProcessor.isReadableSource(at: journal.file("source.mov", for: job.id)) {
                 job.recoveredIncompleteCapture = nil

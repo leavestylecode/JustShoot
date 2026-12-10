@@ -468,7 +468,9 @@ struct PhotoDetailView: View {
 
     private var detailHeader: some View {
         ZStack {
-            photoDate.frame(minWidth: 132, minHeight: 36).padding(.horizontal, 10).cameraControlSurface()
+            if currentPhoto != nil || (currentPending != nil && retryCapture != nil) {
+                photoDate.frame(minWidth: 132, minHeight: 36).padding(.horizontal, 10).cameraControlSurface()
+            }
             HStack {
                 detailBackButton
                 Spacer()
@@ -542,6 +544,14 @@ struct PhotoDetailView: View {
                         id: item.id, revision: revision)
                 }
                 .ignoresSafeArea()
+            }
+            if currentPending != nil, retryCapture == nil {
+                ProgressView()
+                    .tint(.white)
+                    .padding(12)
+                    .background(.black.opacity(0.65), in: .circle)
+                    .accessibilityLabel("Saving…")
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -659,7 +669,9 @@ struct PhotoDetailView: View {
     }()
 
     @ViewBuilder private var photoDate: some View {
-        if let date = currentPhoto?.timestamp ?? currentPending?.captureDate {
+        if currentPending != nil, retryCapture != nil {
+            Text("Saving paused").font(.footnote.weight(.semibold))
+        } else if let date = currentPhoto?.timestamp {
             VStack(spacing: 0) {
                 Text(verbatim: Self.dateFormatter.string(from: date))
                     .font(.subheadline.weight(.semibold))
