@@ -106,3 +106,54 @@ struct IPhoneCameraCaptureBar<RecentPhoto: View, Shutter: View, FilmPicker: View
         .padding(.bottom, 10)
     }
 }
+
+struct CameraWorkspaceGeometry {
+    enum Posture { case expanded, book, tabletop }
+
+    let posture: Posture
+    let stage: CGRect
+    let controls: CGRect
+    let photoReview: CGRect?
+
+    init(size: CGSize, fold: DisplayDivision?) {
+        let canvas = CGRect(origin: .zero, size: size)
+        if let fold {
+            controls = fold.second
+            if fold.first.maxY <= fold.second.minY {
+                posture = .tabletop
+                stage = fold.first
+                photoReview = nil
+            } else {
+                posture = .book
+                stage = fold.second
+                photoReview = fold.first
+            }
+        } else {
+            posture = .expanded
+            stage = canvas
+            controls = canvas
+            photoReview = nil
+        }
+    }
+
+    var captureDeck: CGRect {
+        let height: CGFloat = 140
+        return CGRect(x: controls.minX, y: controls.maxY - height, width: controls.width, height: height)
+    }
+
+    func preview(aspect: CGFloat) -> CGRect {
+        let area: CGRect
+        if posture == .tabletop {
+            area = stage.insetBy(dx: 10, dy: 4)
+        } else {
+            area = CGRect(x: stage.minX + 10, y: stage.minY, width: stage.width - 20,
+                height: captureDeck.minY - stage.minY)
+        }
+        return CameraFraming.centeredCrop(in: area, aspect: posture == .tabletop ? 1 / CameraFraming.portraitAspect : aspect)
+    }
+
+    func picker(height: CGFloat) -> CGRect {
+        let width = min(PageLayout.cameraControlsWidth, max(0, controls.width - 24))
+        return CGRect(x: controls.midX - width / 2, y: captureDeck.minY - height - 4, width: width, height: height)
+    }
+}

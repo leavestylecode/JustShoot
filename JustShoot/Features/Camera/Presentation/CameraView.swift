@@ -19,7 +19,8 @@ struct CameraView: View {
     @StateObject private var cameraManager = CameraManager()
 
     var body: some View {
-        ActiveCameraView(source: source, filmSettings: filmSettings, manager: cameraManager)
+        ActiveCameraView(source: source, filmSettings: filmSettings, manager: cameraManager,
+            workspaceScheme: cameraAppearance.scheme ?? .dark)
             .cameraButtonOnlyNavigation(showsToolbar: usesSystemToolbar, onInterfaceOrientation: cameraManager.updatePreviewInterfaceOrientation)
             .cameraDestinationSafeArea()
             .modifier(CameraColorScheme(scheme: cameraAppearance.scheme ?? appColorScheme))
@@ -29,8 +30,8 @@ struct CameraView: View {
 }
 
 private struct ActiveCameraView: View {
-    @Environment(\.usesAdaptivePhoneToolbar) private var usesSystemToolbar
     /// 当前胶片源；预览 LUT 与胶片封面随选择更新，最近照片独立于胶片选择。
+    @Environment(\.usesAdaptivePhoneToolbar) private var usesSystemToolbar
     @State private var source: FilmSource
     @ObservedObject private var filmSettings: FilmPageSettings
     @AppStorage("photoCaptureMode") private var savedCaptureMode = PhotoCaptureMode.quality
@@ -44,6 +45,7 @@ private struct ActiveCameraView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var sizeClass
     @ObservedObject private var cameraManager: CameraManager
+    let workspaceScheme: ColorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ShutterFeedbackPreferences.animationKey) private var shutterAnimationEnabled = ShutterFeedbackPreferences.animationEnabledByDefault
     @AppStorage(ShutterFeedbackPreferences.soundKey) private var shutterSound = ShutterSoundMode.automatic
@@ -82,7 +84,7 @@ private struct ActiveCameraView: View {
     @State private var gestureOrientation: UIDeviceOrientation = .portrait
     @GestureState private var previewGestureActive = false
 
-    init(source: FilmSource, filmSettings: FilmPageSettings?, manager: CameraManager) {
+    init(source: FilmSource, filmSettings: FilmPageSettings?, manager: CameraManager, workspaceScheme: ColorScheme) {
         _source = State(initialValue: source.selectableSource ?? .preset(.kodakPortra400))
         _filmSettings = ObservedObject(wrappedValue: filmSettings ?? .shared)
         _cameraManager = ObservedObject(wrappedValue: manager)
@@ -90,6 +92,7 @@ private struct ActiveCameraView: View {
             let timeZone = TimeZone.current
             Task(priority: .utility) { await ShootingActivityStore.shared.recordShutter(at: date, timeZone: timeZone) }
         })
+        self.workspaceScheme = workspaceScheme
     }
 
     var body: some View {
@@ -97,39 +100,8 @@ private struct ActiveCameraView: View {
         let lookKey = ColorTemperatureLUT.cacheKey(baseKey: baseKey, adjustment: whiteBalanceCompensation.adjustment)
         let preparationID = previewLUTPreparationID(baseKey: baseKey)
         let presentationKey = preparedLUT?.key == lookKey ? lookKey : nil
-        Group {
-            if usesSystemToolbar {
-                cameraContent
-            } else if isIPad {
-                cameraContent.overlay { iPadBackButton }
-            } else {
-                IPhoneCameraPage(showsPicker: showFilmPicker, reduceMotion: reduceMotion) {
-                    Group {
-                        if showsPermissionControls {
-                            permissionControls
-                            Spacer(minLength: 0)
-                        }
-                        if LivePhotoEncoderConfiguration.isSupported { livePhotoControl(compact: true) }
-                        flashControl(compact: true)
-                    }
-                    .disabled(!isCaptureInterfaceReady)
-                    .animation(.easeOut(duration: 0.18), value: permissionControlCount)
-                } content: {
-                    cameraContent
-                }
-            }
-        }
-        .toolbar {
-            if usesSystemToolbar {
-                ToolbarItem(placement: .cancellationAction) { CameraBackButton(inToolbar: true) }
-                if cameraManager.entryPreparation.failure == nil {
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        permissionButtons.disabled(!isCaptureInterfaceReady)
-                        if LivePhotoEncoderConfiguration.isSupported { livePhotoControl(compact: true) }
-                        flashControl(compact: true)
-                    }
-                }
-            }
+        GeometryReader { geometry in
+            cameraContent(in: geometry)
         }
         .onAppear {
             Diagnostics.start()
@@ -142,7 +114,7 @@ private struct ActiveCameraView: View {
             cameraManager.updateEntryLUT(expectedKey: previewLUTKey, preparedKey: preparedLUT?.key)
             cameraManager.setShutterSound(shutterSound)
             cameraManager.setPhotoCaptureMode(captureMode)
-            cameraManager.requestCameraPermission()
+            if !screenshotPreview { cameraManager.requestCameraPermission() }
         }
         .task(id: source.id) {
             UserDefaults.standard.set(source.id, forKey: CameraLaunchRequest.lastFilmKey)
@@ -189,22 +161,6 @@ private struct ActiveCameraView: View {
         }
         .onChange(of: capturePipeline.isPrepared) { _, ready in
             cameraManager.updateEntryPipelineReady(ready)
-        }
-        .task(id: pickerCoverPresets) {
-            let presets = pickerCoverPresets
-            guard !presets.isEmpty else { return }
-            preparedPickerCovers = preparedPickerCovers.filter { presets.contains($0.key) }
-            let missing = presets.filter { preparedPickerCovers[$0] == nil }
-            guard !missing.isEmpty else { return }
-            do {
-                let covers = try await FilmSourcePickerStrip.preloadCovers(presets: missing, displayScale: displayScale)
-                try Task.checkCancellation()
-                preparedPickerCovers.merge(covers) { _, new in new }
-            } catch is CancellationError {
-                return
-            } catch {
-                cameraManager.diagnostics.event("camera_picker_covers_failed", Diagnostics.errorFields(error))
-            }
         }
         .task(id: preparationID) {
             await preparePreviewLUTs(id: preparationID)
@@ -262,48 +218,100 @@ private struct ActiveCameraView: View {
         }
     }
 
-    private var cameraContent: some View {
-        ZStack {
-            cameraBackground.ignoresSafeArea()
-
-            Group {
-                if isIPad {
-                    iPadCameraContent
-                } else {
-                    iPhoneCameraContent
+    private func cameraContent(in geometry: GeometryProxy) -> some View {
+        let division = geometry.displayDivision
+        let size = geometry.size
+        let usesOverlay = sizeClass == .regular && size.width >= 600 && size.height >= 500
+        let usesDuoInnerDisplay = UIDevice.current.userInterfaceIdiom == .phone && (division != nil || usesOverlay)
+        let workspace = usesDuoInnerDisplay ? CameraWorkspaceGeometry(size: size, fold: division) : nil
+        let isTabletop = workspace?.posture == .tabletop
+        let presets = pickerCoverPresets(isVisible: showFilmPicker || isTabletop)
+        let usesSideControls = size.width > size.height && !usesOverlay
+        let usesStack = workspace == nil && !usesOverlay && !usesSideControls
+        return ZStack {
+            (workspace == nil ? cameraBackground : workspaceBackground).ignoresSafeArea()
+            if let workspace {
+                cameraWorkspace(workspace)
+            } else if usesOverlay {
+                wideCameraContent
+                    .overlay { wideBackButton }
+            } else if usesSideControls {
+                let controlWidth = min(230, size.width * 0.36)
+                if let columns = DisplayDivision.columns(in: size, trailingWidth: controlWidth, gap: 8) {
+                    splitCameraContent(in: columns)
+                }
+            } else if usesSystemToolbar {
+                phoneCaptureContent
+            } else {
+                IPhoneCameraPage(showsPicker: showFilmPicker, reduceMotion: reduceMotion) {
+                    cameraTools
+                } content: {
+                    phoneCaptureContent
                 }
             }
-            .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
-            .allowsHitTesting(isCaptureInterfaceReady && !coordinator.isShutterBusy)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .softScrollEdges()
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !isIPad {
-                IPhoneCameraCaptureBar {
-                    recentPhotosControl
-                } shutter: {
-                    shutterControl
-                } filmPicker: {
-                    filmPickerControl
+        .toolbar {
+            if usesSystemToolbar {
+                ToolbarItem(placement: .cancellationAction) { CameraBackButton(inToolbar: true) }
+                if screenshotPreview || cameraManager.entryPreparation.failure == nil {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        permissionButtons.disabled(!isCaptureInterfaceReady)
+                        if LivePhotoEncoderConfiguration.isSupported { livePhotoControl(compact: true) }
+                        flashControl(compact: true)
+                    }
                 }
-                .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
-                .opacity(isCaptureInterfaceReady ? 1 : 0.42)
-                .animation(.easeOut(duration: 0.2), value: isCaptureInterfaceReady)
             }
         }
-        .modifier(shutterTransition(corner: 12, isActive: !isIPad))
-        .accessibilityHidden(cameraManager.entryPreparation.failure != nil)
+        .onChange(of: usesDuoInnerDisplay, initial: true) { _, usesInner in
+            cameraManager.usesDuoInnerDisplay = usesInner
+        }
+        .onChange(of: isTabletop, initial: true) { _, isTabletop in
+            cameraManager.usesLandscapeViewfinder = isTabletop
+        }
+        .task(id: presets) {
+            await preparePickerCovers(presets)
+        }
+        .modifier(shutterTransition(corner: 12, isActive: usesStack))
+        .accessibilityHidden(!screenshotPreview && cameraManager.entryPreparation.failure != nil)
         .overlay {
-            if let failure = cameraManager.entryPreparation.failure {
-                cameraPreparationError(failure).ignoresSafeArea().transition(.opacity)
+            if !screenshotPreview, let failure = cameraManager.entryPreparation.failure {
+                cameraPreparationError(failure)
+                    .overlay(alignment: .topLeading) {
+                        if !usesSystemToolbar { CameraBackButton().padding(16) }
+                    }
+                    .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.18), value: cameraManager.entryPreparation.failure)
     }
 
+    private var phoneCaptureContent: some View {
+        iPhoneCameraContent
+            .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+            .safeAreaInset(edge: .bottom, spacing: 0) { captureBar }
+    }
+
+    // A solid viewfinder makes the layout visible on simulators without a camera.
+    private static let screenshotPreview: Bool = {
+        #if DEBUG && targetEnvironment(simulator)
+        ProcessInfo.processInfo.arguments.contains("--duo-layout-screenshot")
+        #else
+        false
+        #endif
+    }()
+
+    private var screenshotPreview: Bool { Self.screenshotPreview }
+
+    private var screenshotFocalInfo: DeviceFocalInfo {
+        guard screenshotPreview else { return cameraManager.focalInfo }
+        return DeviceFocalInfo(options: [13, 24, 35, 48, 75, 100].map { FocalLengthOption($0) },
+            constituents: [], primaryNativeMm: 24)
+    }
+
     private var isCaptureInterfaceReady: Bool {
-        cameraManager.entryPreparation.isPreviewRevealed && cameraManager.readiness == .ready
+        if screenshotPreview { return true }
+        return cameraManager.entryPreparation.isPreviewRevealed && cameraManager.readiness == .ready
     }
 
     private var shutterImage: UIImage? {
@@ -324,41 +332,235 @@ private struct ActiveCameraView: View {
             })
     }
 
-    private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var cameraBackground: Color { cameraColorScheme == .light ? .white : .black }
-    private var controlAccent: Color { CameraPalette.accent(for: cameraColorScheme) }
+    private var workspaceBackground: Color { Color(white: workspaceScheme == .light ? 0.96 : 0.035) }
+
+    private var cameraTools: some View {
+        Group {
+            if showsPermissionControls { permissionControls }
+            if LivePhotoEncoderConfiguration.isSupported { livePhotoControl(compact: true) }
+            flashControl(compact: true)
+        }
+        .disabled(!isCaptureInterfaceReady)
+        .animation(.easeOut(duration: 0.18), value: permissionControlCount)
+    }
+
+    private var captureBar: some View {
+        captureBar(showsRecentPhoto: true, showsFilmButton: true)
+    }
+
+    private func captureBar(showsRecentPhoto: Bool, showsFilmButton: Bool) -> some View {
+        let sideSize: CGFloat = sizeClass == .regular ? 56 : 46
+        return IPhoneCameraCaptureBar {
+            if showsRecentPhoto {
+                recentPhotosControl
+            } else {
+                Color.clear.frame(width: sideSize, height: 1)
+            }
+        } shutter: {
+            shutterControl
+        } filmPicker: {
+            if showsFilmButton {
+                filmPickerControl
+            } else {
+                Color.clear.frame(width: sideSize, height: 1)
+            }
+        }
+        .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+        .opacity(isCaptureInterfaceReady ? 1 : 0.42)
+        .animation(.easeOut(duration: 0.2), value: isCaptureInterfaceReady)
+    }
+
+    private func cameraWorkspace(_ workspace: CameraWorkspaceGeometry) -> some View {
+        let controls = workspace.controls
+        let isTabletop = workspace.posture == .tabletop
+        let preview = workspace.preview(aspect: cameraManager.previewAspectRatio)
+        let captureEnabled = isCaptureInterfaceReady && !coordinator.isShutterBusy
+        let pickerStyle = CameraPickerStyle.iPadOverlay
+        let pickerFrame = workspace.picker(height: 2 * pickerStyle.rowHeight(for: sizeClass) + 12)
+        let showsOverlayPicker = showFilmPicker && !isTabletop
+        let pickerObstruction = showsOverlayPicker
+            ? pickerFrame.offsetBy(dx: -preview.minX, dy: -preview.minY) : nil
+
+        return ZStack {
+            viewfinder(obscuredBy: pickerObstruction, cornerRadius: 6, exposureAlignment: .top,
+                aspect: isTabletop ? 1 / CameraFraming.portraitAspect : nil, showsControls: !isTabletop)
+                .frame(width: preview.width, height: preview.height)
+                .position(x: preview.midX, y: preview.midY)
+                .allowsHitTesting(captureEnabled)
+
+            if isTabletop {
+                VStack(spacing: 0) {
+                    tabletopAdjustments
+                    Spacer(minLength: 0)
+                    workspaceCaptureDeck(showsRecentPhoto: true, showsFilmButton: false)
+                    Spacer(minLength: 0)
+                    workspaceLooks(style: pickerStyle)
+                        .frame(maxWidth: PageLayout.cameraControlsWidth)
+                        .padding(.bottom, 8)
+                }
+                .frame(width: controls.width, height: controls.height)
+                .position(x: controls.midX, y: controls.midY)
+            } else {
+                if let review = workspace.photoReview {
+                    recentPhotosControl(pageSize: review.insetBy(dx: 16, dy: 16).size)
+                        .frame(width: review.width, height: review.height)
+                        .background(.primary.opacity(0.035))
+                        .position(x: review.midX, y: review.midY)
+                }
+
+                workspaceCaptureDeck(showsRecentPhoto: workspace.photoReview == nil, showsFilmButton: true)
+                    .frame(width: workspace.captureDeck.width, height: workspace.captureDeck.height)
+                    .position(x: workspace.captureDeck.midX, y: workspace.captureDeck.midY)
+
+                if showsOverlayPicker {
+                    workspaceLooks(style: pickerStyle)
+                        .frame(width: pickerFrame.width, height: pickerFrame.height)
+                        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+                        .clipShape(.rect(cornerRadius: 16))
+                        .position(x: pickerFrame.midX, y: pickerFrame.midY)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showsOverlayPicker)
+        .modifier(shutterTransition(corner: 6))
+        .environment(\.colorScheme, workspaceScheme)
+    }
+
+    private var tabletopAdjustments: some View {
+        let exposureBounds = cameraManager.exposureRange.bounds
+        return HStack(alignment: .top, spacing: 24) {
+            VStack(spacing: 0) {
+                exposureControl
+                if exposureBounds.lowerBound < exposureBounds.upperBound {
+                    Slider(value: Binding(get: { cameraManager.exposureBias }, set: cameraManager.setExposureBias),
+                        in: exposureBounds) {
+                        Text("Exposure compensation")
+                    }
+                    .accessibilityIdentifier("camera.exposure_slider")
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            VStack(spacing: 0) {
+                temperatureControl
+                Slider(value: Binding(get: { whiteBalanceCompensation.temperature }, set: {
+                    whiteBalanceCompensation.setTemperature($0)
+                }), in: CameraWhiteBalanceCompensation.range, step: CameraWhiteBalanceCompensation.step) {
+                    Text("Color temperature compensation")
+                }
+                .accessibilityIdentifier("camera.temperature_slider")
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .tint(CameraPalette.accent(for: workspaceScheme))
+        .padding(.horizontal, 16)
+        .frame(maxWidth: 480)
+        .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+    }
+
+    private func workspaceCaptureDeck(showsRecentPhoto: Bool, showsFilmButton: Bool) -> some View {
+        VStack(spacing: 0) {
+            focalLengthControl()
+                .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+            captureBar(showsRecentPhoto: showsRecentPhoto, showsFilmButton: showsFilmButton)
+        }
+        .frame(maxWidth: 420)
+    }
+
+    private func workspaceLooks(style: CameraPickerStyle) -> some View {
+        VStack(spacing: 4) {
+            filmCurvePicker(style: style)
+            filmSourcePicker(style: style)
+        }
+        .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+    }
+
+    private func splitCameraContent(in division: DisplayDivision) -> some View {
+        let viewfinderFrame = division.first.insetBy(dx: 10, dy: 0)
+        let controls = division.second
+        return ZStack {
+            VStack(spacing: 4) {
+                if !usesSystemToolbar {
+                    HStack(spacing: 4) {
+                        CameraBackButton()
+                        Spacer(minLength: 0)
+                        cameraTools
+                    }
+                    .buttonStyle(.plain)
+                    .cameraGlassGroup(spacing: 4)
+                }
+                GeometryReader { space in
+                    let preview = CameraFraming.centeredCrop(in: CGRect(origin: .zero, size: space.size),
+                        aspect: cameraManager.previewAspectRatio)
+                    viewfinder()
+                        .frame(width: preview.width, height: preview.height)
+                        .position(x: preview.midX, y: preview.midY)
+                        .allowsHitTesting(isCaptureInterfaceReady && !coordinator.isShutterBusy)
+                }
+            }
+            .frame(width: viewfinderFrame.width, height: viewfinderFrame.height)
+            .position(x: viewfinderFrame.midX, y: viewfinderFrame.midY)
+
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                focalLengthControl()
+                    .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+                captureBar
+                if showFilmPicker {
+                    ScrollView(.vertical) {
+                        VStack(spacing: 2) {
+                            filmCurvePicker(style: .iPhoneCamera)
+                            filmSourcePicker(style: .iPhoneCamera)
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: 2 * CameraPickerStyle.iPhoneCamera.rowHeight(for: sizeClass) + 2)
+                    .padding(.horizontal, 8)
+                    .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+                    .transition(.opacity)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: controls.width, height: controls.height)
+            .position(x: controls.midX, y: controls.midY)
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: showFilmPicker)
+        .modifier(shutterTransition(corner: 12))
+    }
 
     private var iPhoneCameraContent: some View {
         IPhoneCameraLayout(showsPicker: showFilmPicker) {
             viewfinder()
         } focalLengths: {
-            focalLengthControl
+            focalLengthControl()
         } pickerRows: {
-            filmCurvePicker
-            filmSourcePicker
+            filmCurvePicker(style: .iPhoneCamera)
+            filmSourcePicker(style: .iPhoneCamera)
         }
     }
 
-    private var iPadBackButton: some View {
+    private var wideBackButton: some View {
         GeometryReader { geometry in
             let layout = IPadCameraLayoutGeometry(size: geometry.size, aspect: cameraManager.previewAspectRatio,
                 pickerHeight: IPadCameraLayoutGeometry.pickerHeight(for: sizeClass),
                 toolCount: iPadToolCount,
-                zoomCount: cameraManager.focalInfo.options.count)
+                zoomCount: screenshotFocalInfo.options.count)
             CameraBackButton(hitSize: 52)
                 .position(layout.back)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: cameraManager.focalInfo.options.count)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: screenshotFocalInfo.options.count)
         }
     }
 
-    private var iPadCameraContent: some View {
+    private var wideCameraContent: some View {
         IPadCameraLayout(aspect: cameraManager.previewAspectRatio, showsPicker: showFilmPicker,
             toolCount: iPadToolCount,
-            zoomCount: cameraManager.focalInfo.options.count,
+            zoomCount: screenshotFocalInfo.options.count,
             permissionCount: permissionControlCount,
             shutterTransition: shutterTransition(corner: 0)) { layout in
             viewfinder(obscuredBy: showFilmPicker
-                ? layout.picker.offsetBy(dx: -layout.preview.minX, dy: -layout.preview.minY) : nil)
+                ? layout.picker.offsetBy(dx: -layout.preview.minX, dy: -layout.preview.minY) : nil, cornerRadius: 0)
         } tools: { axis in
             IPadCameraTools(axis: axis) {
                 flashControl(compact: axis == .horizontal)
@@ -373,12 +575,12 @@ private struct ActiveCameraView: View {
         } recentPhoto: {
             recentPhotosControl
         } zoom: {
-            iPadFocalLengthControl
+            focalLengthControl(axis: .vertical)
         } picker: {
             IPadCameraLookPanel {
-                filmCurvePicker
+                filmCurvePicker(style: .iPadOverlay)
             } films: {
-                filmSourcePicker
+                filmSourcePicker(style: .iPadOverlay)
             }
         } overlays: { layout in
             Group {
@@ -397,28 +599,22 @@ private struct ActiveCameraView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: permissionControlCount)
+        .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+        .allowsHitTesting(isCaptureInterfaceReady && !coordinator.isShutterBusy)
     }
 
-    private var iPadFocalLengthControl: some View {
-        FocalLengthStrip(
-            focalInfo: cameraManager.focalInfo,
-            current: cameraManager.currentFocalLength,
-            contentRotation: controlRotationAngle,
-            axis: .vertical,
-            isConfigured: !cameraManager.focalInfo.constituents.isEmpty,
-            reduceMotion: reduceMotion
-        ) { option in
-            cameraManager.hapticSoft.impactOccurred()
-            cameraManager.setFocalLength(option)
-        }
-    }
-
-    private func viewfinder(obscuredBy picker: CGRect? = nil) -> some View {
+    private func viewfinder(obscuredBy picker: CGRect? = nil, cornerRadius: CGFloat = 12,
+                            exposureAlignment: Alignment = .topLeading, aspect: CGFloat? = nil,
+                            showsControls: Bool = true) -> some View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 // Give the iris a full viewport before the async LUT mounts the renderer.
                 Color.clear
-                if let preparedLUT {
+                if screenshotPreview {
+                    Color(red: 0.25, green: 0.41, blue: 0.42)
+                        .clipShape(.rect(cornerRadius: cornerRadius))
+                        .accessibilityIdentifier("camera.viewfinder")
+                } else if let preparedLUT {
                     RealtimePreviewView(
                         manager: cameraManager,
                         resourcesReady: cameraManager.entryPreparation.resourcesReady,
@@ -432,7 +628,7 @@ private struct ActiveCameraView: View {
                         isContentVisible: !isReviewingPhotos
                     )
                         .id(entryRetryRevision)
-                        .clipShape(RoundedRectangle(cornerRadius: isIPad ? 0 : 12, style: .continuous))
+                        .clipShape(.rect(cornerRadius: cornerRadius))
                         .contentShape(Rectangle())
                         .gesture(unifiedPreviewGesture(viewportSize: geometry.size))
                         .accessibilityElement()
@@ -455,18 +651,18 @@ private struct ActiveCameraView: View {
                         }
                 }
 
-                if showFocusIndicator, let point = focusPoint {
+                if showsControls, showFocusIndicator, let point = focusPoint {
                     CameraFocusOverlay(point: point, viewport: geometry.size,
-                        orientation: cameraManager.controlsOrientation, picker: picker, revision: focusReticleRevision,
+                        orientation: controlOrientation, picker: picker, revision: focusReticleRevision,
                         exposure: cameraManager.exposureBias, exposureRange: cameraManager.exposureRange,
                         temperature: whiteBalanceCompensation.temperature,
                         showsTemperature: cameraManager.isFocusLocked || isAdjustingTemperature,
                         adjustingExposure: isAdjustingExposure, adjustingTemperature: isAdjustingTemperature)
                 }
             }
-            .overlay(alignment: .topLeading) {
+            .overlay(alignment: exposureAlignment) {
                 Group {
-                    if !isIPad && showsExposureControl {
+                    if showsControls && cornerRadius > 0 && showsExposureControl {
                         exposureControl
                             .padding(.horizontal, 10)
                             .padding(.top, 10)
@@ -476,23 +672,24 @@ private struct ActiveCameraView: View {
                 .animation(.easeOut(duration: 0.16), value: showsExposureControl)
             }
             .overlay {
-                CameraEntryViewfinderCover(isOpen: cameraManager.entryPreparation.isPreviewRevealed,
+                CameraEntryViewfinderCover(isOpen: screenshotPreview || cameraManager.entryPreparation.isPreviewRevealed,
                     shutterAnimationEnabled: shutterAnimationEnabled)
-                    .clipShape(.rect(cornerRadius: isIPad ? 0 : 12))
+                    .clipShape(.rect(cornerRadius: cornerRadius))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         // Keep the preview aligned with the still's aspect at every display size.
-        .aspectRatio(cameraManager.previewAspectRatio, contentMode: .fit)
+        .aspectRatio(aspect ?? cameraManager.previewAspectRatio, contentMode: .fit)
         .anchorPreference(key: ShutterAnchors.self, value: .bounds) { [.viewfinder: $0] }
     }
 
-    private var focalLengthControl: some View {
+    private func focalLengthControl(axis: Axis = .horizontal) -> some View {
         FocalLengthStrip(
-            focalInfo: cameraManager.focalInfo,
+            focalInfo: screenshotFocalInfo,
             current: cameraManager.currentFocalLength,
             contentRotation: controlRotationAngle,
-            isConfigured: !cameraManager.focalInfo.constituents.isEmpty,
+            axis: axis,
+            isConfigured: screenshotPreview || !cameraManager.focalInfo.constituents.isEmpty,
             reduceMotion: reduceMotion
         ) { option in
             cameraManager.hapticSoft.impactOccurred()
@@ -500,13 +697,13 @@ private struct ActiveCameraView: View {
         }
     }
 
-    private var filmCurvePicker: some View {
+    private func filmCurvePicker(style: CameraPickerStyle) -> some View {
         FilmCurvePickerStrip(
             curves: curveLibrary.visibleCurves,
             current: selectedCurve,
             contentRotation: controlRotationAngle,
-            orientation: cameraManager.controlsOrientation,
-            style: isIPad ? .iPadOverlay : .iPhoneCamera,
+            orientation: controlOrientation,
+            style: style,
             onManage: { showCurveManager = true }
         ) { curve in
             guard curveLibrary.canEdit else {
@@ -520,14 +717,14 @@ private struct ActiveCameraView: View {
         }
     }
 
-    private var filmSourcePicker: some View {
+    private func filmSourcePicker(style: CameraPickerStyle) -> some View {
         FilmSourcePickerStrip(
             current: source,
             sources: allFilmSources,
             contentRotation: controlRotationAngle,
-            orientation: cameraManager.controlsOrientation,
+            orientation: controlOrientation,
             preparedCovers: preparedPickerCovers,
-            style: isIPad ? .iPadOverlay : .iPhoneCamera
+            style: style
         ) { newSource in
             if newSource.id != source.id {
                 cameraManager.hapticSoft.impactOccurred()
@@ -540,15 +737,20 @@ private struct ActiveCameraView: View {
     }
 
     private var recentPhotosControl: some View {
+        recentPhotosControl(pageSize: nil)
+    }
+
+    private func recentPhotosControl(pageSize: CGSize?) -> some View {
         RecentPhotosBadge(
             lastThumbnailHint: $lastPhotoThumbnail,
             pendingPreview: capturePipeline.lastPreview,
-            heldThumbnail: reduceMotion ? nil : shutterExposure?.badgeSnapshot,
+            heldThumbnail: pageSize == nil && !reduceMotion ? shutterExposure?.badgeSnapshot : nil,
             isShutterBusy: coordinator.isShutterBusy && coordinator.activeShutterID != capturePipeline.lastPreview?.id,
             isProcessing: capturePipeline.lastPreview.map { capturePipeline.isProcessing($0.id) } ?? false,
             controlRotationAngle: controlRotationAngle,
-            orientation: cameraManager.controlsOrientation,
+            orientation: controlOrientation,
             reduceMotion: reduceMotion,
+            pageSize: pageSize,
             onPresentationChanged: { reviewing in
                 cameraManager.setReviewingPhotos(reviewing)
                 isReviewingPhotos = reviewing
@@ -560,11 +762,11 @@ private struct ActiveCameraView: View {
     private var shutterControl: some View {
         CameraShutterButton(
             isCapturing: coordinator.isShutterBusy,
-            isPreparingFilm: preparedLUT?.key != previewLUTKey || !cameraManager.entryPreparation.isCurrentLookRendered,
-            canCapture: capturePipeline.canCapture,
+            isPreparingFilm: !screenshotPreview && (preparedLUT?.key != previewLUTKey || !cameraManager.entryPreparation.isCurrentLookRendered),
+            canCapture: screenshotPreview || capturePipeline.canCapture,
             isPressed: shutterPressed
         ) {
-            Task { await capturePhoto() }
+            if !screenshotPreview { Task { await capturePhoto() } }
         }
     }
 
@@ -584,12 +786,12 @@ private struct ActiveCameraView: View {
                 .overlay {
                     // 用描边标记胶片选择面板已展开。
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(controlAccent.opacity(0.85), lineWidth: 1.5)
+                        .strokeBorder(CameraPalette.accent(for: cameraColorScheme).opacity(0.85), lineWidth: 1.5)
                         .opacity(showFilmPicker ? 1 : 0)
                         .animation(.easeOut(duration: 0.18), value: showFilmPicker)
                 }
                 .rotationEffect(controlRotationAngle)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: cameraManager.controlsOrientation)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: controlOrientation)
         }
         .buttonStyle(ThumbnailButtonStyle())
         .accessibilityIdentifier("camera.film_picker")
@@ -616,7 +818,33 @@ private struct ActiveCameraView: View {
 
     private var exposureControl: some View {
         ExposureCompensationControl(bias: cameraManager.exposureBias, setBias: cameraManager.setExposureBias)
-        .disabled(coordinator.isShutterBusy || cameraManager.readiness != .ready)
+        .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+    }
+
+    private var temperatureControl: some View {
+        let temperature = whiteBalanceCompensation.temperature
+        let reading = temperature == 0 ? String(localized: "Auto") : CameraFocusOverlay.reading(temperature)
+        return Button {
+            whiteBalanceCompensation.setTemperature(0)
+        } label: {
+            Label(reading, systemImage: "thermometer.medium")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+        }
+        .cameraControlSurface(interactive: true)
+        .disabled(!isCaptureInterfaceReady || coordinator.isShutterBusy)
+        .accessibilityIdentifier("camera.temperature")
+        .accessibilityLabel("Color temperature compensation")
+        .accessibilityValue(reading)
+        .accessibilityAdjustableAction { direction in
+            let step = CameraWhiteBalanceCompensation.step
+            switch direction {
+            case .increment: whiteBalanceCompensation.setTemperature(temperature + step)
+            case .decrement: whiteBalanceCompensation.setTemperature(temperature - step)
+            @unknown default: break
+            }
+        }
     }
 
     /// Initial entry has its own readiness timeout. A later look change also
@@ -879,10 +1107,13 @@ private struct ActiveCameraView: View {
             })
     }
 
-    @MainActor
+    private var controlOrientation: UIDeviceOrientation {
+        screenshotPreview || cameraManager.usesDuoInnerDisplay ? .portrait : cameraManager.controlsOrientation
+    }
+
     /// Compensate only for physical rotation that the window has not already applied.
     private var controlRotationAngle: Angle {
-        switch cameraManager.controlsOrientation {
+        switch controlOrientation {
         case .portraitUpsideDown: return .degrees(180)
         case .landscapeLeft: return .degrees(90)
         case .landscapeRight: return .degrees(-90)
@@ -901,8 +1132,7 @@ private struct ActiveCameraView: View {
 
     /// Map the visible point through the current preview rotation before focus/AE.
     private func commitFocusToDevice(at location: CGPoint, in size: CGSize, resetExposure: Bool = true) {
-        let point = CameraOrientationPolicy.focusPoint(at: location, viewport: size,
-            rotation: CameraOrientationPolicy.previewRotation(for: cameraManager.previewInterfaceOrientation))
+        let point = CameraOrientationPolicy.focusPoint(at: location, viewport: size, rotation: cameraManager.previewRotation)
         cameraManager.setFocusAndExposure(normalizedPoint: point, resetExposure: resetExposure)
     }
 
@@ -952,7 +1182,7 @@ private struct ActiveCameraView: View {
         if dragStartLocation == nil {
             dragStartLocation = value.startLocation
             biasAtDragStart = cameraManager.exposureBias
-            gestureOrientation = cameraManager.controlsOrientation
+            gestureOrientation = controlOrientation
             if !cameraManager.isFocusLocked {
                 didShowReticleThisGesture = true
                 showFocusReticle(at: value.startLocation)
@@ -1015,11 +1245,27 @@ private struct ActiveCameraView: View {
         didShowReticleThisGesture = false
     }
 
-    private var pickerCoverPresets: [FilmPreset] {
-        guard showFilmPicker else { return [] }
+    private func pickerCoverPresets(isVisible: Bool) -> [FilmPreset] {
+        guard isVisible else { return [] }
         return allFilmSources.compactMap { source in
             if case .preset(let preset) = source { return preset }
             return nil
+        }
+    }
+
+    private func preparePickerCovers(_ presets: [FilmPreset]) async {
+        guard !presets.isEmpty else { return }
+        preparedPickerCovers = preparedPickerCovers.filter { presets.contains($0.key) }
+        let missing = presets.filter { preparedPickerCovers[$0] == nil }
+        guard !missing.isEmpty else { return }
+        do {
+            let covers = try await FilmSourcePickerStrip.preloadCovers(presets: missing, displayScale: displayScale)
+            try Task.checkCancellation()
+            preparedPickerCovers.merge(covers) { _, new in new }
+        } catch is CancellationError {
+            return
+        } catch {
+            cameraManager.diagnostics.event("camera_picker_covers_failed", Diagnostics.errorFields(error))
         }
     }
 

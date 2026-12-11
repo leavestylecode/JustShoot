@@ -84,10 +84,17 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// The attached window sets preview and focus geometry. Native capture uses physical orientation.
     @Published private(set) var previewInterfaceOrientation: UIInterfaceOrientation = .portrait
-    var previewRotationAngle: CGFloat { CGFloat(CameraOrientationPolicy.previewRotation(for: previewInterfaceOrientation)) * 90 }
-    var previewAspectRatio: CGFloat { CameraOrientationPolicy.previewAspect(for: previewInterfaceOrientation) }
+    @Published var usesDuoInnerDisplay = false
+    @Published var usesLandscapeViewfinder = false
+    private var sensorInterfaceOrientation: UIInterfaceOrientation {
+        CameraOrientationPolicy.sensorInterfaceOrientation(previewInterfaceOrientation, isDuoInnerDisplay: usesDuoInnerDisplay,
+            usesLandscapeViewfinder: usesLandscapeViewfinder)
+    }
+    var previewRotation: UInt32 { CameraOrientationPolicy.previewRotation(for: sensorInterfaceOrientation) }
+    var previewRotationAngle: CGFloat { CGFloat(previewRotation) * 90 }
+    var previewAspectRatio: CGFloat { CameraOrientationPolicy.previewAspect(for: sensorInterfaceOrientation) }
     var controlsOrientation: UIDeviceOrientation {
-        CameraOrientationPolicy.controlsOrientation(device: currentDeviceOrientation, interface: previewInterfaceOrientation)
+        CameraOrientationPolicy.controlsOrientation(device: currentDeviceOrientation, interface: sensorInterfaceOrientation)
     }
 
     /// 一次拍照在途的全部状态打包成单一值对象——取代旧的 photoDataHandler /
@@ -441,7 +448,7 @@ final class CameraManager: NSObject, ObservableObject {
         let expectedCrop = previewZoomCrop()
         let now = ProcessInfo.processInfo.systemUptime
         guard let frame = previewFrames.presentedFrame, frame.lutKey == lutKey, frame.lutIntensity == lutIntensity,
-                  frame.rotation == CameraOrientationPolicy.previewRotation(for: previewInterfaceOrientation),
+                  frame.rotation == previewRotation,
                   abs(frame.outputSize.width / max(1, frame.outputSize.height) - previewAspectRatio) < 0.01,
                   CameraPreviewCapturePolicy.permits(frame: frame, generation: generation,
                     focalSequence: applyFocalToken, sourceRevision: sourceRevision,

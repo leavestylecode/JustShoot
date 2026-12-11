@@ -174,6 +174,89 @@ final class PhotoEditorState {
     }
 }
 
+/// Place the preview and controls in the same layout so an open edit keeps its
+/// view identity, render task and selection as the usable display changes.
+struct PhotoEditorWorkspace: Layout {
+    let division: DisplayDivision?
+    let roomy: Bool
+    let expandedSideTools: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let geometry = PhotoEditorWorkspaceGeometry(size: bounds.size, fold: division, roomy: roomy,
+            expandedSideTools: expandedSideTools)
+        let header = subviews[1].sizeThatFits(.init(width: geometry.actionsArea.width, height: nil)).height
+        let controls = geometry.sideTools == nil
+            ? subviews[2].sizeThatFits(.init(width: geometry.toolsArea.width, height: nil)).height : 0
+        let frames = geometry.frames(headerHeight: header, controlsHeight: controls)
+
+        for (index, frame) in [frames.preview, frames.actions, frames.tools].enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.midX, y: bounds.minY + frame.midY),
+                anchor: .center, proposal: .init(frame.size))
+        }
+    }
+}
+
+struct PhotoEditorWorkspaceGeometry {
+    struct SideTools {
+        let selectorWidth: CGFloat
+        let panelWidth: CGFloat
+    }
+
+    private let canvas: CGRect
+    private let fold: DisplayDivision?
+    private let roomy: Bool
+    private let expandedSideTools: Bool
+
+    init(size: CGSize, fold: DisplayDivision?, roomy: Bool, expandedSideTools: Bool = false) {
+        canvas = CGRect(origin: .zero, size: size)
+        self.fold = fold
+        self.roomy = roomy
+        self.expandedSideTools = expandedSideTools
+    }
+
+    private var isBook: Bool { fold.map { $0.first.maxX <= $0.second.minX } ?? false }
+    var actionsArea: CGRect { isBook ? canvas : toolsArea }
+    var toolsArea: CGRect { fold?.second ?? canvas }
+    var sideTools: SideTools? {
+        guard isBook || (fold == nil && expandedSideTools) else { return nil }
+        return SideTools(selectorWidth: 88, panelWidth: min(218, toolsArea.width * (isBook ? 0.62 : 0.26)))
+    }
+
+    func frames(headerHeight: CGFloat, controlsHeight: CGFloat) -> (preview: CGRect, actions: CGRect, tools: CGRect) {
+        let actions = CGRect(x: actionsArea.minX, y: actionsArea.minY, width: actionsArea.width,
+            height: min(headerHeight, actionsArea.height))
+        if let sideTools {
+            let stage = fold?.first ?? canvas
+            let inset = isBook ? 12 : sideTools.panelWidth
+            let preview = CGRect(x: stage.minX + inset, y: actions.maxY + 8,
+                width: max(0, stage.width - 2 * inset), height: max(0, stage.maxY - actions.maxY - 20))
+            let tools = CGRect(x: toolsArea.minX, y: actions.maxY, width: toolsArea.width,
+                height: max(0, toolsArea.maxY - actions.maxY))
+            return (preview, actions, tools)
+        }
+
+        let toolsTop = actions.maxY
+        let toolsSpace = max(0, toolsArea.maxY - toolsTop)
+        let toolsHeight = min(controlsHeight, toolsSpace)
+        let toolsY = fold == nil ? toolsArea.maxY - toolsHeight
+            : toolsTop + (toolsSpace - toolsHeight) * 0.56
+        let tools = CGRect(x: toolsArea.minX, y: toolsY, width: toolsArea.width, height: toolsHeight)
+
+        let stage = fold?.first ?? canvas
+        let photoTop = fold == nil ? actions.maxY : stage.minY
+        let photoBottom = fold == nil ? tools.minY : stage.maxY
+        let inset: CGFloat = roomy ? 10 : 0
+        let preview = CGRect(x: stage.minX + inset, y: photoTop + inset,
+            width: max(0, stage.width - 2 * inset), height: max(0, photoBottom - photoTop - 2 * inset))
+        return (preview, actions, tools)
+    }
+}
+
 struct PhotoEditorActions: View {
     @Bindable var editor: PhotoEditorState
     let onCancel: () -> Void
@@ -356,6 +439,8 @@ struct PhotoEditorView: View {
     @Bindable var editor: PhotoEditorState
     let onCancel: () -> Void
     let wallpaperRatio: CGFloat
+    let roomyWorkspace: Bool
+    let sideTools: PhotoEditorWorkspaceGeometry.SideTools?
     @State private var films: [FilmSource] = []
     @State private var visibleFilms: [FilmSource] = []
     @State private var photoFilm: PhotoEditFilmStrip.PhotoFilm?
@@ -364,18 +449,31 @@ struct PhotoEditorView: View {
     @State private var showsCurveManager = false
 
     var body: some View {
-        VStack(spacing: verticalSizeClass == .compact ? 4 : 8) {
-            Group {
-                if editor.session == nil { ProgressView().accessibilityLabel("Loading photo…") }
-                else { controls }
+        let titleSpace = titleHeight * (typeSize.isAccessibilitySize ? 2 : 1)
+        let compact = verticalSizeClass == .compact
+        let controlHeight = titleSpace + (compact ? 92 : editor.tool == .crop ? 124 : 108)
+        Group {
+            if let sideTools {
+                HStack(spacing: 0) {
+                    toolBar(vertical: true)
+                        .frame(width: sideTools.selectorWidth)
+                    Spacer(minLength: 0)
+                    parameterControls
+                        .padding(.horizontal, 10)
+                        .frame(width: sideTools.panelWidth)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: verticalSizeClass == .compact ? 4 : 8) {
+                    parameterControls
+                        .frame(height: editor.session != nil && (editor.tool == .film || editor.tool == .curve) ? nil :
+                            roomyWorkspace && editor.tool == .crop ? 96 : controlHeight)
+                        .frame(minHeight: roomyWorkspace ? titleSpace + (compact ? 92 : 108) : nil, alignment: .center)
+                    toolBar(vertical: false)
+                }
+                .pageContentWidth(PageLayout.cameraControlsWidth)
             }
-            .frame(maxWidth: .infinity)
-            // The crop workspace reserves extra room above its ruler for the frame to settle.
-            .frame(height: editor.session != nil && (editor.tool == .film || editor.tool == .curve) ? nil :
-                    titleHeight * (typeSize.isAccessibilitySize ? 2 : 1) + (verticalSizeClass == .compact ? 92 : editor.tool == .crop ? 124 : 108))
-            toolBar
         }
-        .pageContentWidth(PageLayout.cameraControlsWidth)
         .sheet(isPresented: $showsCurveManager) {
             NavigationStack { FilmCurveLibraryView(showsDoneButton: true) }
                 .environmentObject(curveLibrary)
@@ -402,8 +500,18 @@ struct PhotoEditorView: View {
         } message: { Text(editor.failure ?? "") }
     }
 
-    private var toolBar: some View {
-        HStack(spacing: 0) {
+    private var parameterControls: some View {
+        Group {
+            if editor.session == nil { ProgressView().accessibilityLabel("Loading photo…") }
+            else { controls }
+        }
+        .frame(maxWidth: .infinity)
+        .clipped()
+    }
+
+    private func toolBar(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
             ForEach(PhotoEditTool.allCases, id: \.self) { tool in
                 let selected = tool == editor.tool
                 Button { editor.tool = tool } label: {
@@ -431,7 +539,8 @@ struct PhotoEditorView: View {
         }
         .buttonStyle(.plain)
         .padding(4)
-        .frame(maxWidth: toolWidth * CGFloat(PhotoEditTool.allCases.count) + 8)
+        .frame(width: vertical ? 68 : nil)
+        .frame(maxWidth: vertical ? nil : toolWidth * CGFloat(PhotoEditTool.allCases.count) + (roomyWorkspace ? 52 : 8))
         .cameraControlSurface()
         .disabled(editor.session == nil)
     }
@@ -459,7 +568,8 @@ struct PhotoEditorView: View {
         case .adjustments:
             adjustmentControls
         case .crop:
-            PhotoCropControls(editor: editor, wallpaperRatio: wallpaperRatio)
+            PhotoCropControls(editor: editor, wallpaperRatio: wallpaperRatio, usesPanel: roomyWorkspace,
+                vertical: sideTools != nil)
         }
     }
 
@@ -476,6 +586,12 @@ struct PhotoEditorView: View {
                 scale.setLevel($0, in: &edit)
                 editor.recipe = edit
             })
+        let ruler = PhotoAdjustmentSlider(kind: .adjustment(adjustment), position: value,
+            bypassed: editor.recipe.disabledAdjustments.contains(adjustment)) { raw in
+                editor.dragAdjustment(adjustment, to: raw.map(scale.physicalValue(at:)))
+            }
+            .frame(height: 44)
+            .accessibilityIdentifier("editor.adjustment.ruler")
         return VStack(spacing: 0) {
             Text(adjustment.label)
                 .contentTransition(.opacity)
@@ -486,47 +602,60 @@ struct PhotoEditorView: View {
                 .lineLimit(1)
                 .accessibilityHidden(true)
                 .padding(.bottom, verticalSizeClass == .compact ? 2 : 8)
-            GeometryReader { geometry in
-                let slot = min(70, max(48, (geometry.size.width - 50) / 4))
-                ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
+            if sideTools != nil {
+                HStack(spacing: 12) {
+                    VStack(spacing: 12) {
                         ForEach(PhotoEditAdjustment.allCases, id: \.self) { kind in
-                            let level = PhotoAdjustmentScale(kind, recipe: editor.recipe).position(for: editor.recipe[keyPath: kind.recipeKey]).rounded()
-                            Button {
-                                if editor.adjustment == kind {
-                                    editor.toggleAdjustment(kind)
-                                } else {
-                                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.27)) { editor.adjustment = kind }
-                                }
-                            } label: {
-                                adjustmentDial(kind, reading: level)
-                                    .frame(width: slot, height: geometry.size.height)
-                                    .modifier(PhotoEditorScrollScale(centered: true))
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("editor.adjustment.\(kind)")
-                            .accessibilityLabel(Text(kind.label))
-                            .accessibilityValue(editor.recipe.disabledAdjustments.contains(kind) ? String(localized: "Off") : Int(level).formatted())
-                            .accessibilityAddTraits(kind == adjustment ? .isSelected : [])
+                            adjustmentButton(kind, size: CGSize(width: 60, height: 50))
                         }
                     }
-                    .scrollTargetLayout()
+                    ruler.photoEditorVerticalRuler()
                 }
-                .safeAreaPadding(.horizontal, max(0, (geometry.size.width - slot) / 2))
-                .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
-                .scrollPosition(id: position, anchor: .center)
+            } else {
+                GeometryReader { geometry in
+                    let slot = min(70, max(48, (geometry.size.width - 50) / 4))
+                    let dialWidth = slot * CGFloat(PhotoEditAdjustment.allCases.count)
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            ForEach(PhotoEditAdjustment.allCases, id: \.self) { kind in
+                                adjustmentButton(kind, size: CGSize(width: slot, height: geometry.size.height))
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .safeAreaPadding(.horizontal, roomyWorkspace ? 0 : max(0, (geometry.size.width - slot) / 2))
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
+                    .scrollPosition(id: position, anchor: .center)
+                    .frame(width: roomyWorkspace ? min(geometry.size.width, dialWidth) : geometry.size.width)
+                    .frame(maxWidth: .infinity)
+                }
+                .frame(height: verticalSizeClass == .compact ? 44 : 54)
+                ruler
             }
-            .frame(height: verticalSizeClass == .compact ? 44 : 54)
-            PhotoAdjustmentSlider(kind: .adjustment(adjustment), position: value,
-                                  bypassed: editor.recipe.disabledAdjustments.contains(adjustment)) { raw in
-                editor.dragAdjustment(adjustment, to: raw.map(scale.physicalValue(at:)))
-            }
-            .frame(height: 44)
-            .accessibilityIdentifier("editor.adjustment.ruler")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, sideTools == nil ? 16 : 0)
+    }
+
+    private func adjustmentButton(_ kind: PhotoEditAdjustment, size: CGSize) -> some View {
+        let level = PhotoAdjustmentScale(kind, recipe: editor.recipe).position(for: editor.recipe[keyPath: kind.recipeKey]).rounded()
+        return Button {
+            if editor.adjustment == kind {
+                editor.toggleAdjustment(kind)
+            } else {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.27)) { editor.adjustment = kind }
+            }
+        } label: {
+            adjustmentDial(kind, reading: level)
+                .frame(width: size.width, height: size.height)
+                .modifier(PhotoEditorScrollScale(centered: true, enabled: sideTools == nil))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("editor.adjustment.\(kind)")
+        .accessibilityLabel(Text(kind.label))
+        .accessibilityValue(editor.recipe.disabledAdjustments.contains(kind) ? String(localized: "Off") : Int(level).formatted())
+        .accessibilityAddTraits(kind == editor.adjustment ? .isSelected : [])
     }
 
     private func adjustmentDial(_ kind: PhotoEditAdjustment, reading: Double) -> some View {

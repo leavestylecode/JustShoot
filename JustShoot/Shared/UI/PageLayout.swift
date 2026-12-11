@@ -27,7 +27,7 @@ enum PageLayout {
     }
 
     static func usesLandscapeColumns(in size: CGSize, isRegular: Bool) -> Bool {
-        isRegular && size.width >= 900 && size.width > size.height
+        isRegular && size.width >= 720 && size.width > size.height
     }
 
     static func gridColumns(width: CGFloat, minimum: CGFloat, spacing: CGFloat, maximum: Int) -> Int {

@@ -3,6 +3,22 @@ import UIKit
 /// Preview geometry follows its own window, including iPad multitasking and rotation lock.
 /// Capture orientation remains tied to the physical camera at shutter admission.
 enum CameraOrientationPolicy {
+    /// The inner display's landscape baseline corresponds to upright camera hardware.
+    static func sensorInterfaceOrientation(_ orientation: UIInterfaceOrientation,
+                                           isDuoInnerDisplay: Bool,
+                                           usesLandscapeViewfinder: Bool = false) -> UIInterfaceOrientation {
+        guard isDuoInnerDisplay else { return orientation }
+        let sensorOrientation: UIInterfaceOrientation
+        switch orientation {
+        case .landscapeLeft: sensorOrientation = .portrait
+        case .landscapeRight: sensorOrientation = .portraitUpsideDown
+        case .portraitUpsideDown: sensorOrientation = .landscapeLeft
+        default: sensorOrientation = .landscapeRight
+        }
+        guard usesLandscapeViewfinder, !sensorOrientation.isLandscape else { return sensorOrientation }
+        return sensorOrientation == .portraitUpsideDown ? .landscapeLeft : .landscapeRight
+    }
+
     static func previewRotation(for orientation: UIInterfaceOrientation) -> UInt32 {
         switch orientation {
         case .landscapeLeft: return 2

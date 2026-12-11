@@ -10,6 +10,7 @@ struct FilmCurveLibraryView: View {
 
     @EnvironmentObject private var library: FilmCurveLibrary
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var editMode: EditMode = .inactive
     @State private var destination: Destination?
     @State private var pendingDelete: CustomFilmCurve?
@@ -39,7 +40,7 @@ struct FilmCurveLibraryView: View {
                     current: library.selectedCurve,
                     contentRotation: .zero,
                     orientation: .portrait,
-                    style: UIDevice.current.userInterfaceIdiom == .pad ? .iPadOverlay : .standard,
+                    style: sizeClass == .regular ? .iPadOverlay : .standard,
                     presentation: editMode.isEditing ? .sortingPreview : .preview
                 )
                 .listRowBackground(Color.clear)

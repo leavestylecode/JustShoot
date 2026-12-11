@@ -4,10 +4,11 @@ import SwiftUI
 /// items entering or leaving the viewport scale, so browsing keeps the selection.
 struct PhotoEditorScrollScale: ViewModifier {
     let centered: Bool
+    var enabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        let enabled = !reduceMotion
+        let enabled = enabled && !reduceMotion
         let centered = centered
         content.visualEffect { item, geometry in
             let width = max(1, geometry.size.width)

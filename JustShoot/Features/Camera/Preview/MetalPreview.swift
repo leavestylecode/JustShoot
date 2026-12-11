@@ -611,7 +611,7 @@ struct RealtimePreviewView: UIViewRepresentable {
 
             // Sensor buffers stay unrotated. Match the actual window, including
             // landscape iPad windows and upside-down rotations of the same size.
-            let rotation = CameraOrientationPolicy.previewRotation(for: manager?.previewInterfaceOrientation ?? .portrait)
+            let rotation = manager?.previewRotation ?? CameraOrientationPolicy.previewRotation(for: .portrait)
 
             let crop = manager?.previewZoomCrop() ?? 1
             let framing = CameraFraming.previewTransform(input: CGSize(width: inW, height: inH),

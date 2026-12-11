@@ -28,6 +28,8 @@ extension PhotoEditCrop {
 struct PhotoCropControls: View {
     @Bindable var editor: PhotoEditorState
     let wallpaperRatio: CGFloat
+    let usesPanel: Bool
+    let vertical: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let presets: [PhotoCropAspect] = [
@@ -77,13 +79,24 @@ struct PhotoCropControls: View {
                 .disabled(!canOrient)
                 .opacity(canOrient ? 1 : 0.70)
                 .frame(height: 50)
-                presets
+                if vertical {
+                    LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 2) { presetButtons }
+                } else {
+                    presets
+                }
+            } else if vertical {
+                HStack(spacing: 12) {
+                    VStack(spacing: 12) {
+                        ForEach(PhotoCropAxis.allCases, id: \.self) { axisButton($0, slot: 60) }
+                    }
+                    ruler.photoEditorVerticalRuler()
+                }
             } else {
                 axes
                 ruler.padding(.horizontal, 16)
             }
         }
-        .frame(maxHeight: .infinity, alignment: .bottom)
+        .frame(maxHeight: vertical ? nil : .infinity, alignment: .bottom)
     }
 
     private var axes: some View {
@@ -91,61 +104,73 @@ struct PhotoCropControls: View {
             if let axis = $0 { editor.cropAxis = axis }
         })
         return GeometryReader { geometry in
-            let slot: CGFloat = 70
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) {
-                    ForEach(PhotoCropAxis.allCases, id: \.self) { axis in
-                        let value = crop[keyPath: axis.key]
-                        let reading = PhotoAdjustmentSlider.Kind.crop(axis).reading(at: value)
-                        Button {
-                            if axis == editor.cropAxis {
-                                if value != 0 {
-                                    editor.adjustingCrop = false
-                                    editor.recipe.crop.disabledAxes.formSymmetricDifference([axis])
-                                }
-                            } else {
-                                withAnimation(motion) { editor.cropAxis = axis }
-                            }
-                        } label: {
-                            ZStack {
-                                Circle().fill(.primary.opacity(0.04))
-                                Circle().strokeBorder(.secondary.opacity(0.55), lineWidth: 1.6)
-                                if value == 0 {
-                                    Image(systemName: axis.symbol)
-                                        .font(.system(size: 20, weight: .semibold))
-                                        .rotationEffect(.degrees(axis == .horizontal ? 90 : 0))
-                                } else {
-                                    Circle().trim(from: 0, to: abs(value) / axis.limit)
-                                        .stroke(.yellow, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                                        .rotationEffect(.degrees(-90))
-                                        .scaleEffect(x: value < 0 ? -1 : 1, y: 1)
-                                    Text(verbatim: reading)
-                                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                                        .lineLimit(1).minimumScaleFactor(0.75)
-                                        .foregroundStyle(Color(uiColor: PhotoAdjustmentSlider.Track.accent))
-                                }
-                            }
-                            .frame(width: 48, height: 48)
-                            .opacity(crop.disabledAxes.contains(axis) ? 0.4 : 1)
-                            .frame(width: slot, height: 50)
-                            .modifier(PhotoEditorScrollScale(centered: true))
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(axis.label))
-                        .accessibilityValue(crop.disabledAxes.contains(axis) ? String(localized: "Off") : reading)
-                        .accessibilityIdentifier("editor.crop.\(axis)")
-                        .accessibilityAddTraits(editor.cropAxis == axis ? .isSelected : [])
-                    }
+            let slot = usesPanel ? min(70, geometry.size.width / CGFloat(PhotoCropAxis.allCases.count)) : 70
+            let buttons = HStack(spacing: 0) {
+                ForEach(PhotoCropAxis.allCases, id: \.self) { axis in
+                    axisButton(axis, slot: slot)
                 }
-                .scrollTargetLayout()
             }
-            .safeAreaPadding(.horizontal, max(0, (geometry.size.width - slot) / 2))
-            .scrollIndicators(.hidden)
-            .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
-            .scrollPosition(id: selection, anchor: .center)
+            if usesPanel {
+                buttons.frame(maxWidth: .infinity)
+            } else {
+                ScrollView(.horizontal) { buttons.scrollTargetLayout() }
+                    .safeAreaPadding(.horizontal, max(0, (geometry.size.width - slot) / 2))
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
+                    .scrollPosition(id: selection, anchor: .center)
+            }
         }
         .frame(height: 50)
+    }
+
+    private func axisButton(_ axis: PhotoCropAxis, slot: CGFloat) -> some View {
+        let value = crop[keyPath: axis.key]
+        let reading = PhotoAdjustmentSlider.Kind.crop(axis).reading(at: value)
+        return Button {
+            if axis == editor.cropAxis {
+                if value != 0 {
+                    editor.adjustingCrop = false
+                    editor.recipe.crop.disabledAxes.formSymmetricDifference([axis])
+                }
+            } else {
+                withAnimation(motion) { editor.cropAxis = axis }
+            }
+        } label: {
+            ZStack {
+                Circle().fill(.primary.opacity(0.04))
+                Circle().strokeBorder(.secondary.opacity(0.55), lineWidth: 1.6)
+                if value == 0 {
+                    Image(systemName: axis.symbol)
+                        .font(.system(size: 20, weight: .semibold))
+                        .rotationEffect(.degrees(axis == .horizontal ? 90 : 0))
+                } else {
+                    Circle().trim(from: 0, to: abs(value) / axis.limit)
+                        .stroke(.yellow, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .scaleEffect(x: value < 0 ? -1 : 1, y: 1)
+                    Text(verbatim: reading)
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .foregroundStyle(Color(uiColor: PhotoAdjustmentSlider.Track.accent))
+                }
+            }
+            .frame(width: 48, height: 48)
+            .opacity(crop.disabledAxes.contains(axis) ? 0.4 : 1)
+            .frame(width: slot, height: 50)
+            .background {
+                if usesPanel && editor.cropAxis == axis {
+                    RoundedRectangle(cornerRadius: 14).fill(.primary.opacity(0.08))
+                        .padding(.horizontal, 6)
+                }
+            }
+            .modifier(PhotoEditorScrollScale(centered: true, enabled: !usesPanel))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(axis.label))
+        .accessibilityValue(crop.disabledAxes.contains(axis) ? String(localized: "Off") : reading)
+        .accessibilityIdentifier("editor.crop.\(axis)")
+        .accessibilityAddTraits(editor.cropAxis == axis ? .isSelected : [])
     }
 
     private func orientationButton(portrait: Bool) -> some View {
@@ -170,26 +195,7 @@ struct PhotoCropControls: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(spacing: 3) {
-                        ForEach(Self.presets, id: \.self) { preset in
-                            let selected = selectedPreset == preset
-                            let title = presetTitle(preset)
-                            Button { choose(preset, portrait: preset == .wallpaper || isPortrait) } label: {
-                                Text(verbatim: title.localizedUppercase)
-                                    .font(.subheadline.weight(selected ? .bold : .medium))
-                                    .lineLimit(1).fixedSize()
-                                    .padding(.horizontal, 9).padding(.vertical, 3)
-                                    .background { if selected { Capsule().fill(.primary.opacity(0.16)) } }
-                                    .frame(minHeight: 44)
-                                    .modifier(PhotoEditorScrollScale(centered: false))
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(selected ? .primary : .secondary)
-                            .accessibilityLabel(title)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .accessibilityIdentifier("editor.crop.preset.\(preset.rawValue)")
-                            .id(preset)
-                        }
+                        presetButtons
                     }
                     .padding(.horizontal, geometry.size.width * 0.22)
                 }
@@ -207,6 +213,31 @@ struct PhotoCropControls: View {
             }
         }
         .frame(height: 44)
+    }
+
+    private var presetButtons: some View {
+        ForEach(Self.presets, id: \.self) { preset in
+            let selected = selectedPreset == preset
+            let title = presetTitle(preset)
+            Button { choose(preset, portrait: preset == .wallpaper || isPortrait) } label: {
+                Text(verbatim: title.localizedUppercase)
+                    .font(.subheadline.weight(selected ? .bold : .medium))
+                    .lineLimit(1).minimumScaleFactor(0.72)
+                    .fixedSize(horizontal: !vertical, vertical: false)
+                    .padding(.horizontal, vertical ? 4 : 9)
+                    .padding(.vertical, 3)
+                    .background { if selected { Capsule().fill(.primary.opacity(0.16)) } }
+                    .frame(maxWidth: vertical ? .infinity : nil, minHeight: 44)
+                    .modifier(PhotoEditorScrollScale(centered: false, enabled: !vertical))
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(selected ? .primary : .secondary)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("editor.crop.preset.\(preset.rawValue)")
+            .id(preset)
+        }
     }
 
     private func presetTitle(_ preset: PhotoCropAspect) -> String {

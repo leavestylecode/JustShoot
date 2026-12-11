@@ -115,6 +115,23 @@ final class CameraOrientationPolicyTests: XCTestCase {
         }
     }
 
+    func testDuoInnerDisplayMapsItsLandscapeBaselineToAPortraitCapture() {
+        let sensorOrientations: [UIInterfaceOrientation] = [.landscapeRight, .portrait, .landscapeLeft, .portraitUpsideDown]
+        for (interface, sensor) in zip(interfaces, sensorOrientations) {
+            XCTAssertEqual(CameraOrientationPolicy.sensorInterfaceOrientation(interface, isDuoInnerDisplay: true), sensor)
+            XCTAssertEqual(CameraOrientationPolicy.sensorInterfaceOrientation(interface, isDuoInnerDisplay: false), interface)
+        }
+    }
+
+    func testDuoTabletopViewfinderUsesTheLandscapeSensorFrameInEitherDirection() {
+        for interface in interfaces {
+            let orientation = CameraOrientationPolicy.sensorInterfaceOrientation(interface, isDuoInnerDisplay: true,
+                usesLandscapeViewfinder: true)
+            XCTAssertEqual(CameraOrientationPolicy.previewAspect(for: orientation), 4.0 / 3.0)
+            XCTAssertTrue([UInt32(0), 2].contains(CameraOrientationPolicy.previewRotation(for: orientation)))
+        }
+    }
+
     func testFocusUsesTheVisibleCornerForAllFourRotations() {
         let expected = [CGPoint(x: 0.3, y: 0.8), CGPoint(x: 0.8, y: 0.7),
                         CGPoint(x: 0.7, y: 0.2), CGPoint(x: 0.2, y: 0.3)]

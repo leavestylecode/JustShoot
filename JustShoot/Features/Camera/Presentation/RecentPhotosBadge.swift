@@ -55,6 +55,7 @@ struct RecentPhotoPresentation: Identifiable {
 struct RecentPhotosBadge: View {
     static let cornerRadius: CGFloat = 8
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.displayScale) private var displayScale
     @Binding var lastThumbnailHint: RecentPhotoThumbnail?
     let pendingPreview: CapturePreview?
     let heldThumbnail: RecentPhotoThumbnail?
@@ -63,6 +64,7 @@ struct RecentPhotosBadge: View {
     let controlRotationAngle: Angle
     let orientation: UIDeviceOrientation
     let reduceMotion: Bool
+    private let pageSize: CGSize?
     var onPresentationChanged: (Bool) -> Void = { _ in }
 
     @Query private var photos: [Photo]
@@ -70,10 +72,12 @@ struct RecentPhotosBadge: View {
     @State private var selectedReview: RecentPhotoReview?
     @State private var thumbnailRevision = 0
     @State private var openError: String?
+    @State private var pagePreview: (id: UUID, image: UIImage)?
 
     private struct ThumbnailRequest: Hashable {
         let revision: Int
         let photoID: UUID?
+        let pagePixels: Int?
     }
 
     private var currentHint: RecentPhotoThumbnail? {
@@ -94,6 +98,7 @@ struct RecentPhotosBadge: View {
         controlRotationAngle: Angle,
         orientation: UIDeviceOrientation,
         reduceMotion: Bool = false,
+        pageSize: CGSize? = nil,
         onPresentationChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self._lastThumbnailHint = lastThumbnailHint
@@ -104,6 +109,7 @@ struct RecentPhotosBadge: View {
         self.controlRotationAngle = controlRotationAngle
         self.orientation = orientation
         self.reduceMotion = reduceMotion
+        self.pageSize = pageSize
         self.onPresentationChanged = onPresentationChanged
         _photos = Query(RecentPhotoPresentation.latestDescriptor())
     }
@@ -114,58 +120,29 @@ struct RecentPhotosBadge: View {
         let thumbnail = heldThumbnail == nil ? pendingPreview?.image ?? hint?.image : heldThumbnail?.image
         let thumbnailID = heldThumbnail.map { $0.captureID ?? $0.id } ?? pendingPreview?.id ?? hint?.captureID ?? hint?.id
         let isDeveloping = visiblePendingID != nil && isProcessing
+        let pagePixels = pageSize.map { min(1600, max(1, Int(max($0.width, $0.height) * displayScale))) }
         return Button { openRecentPhotos() } label: {
-            ZStack {
-                if let thumbnail {
-                    Image(uiImage: thumbnail)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: badgeSize, height: badgeSize)
-                        .clipped()
-                        .contentTransition(.opacity)
-                        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: isDeveloping)
-                        .id(thumbnailID)
-                        .transition(.opacity)
-                } else {
-                    RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                        .fill(AppSurfaceMaterial.ultraThin)
-                        .frame(width: badgeSize, height: badgeSize)
-                        .overlay {
-                            Image(systemName: "photo")
-                                .foregroundStyle(.secondary)
-                        }
-                }
+            if let pageSize {
+                let savedPreview = pagePreview.flatMap { $0.id == photos.first?.id ? $0.image : nil }
+                photoPage(size: pageSize, image: pendingPreview?.image ?? savedPreview ?? hint?.image)
+            } else {
+                badge(thumbnail: thumbnail, thumbnailID: thumbnailID, isDeveloping: isDeveloping)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: thumbnailID)
-            .rotationEffect(controlRotationAngle)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: orientation)
-            .frame(width: badgeSize, height: badgeSize)
-            .overlay(alignment: .bottomTrailing) {
-                if isDeveloping {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.white)
-                        .padding(3)
-                        .background(.black.opacity(0.65), in: .circle)
-                        .padding(3)
-                        .accessibilityHidden(true)
-                }
-            }
-            .anchorPreference(key: ShutterAnchors.self, value: .bounds) { [.recentPhoto: $0] }
         }
         .buttonStyle(ThumbnailButtonStyle())
         .onChange(of: visiblePendingID) { _, id in
             if let id { DiagnosticTrace(id: id.uuidString).event("capture_badge_displayed") }
         }
+        .accessibilityIdentifier(pageSize == nil ? "camera.recent_photo" : "camera.recent_page")
         .accessibilityLabel("Most recent photo")
         .accessibilityValue(isProcessing ? Text("Saving…") : Text(""))
         .accessibilityHint(pendingPreview != nil ? Text("Preview while saving")
             : photos.isEmpty && currentHint == nil ? Text("No photos yet") : Text("Open larger view"))
         // Keep the older thumbnail visible during flight without making it open the new photo.
         .disabled((photos.isEmpty && currentHint == nil && pendingPreview == nil) || isShutterBusy || heldThumbnail != nil)
-        .task(id: ThumbnailRequest(revision: thumbnailRevision, photoID: photos.first?.id)) {
-            await loadFromQuery()
+        .task(id: ThumbnailRequest(revision: thumbnailRevision, photoID: photos.first?.id, pagePixels: pagePixels)) {
+            if let pagePixels { await loadPagePreview(maxPixel: pagePixels) }
+            else { await loadFromQuery() }
         }
         .fullScreenCover(item: $selectedReview, onDismiss: {
             onPresentationChanged(false)
@@ -188,6 +165,78 @@ struct RecentPhotosBadge: View {
         } message: { Text(openError ?? "") }
     }
 
+    private func photoPage(size: CGSize, image: UIImage?) -> some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(.rect(cornerRadius: Self.cornerRadius))
+            } else if photos.isEmpty && currentHint == nil {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo").font(.system(size: 30, weight: .light))
+                    Text("No photos yet").font(.subheadline)
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .contentShape(Rectangle())
+    }
+
+    private func badge(thumbnail: UIImage?, thumbnailID: UUID?, isDeveloping: Bool) -> some View {
+        ZStack {
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: badgeSize, height: badgeSize)
+                    .clipped()
+                    .contentTransition(.opacity)
+                    .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: isDeveloping)
+                    .id(thumbnailID)
+                    .transition(.opacity)
+            } else {
+                RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                    .fill(AppSurfaceMaterial.ultraThin)
+                    .frame(width: badgeSize, height: badgeSize)
+                    .overlay {
+                        Image(systemName: "photo")
+                            .foregroundStyle(.secondary)
+                    }
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: thumbnailID)
+        .rotationEffect(controlRotationAngle)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: orientation)
+        .frame(width: badgeSize, height: badgeSize)
+        .overlay(alignment: .bottomTrailing) {
+            if isDeveloping {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.white)
+                    .padding(3)
+                    .background(.black.opacity(0.65), in: .circle)
+                    .padding(3)
+                    .accessibilityHidden(true)
+            }
+        }
+        .anchorPreference(key: ShutterAnchors.self, value: .bounds) { [.recentPhoto: $0] }
+    }
+
+    private func loadPagePreview(maxPixel: Int) async {
+        guard let photo = photos.first else {
+            pagePreview = nil
+            return
+        }
+        guard let image = await PhotoImage.preview(for: photo, maxPixel: maxPixel), !Task.isCancelled,
+              photos.first?.id == photo.id else { return }
+        pagePreview = (photo.id, image)
+    }
+
     @MainActor
     private func openRecentPhotos() {
         guard selectedReview == nil else { return }
@@ -208,7 +257,8 @@ struct RecentPhotosBadge: View {
                 openError = String(localized: "No saved photos are available yet. Please try again.")
                 return
             }
-            let image = currentHint?.id == payload.startPhoto.id ? currentHint?.image : nil
+            let image = pagePreview?.id == payload.startPhoto.id ? pagePreview?.image
+                : currentHint?.id == payload.startPhoto.id ? currentHint?.image : nil
             onPresentationChanged(true)
             selectedReview = .saved(payload, image)
             trace.event("recent_photos_open_ready", "count=\(payload.photos.count) selected=\(payload.startPhoto.id)")

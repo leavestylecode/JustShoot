@@ -1,6 +1,14 @@
 import SwiftUI
 import UIKit
 
+extension View {
+    func photoEditorVerticalRuler() -> some View {
+        frame(width: 230, height: 44)
+            .rotationEffect(.degrees(-90))
+            .frame(width: 44, height: 230)
+    }
+}
+
 extension PhotoEditAdjustment {
     var label: LocalizedStringResource {
         switch self {

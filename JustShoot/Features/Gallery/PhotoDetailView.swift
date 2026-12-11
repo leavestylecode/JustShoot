@@ -96,6 +96,7 @@ struct PhotoDetailView: View {
     @Environment(\.usesAdaptivePhoneToolbar) private var usesSystemToolbar
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.scenePhase) private var scenePhase
     @State private var dismisser = DragDismissController()
     @State private var motion = PhotoBrowserMotion()
@@ -386,21 +387,35 @@ struct PhotoDetailView: View {
         @Bindable var editor = editor
         return GeometryReader { geometry in
             let safeArea = geometry.safeAreaInsets
-            let top = safeArea.top
-            let bottom = safeArea.bottom + geometry.size.height
-            VStack(spacing: 0) {
-                if !usesSystemToolbar {
-                    editorActions(editor, compact: geometry.size.height < 450)
-                }
+            let viewport = geometry.size
+            let windowWidth = viewport.width + safeArea.leading + safeArea.trailing
+            let windowHeight = viewport.height + safeArea.top + safeArea.bottom
+            let isLeftToRight = layoutDirection == .leftToRight
+            let division = geometry.displayDivision
+            let roomy = division != nil || (viewport.width >= 620 && viewport.width > viewport.height)
+            let expandedSideTools = UIDevice.current.userInterfaceIdiom == .phone && roomy
+            let workspace = PhotoEditorWorkspaceGeometry(size: viewport, fold: division, roomy: roomy,
+                expandedSideTools: expandedSideTools)
+            PhotoEditorWorkspace(division: division, roomy: roomy, expandedSideTools: expandedSideTools) {
                 Color.clear
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                     .onGeometryChange(for: PhotoEditorState.Insets.self) { proxy in
                         let frame = proxy.frame(in: .named("photoEditorControls"))
-                        return .init(top: top + frame.minY, bottom: bottom - frame.maxY,
-                            leading: safeArea.leading, trailing: safeArea.trailing)
+                        let leading = isLeftToRight ? frame.minX : viewport.width - frame.maxX
+                        let trailing = viewport.width - frame.width - leading
+                        return .init(top: safeArea.top + frame.minY, bottom: safeArea.bottom + viewport.height - frame.maxY,
+                            leading: safeArea.leading + leading, trailing: safeArea.trailing + trailing)
                     } action: { editor.insets = $0 }
+                if usesSystemToolbar {
+                    Color.clear.frame(height: 0).accessibilityHidden(true)
+                } else {
+                    editorActions(editor, compact: roomy || viewport.height < 450)
+                        .frame(maxWidth: .infinity, minHeight: roomy ? 68 : nil, alignment: .top)
+                }
                 PhotoEditorView(editor: editor, onCancel: { self.editor = nil },
-                                wallpaperRatio: min(geometry.size.width, top + bottom) / max(1, geometry.size.width, top + bottom))
+                    wallpaperRatio: min(windowWidth, windowHeight) / max(1, windowWidth, windowHeight),
+                    roomyWorkspace: roomy, sideTools: workspace.sideTools)
             }
             .coordinateSpace(name: "photoEditorControls")
             .disabled(editor.saving)
@@ -429,7 +444,6 @@ struct PhotoDetailView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color(uiColor: PhotoAdjustmentSlider.Track.accent))
                     .frame(height: compact ? 24 : 44)
-                    .offset(y: compact ? 0 : 7)
                     .opacity(editor.hasCropEdits ? 1 : 0)
                     .disabled(!editor.hasCropEdits)
                     .accessibilityHidden(!editor.hasCropEdits)
