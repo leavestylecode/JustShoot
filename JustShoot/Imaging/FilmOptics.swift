@@ -30,6 +30,8 @@ struct FilmOpticsParameters: Sendable, Equatable, Codable {
     var headroomAmount: Float
     /// 肩部起始的显示域 luma（去饱和与软压共用同一渐入区间）。
     var headroomShoulder: Float
+    // Earlier capture recipes omit this field and retain their original diffusion.
+    var protectsDiffusionHighlights: Bool? = nil
 
     static let disabled = FilmOpticsParameters(
         halationAmount: 0, halationRadius: 0, halationHue: 0,
@@ -39,6 +41,10 @@ struct FilmOpticsParameters: Sendable, Equatable, Codable {
 
     var hasLightDiffusion: Bool { halationAmount > 0.0001 || bloomAmount > 0.0001 }
     var isEnabled: Bool { hasLightDiffusion || headroomAmount > 0.0001 }
+
+    func materialExposureResponse(intrinsic: Float) -> Float {
+        protectsDiffusionHighlights == true ? 1 : intrinsic
+    }
 
     /// 高光能量提取的共享阈值（halation 与 bloom 共用一张能量图）。
     static let highlightThreshold: Float = 0.72
@@ -62,7 +68,8 @@ extension FilmPreset {
             return FilmOpticsParameters(
                 halationAmount: 0.20, halationRadius: 30, halationHue: 0.50,
                 bloomAmount: 0.28, bloomRadius: 62,
-                headroomAmount: 0.62, headroomShoulder: 0.60
+                headroomAmount: 0.62, headroomShoulder: 0.60,
+                protectsDiffusionHighlights: true
             )
         case .fujiPro400H: // pastel 高光是本体：肩部最深
             return FilmOpticsParameters(

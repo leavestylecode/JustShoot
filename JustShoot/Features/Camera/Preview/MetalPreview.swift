@@ -680,7 +680,7 @@ struct RealtimePreviewView: UIViewRepresentable {
                 params.materialSkinHueRetention = material.colorBalance?.skinHueRetention ?? 0
                 params.materialSkinChromaRetention = material.colorBalance?.skinChromaRetention ?? 0
                 params.materialSkinResponse = material.colorBalance?.shaderResponse ?? 0
-                params.materialExposureResponse = material.exposureResponse
+                params.materialExposureResponse = optics.materialExposureResponse(intrinsic: material.exposureResponse)
                 params.materialShadowLift = material.calibration?.shadowLift ?? 0
                 params.materialToneCeiling = material.calibration?.toneCeiling ?? 0.6
                 params.materialGrainScale = material.calibration?.grainScale ?? 1

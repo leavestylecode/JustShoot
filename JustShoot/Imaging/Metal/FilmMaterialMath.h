@@ -13,13 +13,12 @@ inline float3 justShootMaterialExposure(float3 base, float halo, float bloom,
     float3 scattered = tint * (1.0 - exp(-max(halo, 0.0))) * haloAmount * 0.5;
     scattered += float3(1, 0.985, 0.95) * (1.0 - exp(-max(bloom, 0.0))) * bloomAmount * 0.38;
     if (response > 0.5) {
-        // The schema-2 model accepts developed SDR, not unbounded radiance.
-        // Approach source white smoothly instead of clipping summed energy
-        // at the next table, which merges distinct near-white source levels.
+        // Scale scattered energy by the remaining SDR headroom so that the
+        // density table can distinguish neighboring near-white source levels.
         energy = clamp(energy, 0.0, 1.0);
         energy += (1.0 - energy) * (1.0 - exp(-scattered));
     } else {
-        // Keep schema-1's operation order for frozen rendering compatibility.
+        // Preserve the operation order of older frozen materials.
         energy += tint * (1.0 - exp(-max(halo, 0.0))) * haloAmount * 0.5;
         energy += float3(1, 0.985, 0.95) * (1.0 - exp(-max(bloom, 0.0))) * bloomAmount * 0.38;
     }

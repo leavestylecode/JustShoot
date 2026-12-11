@@ -84,8 +84,9 @@ enum FilmMaterialRenderer {
             let longEdge = max(input.extent.width, input.extent.height)
             let halo = energy.applyingGaussianBlur(sigma: CGFloat(optics.radiusPixels(optics.halationRadius, forLongEdge: longEdge) * 0.55)).cropped(to: input.extent)
             let bloom = energy.applyingGaussianBlur(sigma: CGFloat(optics.radiusPixels(optics.bloomRadius, forLongEdge: longEdge) * 0.45)).cropped(to: input.extent)
+            let response = optics.materialExposureResponse(intrinsic: material.exposureResponse)
             guard let combined = compositeKernel.apply(extent: input.extent,
-                arguments: [input, halo, bloom, optics.halationAmount, optics.halationHue, optics.bloomAmount, material.exposureResponse]) else { return nil }
+                arguments: [input, halo, bloom, optics.halationAmount, optics.halationHue, optics.bloomAmount, response]) else { return nil }
             exposed = combined
         }
         guard cancellation?.isCancelled != true else { return nil }

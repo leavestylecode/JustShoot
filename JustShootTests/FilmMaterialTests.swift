@@ -45,6 +45,29 @@ final class FilmMaterialTests: XCTestCase {
         XCTAssertNil(material.calibration)
     }
 
+    func testPortraDiffusionPreservesBrightHighlightSeparation() throws {
+        let material = try material()
+        let current = FilmSource.preset(.kodakPortra400).captureRenderProfile.optics
+        var historical = current
+        historical.protectsDiffusionHighlights = nil
+        let legacy = try JSONDecoder().decode(FilmOpticsParameters.self, from: JSONEncoder().encode(historical))
+        XCTAssertNil(legacy.protectsDiffusionHighlights)
+
+        let width = 144, height = 64
+        let values = (0..<(width * height)).flatMap { index -> [Float] in
+            let level: Float = index % width < width / 2 ? 0.975 : 0.998
+            return [level, level, level, 1]
+        }
+        let input = image(values, width: width, height: height)
+        let lower = (width * (height / 2) + width / 4) * 4 + 1
+        let higher = (width * (height / 2) + width * 3 / 4) * 4 + 1
+        let previous = render(try processed(input, material: material, optics: legacy))
+        let fixed = render(try processed(input, material: material, optics: current))
+
+        XCTAssertEqual(previous[higher], previous[lower], accuracy: 0.0001)
+        XCTAssertGreaterThan(fixed[higher] - fixed[lower], 1.0 / 1023.0)
+    }
+
     func testHistoricalSpectralJournalRecoversItsFrozenTablesAndParameters() throws {
         let payload = try historicalSpectralPayload()
         let material = try FilmMaterial.decode(payload)
