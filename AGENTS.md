@@ -31,13 +31,13 @@ Bundled LUTs, `cards.json`, and film-card images live under `JustShoot/Resources
 open JustShoot.xcodeproj
 xcodebuild -project JustShoot.xcodeproj -scheme JustShoot \
   -configuration Debug \
-  -destination 'platform=iOS Simulator,name=iPhone 17' build
+  -destination 'generic/platform=iOS Simulator' build
 xcodebuild -project JustShoot.xcodeproj -scheme JustShoot \
   -destination 'generic/platform=iOS' build
 python3 scripts/analyze_card_dupes.py
 ```
 
-Use an installed simulator name in the first build command. Device builds require local signing. Automated agents should use XcodeBuildMCP for build, test, simulator, and log workflows, with project, scheme, and destination defaults stated explicitly.
+The simulator build uses a generic destination without launching an app. Device builds require local signing. Automated agents should use XcodeBuildMCP for build, test, simulator, and log workflows, with explicit project, scheme, and destination defaults. For routine runs and tests, select the available shared simulator by UDID under the machine-wide iOS simulator rules.
 
 ## Coding Style & Naming Conventions
 
