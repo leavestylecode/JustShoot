@@ -5648,17 +5648,6 @@
         }
       }
     },
-    "Photos waiting to save" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "待保存照片"
-          }
-        }
-      }
-    },
     "Pick a built-in look as a starting point, then make it your own." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -6647,17 +6636,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重试恢复"
-          }
-        }
-      }
-    },
-    "Retry Saving" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重试保存"
           }
         }
       }
@@ -8872,17 +8850,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "主页准备超时，请重试。"
-          }
-        }
-      }
-    },
-    "Your original photos and Live Photo videos are kept on this device." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原始照片和实况视频已保存在此设备上。"
           }
         }
       }

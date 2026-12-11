@@ -33,7 +33,6 @@ struct SettingsView: View {
                     VStack(spacing: 0) {
                         VStack(spacing: 16) {
                             SettingsProfileCard()
-                            if capturePipeline.pendingCount + capturePipeline.retainedCount > 0 { pendingPhotosSection }
                             if !capturePipeline.recoveryIssues.isEmpty { recoveryPhotosSection }
                             appPreferencesSection
                             appLinksSection
@@ -173,32 +172,6 @@ struct SettingsView: View {
                 Diagnostics.emit("log_export_failed", fields: Diagnostics.errorFields(error))
                 diagnosticExportFailed = true
             }
-        }
-    }
-
-    private var pendingPhotosSection: some View {
-        sectionCard {
-            VStack(alignment: .leading, spacing: 12) {
-                LabeledContent {
-                    Text(capturePipeline.pendingCount + capturePipeline.retainedCount, format: .number)
-                        .monospacedDigit()
-                } label: {
-                    Label { Text("Photos waiting to save") } icon: { SettingsIcon("photo.circle.fill", color: .blue) }
-                }
-                    .font(.headline)
-                Text("Your original photos and Live Photo videos are kept on this device.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Button("Retry Saving") {
-                        Task { await capturePipeline.retryPending() }
-                    }
-                    .disabled(capturePipeline.pendingCount > 0)
-                    Spacer()
-                    Button("Open Settings", action: openAppSettings)
-                }
-            }
-            .padding()
         }
     }
 
